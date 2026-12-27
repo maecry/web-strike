@@ -557,3 +557,55 @@ kbd {
   color: var(--sand);
   text-align: center;
 }
+
+#match-placeholder.is-live > p {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---- match view (Task 13) ---- */
+
+.match-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+.match-labels {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.teammate-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: rgba(10, 16, 24, 0.72);
+  color: var(--ink);
+  font: 600 12px/1.3 var(--body);
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.teammate-label .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--raider);
+}
+
+.teammate-label.team-wardens .dot {
+  background: var(--warden);
+}

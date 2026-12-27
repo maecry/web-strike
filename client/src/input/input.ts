@@ -1,0 +1,205 @@
+// Keyboard/mouse input for the local player: pointer-lock aim plus WASD and
+// button bits. Movement keys work even without pointer lock (e.g. headless E2E).
+import {
+  BTN_ALT,
+  BTN_DUCK,
+  BTN_FIRE,
+  BTN_JUMP,
+  BTN_LAST_WEAPON,
+  BTN_RELOAD,
+  BTN_USE,
+  BTN_WALK,
+} from '../net/protocol';
+
+export interface InputConsume {
+  forward: number;
+  side: number;
+  buttons: number;
+  slot: number;
+  yawDeg: number;
+  pitchDeg: number;
+}
+
+export interface InputDebugState extends InputConsume {
+  keys: string[];
+  pointerLocked: boolean;
+}
+
+const DEFAULT_SENSITIVITY = 0.08; // degrees per mouse pixel
+const PITCH_LIMIT = 89;
+
+const KEY_BITS: Record<string, number> = {
+  Space: BTN_JUMP,
+  ControlLeft: BTN_DUCK,
+  ControlRight: BTN_DUCK,
+  KeyC: BTN_DUCK,
+  ShiftLeft: BTN_WALK,
+  ShiftRight: BTN_WALK,
+  KeyR: BTN_RELOAD,
+  KeyE: BTN_USE,
+  KeyQ: BTN_LAST_WEAPON,
+};
+
+const KEY_BIT_ENTRIES = Object.entries(KEY_BITS);
+
+const DIGIT_SLOTS: Record<string, number> = {
+  Digit1: 1,
+  Digit2: 2,
+  Digit3: 3,
+  Digit4: 4,
+  Digit5: 5,
+};
+
+function isFormTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== 'string') return false;
+  const tag = el.tagName.toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function wrapYaw(yaw: number): number {
+  let y = ((yaw + 180) % 360 + 360) % 360 - 180;
+  if (y === -180) y = 180;
+  return y;
+}
+
+export class InputController {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly pressed = new Set<string>();
+  private readonly result: InputConsume = { forward: 0, side: 0, buttons: 0, slot: 0, yawDeg: 0, pitchDeg: 0 };
+  private mouseButtons = 0;
+  private sensitivity = DEFAULT_SENSITIVITY;
+  private yawDeg: number;
+  private pitchDeg = 0;
+
+  private readonly onKeyDown = (ev: KeyboardEvent) => {
+    if (isFormTarget(ev.target)) return;
+    const slot = DIGIT_SLOTS[ev.code];
+    if (slot !== undefined) {
+      this.result.slot = slot;
+      if (!ev.repeat) this.pressed.add(ev.code);
+      ev.preventDefault();
+      return;
+    }
+    this.pressed.add(ev.code);
+    if (ev.code in KEY_BITS || ev.code === 'KeyW' || ev.code === 'KeyA' || ev.code === 'KeyS' || ev.code === 'KeyD') {
+      ev.preventDefault();
+    }
+  };
+
+  private readonly onKeyUp = (ev: KeyboardEvent) => {
+    this.pressed.delete(ev.code);
+  };
+
+  private readonly onMouseMove = (ev: MouseEvent) => {
+    if (document.pointerLockElement !== this.canvas) return;
+    this.yawDeg = wrapYaw(this.yawDeg - ev.movementX * this.sensitivity);
+    this.pitchDeg = clamp(this.pitchDeg - ev.movementY * this.sensitivity, -PITCH_LIMIT, PITCH_LIMIT);
+  };
+
+  private readonly onMouseDown = (ev: MouseEvent) => {
+    if (isFormTarget(ev.target)) return;
+    if (ev.button === 0) this.mouseButtons |= BTN_FIRE;
+    else if (ev.button === 2) this.mouseButtons |= BTN_ALT;
+  };
+
+  private readonly onMouseUp = (ev: MouseEvent) => {
+    if (ev.button === 0) this.mouseButtons &= ~BTN_FIRE;
+    else if (ev.button === 2) this.mouseButtons &= ~BTN_ALT;
+  };
+
+  private readonly onContextMenu = (ev: Event) => {
+    if (ev.target === this.canvas) ev.preventDefault();
+  };
+
+  private readonly onCanvasClick = () => {
+    this.requestPointerLock();
+  };
+
+  private readonly onBlur = () => {
+    this.pressed.clear();
+    this.mouseButtons = 0;
+  };
+
+  constructor(canvas: HTMLCanvasElement, initialYawDeg = 0) {
+    this.canvas = canvas;
+    this.yawDeg = wrapYaw(initialYawDeg);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    document.addEventListener('mousemove', this.onMouseMove);
+    document.addEventListener('mousedown', this.onMouseDown);
+    document.addEventListener('mouseup', this.onMouseUp);
+    canvas.addEventListener('contextmenu', this.onContextMenu);
+    canvas.addEventListener('click', this.onCanvasClick);
+  }
+
+  requestPointerLock(): void {
+    if (document.pointerLockElement === this.canvas) return;
+    try {
+      const maybePromise = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (maybePromise && typeof maybePromise.catch === 'function') maybePromise.catch(() => {});
+    } catch {
+      // Pointer lock unavailable (headless / denied): keyboard controls still work.
+    }
+  }
+
+  /** Seeds the view direction from the authoritative spawn yaw/pitch (degrees). */
+  setView(yawDeg: number, pitchDeg: number): void {
+    if (Number.isFinite(yawDeg)) this.yawDeg = wrapYaw(yawDeg);
+    if (Number.isFinite(pitchDeg)) this.pitchDeg = clamp(pitchDeg, -PITCH_LIMIT, PITCH_LIMIT);
+  }
+
+  setSensitivity(v: number): void {
+    if (!Number.isFinite(v) || v <= 0) return;
+    this.sensitivity = clamp(v, 0.001, 5);
+  }
+
+  /** Current frame input; returns the same object every call (no per-frame GC). */
+  consume(): InputConsume {
+    const p = this.pressed;
+    const out = this.result;
+    out.forward = (p.has('KeyW') ? 1 : 0) - (p.has('KeyS') ? 1 : 0);
+    out.side = (p.has('KeyD') ? 1 : 0) - (p.has('KeyA') ? 1 : 0);
+    let buttons = this.mouseButtons;
+    for (const [code, bit] of KEY_BIT_ENTRIES) {
+      if (p.has(code)) buttons |= bit;
+    }
+    out.buttons = buttons;
+    out.yawDeg = this.yawDeg;
+    out.pitchDeg = this.pitchDeg;
+    return out;
+  }
+
+  /** Test/debug view of held keys and buttons (fresh object, only for window.__debug.input). */
+  inspect(): InputDebugState {
+    const c = this.consume();
+    return {
+      forward: c.forward,
+      side: c.side,
+      buttons: c.buttons,
+      slot: c.slot,
+      yawDeg: c.yawDeg,
+      pitchDeg: c.pitchDeg,
+      keys: Array.from(this.pressed),
+      pointerLocked: document.pointerLockElement === this.canvas,
+    };
+  }
+
+  dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    document.removeEventListener('mousemove', this.onMouseMove);
+    document.removeEventListener('mousedown', this.onMouseDown);
+    document.removeEventListener('mouseup', this.onMouseUp);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.canvas.removeEventListener('click', this.onCanvasClick);
+    this.pressed.clear();
+    this.mouseButtons = 0;
+  }
+}
