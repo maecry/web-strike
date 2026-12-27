@@ -55,13 +55,24 @@ func run(addr string, seed int64) error {
 		return err
 	}
 
+	maps := make([]lobby.MapSource, 0, len(webstrike.MapIDs))
+	for _, id := range webstrike.MapIDs {
+		raw, err := fs.ReadFile(webstrike.MapsFS, "shared/map/"+id+".json")
+		if err != nil {
+			return fmt.Errorf("embedded map %s: %w", id, err)
+		}
+		maps = append(maps, lobby.MapSource{ID: id, JSON: raw})
+	}
+
 	srv, err := lobby.NewServer(lobby.Config{
 		FS:           webroot,
 		MapJSON:      webstrike.MapJSON,
+		Maps:         maps,
 		WeaponsJSON:  weaponsJSON,
 		ManifestJSON: manifestJSON,
 		FirstTo:      8,
 		Seed:         seed,
+		TestHooks:    os.Getenv("WEBSTRIKE_TEST_FAST_MATCH") == "1",
 	})
 	if err != nil {
 		return err

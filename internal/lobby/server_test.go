@@ -751,7 +751,7 @@ func TestMalformedAndRateLimit(t *testing.T) {
 	if p, _ := hasLobbyPlayer(l6, w6.PlayerID); p.Name != strings.Repeat("z", 20)+" (2)" || len([]rune(p.Name)) != 24 {
 		t.Errorf("duplicate long name = %q", p.Name)
 	}
-	if _, _ = w5, w6; w5 == w6 {
+	if _, _ = w5, w6; w5.PlayerID == w6.PlayerID {
 		t.Fatal("unexpected duplicate player ids")
 	}
 

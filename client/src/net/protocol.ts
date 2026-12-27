@@ -180,6 +180,26 @@ export interface LobbyPlayer {
   knife: string;
 }
 
+export interface MapOption {
+  id: string;
+  name: string;
+}
+
+export interface VoteEntry {
+  playerId: number;
+  map: string;
+}
+
+export interface VoteState {
+  type: 'voteState';
+  open: boolean;
+  lastMap: string;
+  maps: MapOption[];
+  votes: VoteEntry[];
+  endsInMs: number;
+  winner?: string;
+}
+
 export interface LobbyState {
   type: 'lobby';
   host: number;
@@ -189,6 +209,9 @@ export interface LobbyState {
   scoreRaiders: number;
   scoreWardens: number;
   players: LobbyPlayer[];
+  mapId: string;
+  maps: MapOption[];
+  lastMap?: string;
 }
 
 export interface Welcome {
@@ -198,6 +221,9 @@ export interface Welcome {
   tickRate: number;
   host: boolean;
   knife: string;
+  mapId: string;
+  maps: MapOption[];
+  testHooks?: boolean;
 }
 
 export interface Notice {

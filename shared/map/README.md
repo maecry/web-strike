@@ -10,8 +10,36 @@ lane rising to a fountain courtyard with a pit and balcony beside its second sit
 
 All zone names, callouts, geometry and assets are original to Web-Strike. No Valve
 map, callout or asset names are used or implied, and Web-Strike is not affiliated
-with or endorsed by Valve. Map rotation/voting between the three maps is wired
-separately (server/lobby task); this directory only holds the map data.
+with or endorsed by Valve. See "Map rotation and voting" below for how the server
+cycles through the three maps.
+
+## Map rotation and voting
+
+The server keeps one room across all three maps (`siesta`, `medina`, `zoco`,
+in that order at startup) with no reconnect or page reload:
+
+- `/api/map` serves the JSON of the map currently loaded on the server;
+  `/api/map?map=siesta|medina|zoco` serves a specific map (unknown ids return
+  a 404 JSON error). `welcome` and `lobby` JSON messages include `mapId` and
+  `maps` (`[{id, name}]`, names `Siesta`, `Medina`, `Zoco`).
+- When a match reaches `match-end`, a multi-map server holds that phase (it
+  does not auto-return to the lobby) and opens a 15 s map vote. `voteState`
+  JSON messages carry `open`, `lastMap`, `maps`, `votes`
+  (`[{playerId, map}]`), `endsInMs` and, once closed, `winner`. Clients vote
+  with `{"type":"vote","map":"<id>"}`; each connected joined player has one
+  vote and may change it while the vote is open.
+- The vote closes early when every connected joined player has voted, or at
+  the 15 s deadline. The map with the most votes wins and ties are broken
+  randomly among the tied maps. With no votes the server picks uniformly at
+  random among all maps except the one just played, so the random fallback
+  never repeats the last map. Explicit votes for the last map are allowed.
+- After closing, the server broadcasts the winner, switches the simulation to
+  the winning map's world and returns everyone to the lobby (names, teams,
+  knives, host status and connections are kept; scores, loadouts and ready
+  flags reset and players respawn at the new map's spawns). Clients fetch the
+  new map JSON, show the map name in the lobby and start the next match there.
+- Single-map configurations (a server built with only `MapJSON`) skip the
+  vote and keep the original auto-return after the match-end delay.
 
 The sections below document each map; the schema, collision rules, renderer notes
 and `siesta` validation notes follow the map overviews.

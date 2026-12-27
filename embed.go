@@ -19,6 +19,14 @@ var Generated embed.FS
 //go:embed shared/map/siesta.json
 var MapJSON []byte
 
+// MapsFS embeds every playable map; the server rotates through MapIDs in order.
+//
+//go:embed shared/map/*.json
+var MapsFS embed.FS
+
+// MapIDs is the production map rotation order.
+var MapIDs = []string{"siesta", "medina", "zoco"}
+
 // ValidateGenerated checks that fsys (the Generated FS root) holds a real
 // built client and the generated data the server needs. It returns an error
 // naming the first missing or placeholder file.

@@ -570,7 +570,7 @@ kbd {
     linear-gradient(180deg, #111a24 0%, var(--bg) 60%, #0b1017 100%);
 }
 
-#match-placeholder p {
+#match-placeholder > p {
   margin: 0;
   font-family: var(--heading);
   font-size: clamp(22px, 3.4vw, 40px);
@@ -1782,5 +1782,208 @@ kbd {
   .score-teams,
   .pause-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---- post-match map vote overlay ---- */
+
+.vote-menu {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(4, 8, 14, 0.74);
+  color: var(--ink);
+  font-family: var(--body);
+}
+
+.vote-menu[hidden] {
+  display: none !important;
+}
+
+.vote-panel {
+  width: min(92vw, 760px);
+  box-sizing: border-box;
+  padding: clamp(18px, 3vh, 30px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--bg-raised) 0%, var(--bg-panel) 100%);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  text-align: center;
+}
+
+.vote-kicker {
+  margin: 0 0 6px;
+  font-family: var(--heading);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.vote-title {
+  margin: 0 0 6px;
+  font-family: var(--heading);
+  font-size: clamp(22px, 3vw, 30px);
+  letter-spacing: 0.04em;
+}
+
+.vote-status {
+  margin: 0 0 18px;
+  color: var(--ink-dim);
+  font-size: 14px;
+}
+
+.vote-countdown {
+  color: var(--sand);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.vote-panel[data-open='false'] .vote-status {
+  visibility: hidden;
+}
+
+.vote-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.vote-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 128px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(15, 21, 29, 0.85);
+  color: var(--ink);
+  font-family: var(--body);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.12s ease;
+}
+
+.vote-card:hover:not(:disabled) {
+  border-color: var(--teal);
+  transform: translateY(-1px);
+}
+
+.vote-card:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.vote-card:disabled {
+  cursor: default;
+  opacity: 0.82;
+}
+
+.vote-card.is-selected {
+  border-color: var(--teal);
+  background: rgba(63, 184, 176, 0.14);
+}
+
+.vote-card.is-winner {
+  border-color: var(--sand);
+  background: rgba(217, 179, 108, 0.16);
+  opacity: 1;
+}
+
+.vote-card-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-family: var(--heading);
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+
+.vote-card-name {
+  margin-top: 4px;
+  font-family: var(--heading);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.vote-card-count {
+  color: var(--sand);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.vote-card-voters {
+  min-height: 18px;
+  color: var(--ink-dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.vote-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.vote-tag {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.vote-tag-you {
+  background: var(--teal);
+  color: #06201e;
+}
+
+.vote-tag-last {
+  background: var(--bg-raised);
+  color: var(--ink-dim);
+}
+
+.vote-tag-winner {
+  background: var(--sand);
+  color: #241a05;
+}
+
+.vote-hint {
+  margin: 14px 0 0;
+  color: var(--ink-dim);
+  font-size: 12px;
+}
+
+.vote-result {
+  margin: 8px 0 0;
+  font-family: var(--heading);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--sand);
+  letter-spacing: 0.04em;
+}
+
+.vote-result[hidden] {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .vote-cards {
+    grid-template-columns: 1fr;
   }
 }

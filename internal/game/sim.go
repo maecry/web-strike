@@ -276,6 +276,7 @@ type Sim struct {
 	bombPlanted      bool // Charge was planted during the current round
 	pending          []Event
 	lastEvents       []Event
+	holdMatchEnd     bool // server owns the match-end -> lobby transition (multi-map vote)
 	Drops            []DroppedWeapon
 	history          [HistoryTicks]historyFrame
 	projectiles      []ProjectileState
@@ -669,7 +670,7 @@ func (s *Sim) Step(inputs map[PlayerID]Input) []Event {
 		}
 	case PhaseMatchEnd:
 		s.phaseTicks++
-		if s.phaseTicks >= ticksFor(s.cfg.RoundEndDelay) {
+		if !s.holdMatchEnd && s.phaseTicks >= ticksFor(s.cfg.RoundEndDelay) {
 			s.returnToLobby()
 		}
 	}

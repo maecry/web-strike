@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Web-Strike — siesta</title>
+    <title>Web-Strike</title>
     <link rel="icon" href="data:," />
   </head>
   <body>
@@ -12,8 +12,8 @@
         <header class="lobby-header">
           <div class="lobby-brand">
             <p class="lobby-kicker">Web-Strike // LAN tactical shooter</p>
-            <h1 class="lobby-title">Siesta</h1>
-            <p class="lobby-sub">Desert three-lane · first to <span id="lobby-first-to-label">8</span> rounds</p>
+            <h1 id="lobby-map-name" class="lobby-title">Siesta</h1>
+            <p class="lobby-sub"><span id="lobby-map-tagline">Tactical 5v5</span> · first to <span id="lobby-first-to-label">8</span> rounds</p>
           </div>
           <form id="connect-form" class="connect-form" autocomplete="off">
             <label class="field-label" for="player-name">Callsign</label>
@@ -103,7 +103,7 @@
       </div>
 
       <div id="match-placeholder" hidden>
-        <p>siesta — loading world…</p>
+        <p>Siesta — loading world…</p>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

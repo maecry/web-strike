@@ -198,6 +198,45 @@ func (s *Sim) returnToLobby() {
 	}
 }
 
+// HoldMatchEnd keeps the simulation in PhaseMatchEnd until the caller rotates
+// worlds with RotateWorld (multi-map vote). With false it returns to the lobby
+// automatically after RoundEndDelay.
+func (s *Sim) HoldMatchEnd(hold bool) { s.holdMatchEnd = hold }
+
+// RotateWorld switches to another map's world and returns everyone to the
+// lobby. Names, teams, knives, host and connected flags are kept; scores,
+// rounds, loadouts and utility reset and players respawn at the new spawns.
+func (s *Sim) RotateWorld(w *World) {
+	if w == nil {
+		return
+	}
+	s.world = w
+	s.returnToLobby()
+}
+
+// ForceMatchEnd is a test-harness hook (only reachable through a server
+// started with test hooks enabled): it sets the score so winner has reached
+// FirstTo and fast-forwards the round-end banner so the next Step enters
+// PhaseMatchEnd through the normal afterRoundEnd path.
+func (s *Sim) ForceMatchEnd(winner Team) {
+	if s.phase == PhaseLobby || s.phase == PhaseMatchEnd {
+		return
+	}
+	if winner != TeamRaiders && winner != TeamWardens {
+		return
+	}
+	if winner == TeamRaiders {
+		s.scoreRaiders, s.scoreWardens = s.cfg.FirstTo, 0
+	} else {
+		s.scoreRaiders, s.scoreWardens = 0, s.cfg.FirstTo
+	}
+	s.phase = PhaseRoundEnd
+	s.phaseTicks = ticksFor(s.cfg.RoundEndDelay) - 1
+	if s.phaseTicks < 0 {
+		s.phaseTicks = 0
+	}
+}
+
 // checkElimination ends a live round when a team is wiped. All Raiders dead
 // only loses the round when the Charge is not planted.
 func (s *Sim) checkElimination() []Event {

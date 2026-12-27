@@ -1,4 +1,5 @@
-import type { LobbyState, Notice, Phase, Team, Welcome } from '../net/protocol';
+import type { LobbyState, MapOption, Notice, Phase, Team, Welcome } from '../net/protocol';
+import { mapDisplayName } from './voteMenu';
 
 export interface KnifeOption {
   id: string;
@@ -85,8 +86,14 @@ export class LobbyView {
   private readonly firstToLabelEl: HTMLElement | null;
   private readonly hostNoteEl: HTMLElement | null;
   private readonly statusEl: HTMLElement;
+  private readonly mapNameEl: HTMLElement;
+  private readonly placeholderTextEl: HTMLElement | null;
 
   private connected = false;
+  private mapId = '';
+  private mapList: MapOption[] = [];
+  private mapInitialized = false;
+  private mapName = 'Siesta';
   private myId: number | null = null;
   private lobby: LobbyState | null = null;
   private phase: Phase = 'lobby';
@@ -119,6 +126,8 @@ export class LobbyView {
     this.firstToLabelEl = root.querySelector<HTMLElement>('#lobby-first-to-label');
     this.hostNoteEl = root.querySelector<HTMLElement>('#host-note');
     this.statusEl = requireEl(root, '#lobby-status');
+    this.mapNameEl = requireEl(root, '#lobby-map-name');
+    this.placeholderTextEl = root.querySelector<HTMLElement>('#match-placeholder p');
 
     this.nameEl.value = loadName();
     this.knifeEl.addEventListener('change', () => {
@@ -210,6 +219,25 @@ export class LobbyView {
     if (this.connected && this.phase === 'lobby') this.handlers.onKnife(next);
   }
 
+  /** Updates the current map shown in the lobby header; announces a rotation. */
+  setMapInfo(mapId: string, maps: readonly MapOption[] | undefined): void {
+    if (maps && maps.length > 0) this.mapList = maps.slice();
+    const id = mapId || this.mapId;
+    const name = mapDisplayName(this.mapList, id) || this.mapName;
+    const rotated = this.mapInitialized && id !== '' && id !== this.mapId;
+    this.mapId = id;
+    this.mapName = name;
+    this.mapInitialized = true;
+    document.title = `Web-Strike — ${name}`;
+    this.mapNameEl.textContent = name;
+    if (this.placeholderTextEl) this.placeholderTextEl.textContent = `${name} — loading world…`;
+    if (rotated) this.setStatus('info', `Next map: ${name}`, 6000);
+  }
+
+  get currentMapName(): string {
+    return this.mapName;
+  }
+
   /** Socket opened; hello sent, waiting for welcome. */
   setConnecting(): void {
     this.connectEl.disabled = true;
@@ -232,6 +260,7 @@ export class LobbyView {
   setLobby(lobby: LobbyState): void {
     this.lobby = lobby;
     this.phase = lobby.phase;
+    this.setMapInfo(lobby.mapId, lobby.maps);
     const self = this.myId === null ? undefined : lobby.players.find((p) => p.id === this.myId);
     this.ready = self?.ready ?? false;
     if (self?.knife) this.confirmedKnife = self.knife;

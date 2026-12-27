@@ -13,9 +13,11 @@ import {
   PLAYER_FLAG_ALIVE,
   type InputFrame,
   type LobbyState,
+  type MapOption,
   type Notice,
   type PlayerState,
   type Snapshot,
+  type VoteState,
   type Welcome,
 } from './net/protocol';
 import { AudioSystem } from './audio/audio';
@@ -31,6 +33,7 @@ import { LobbyView } from './ui/lobby';
 import { PauseMenu } from './ui/pauseMenu';
 import { Radar } from './ui/radar';
 import { Scoreboard } from './ui/scoreboard';
+import { VoteMenu } from './ui/voteMenu';
 
 export interface DebugApi {
   localPos: () => { x: number; y: number; z: number };
@@ -59,6 +62,11 @@ export interface DebugApi {
   audioCounters: () => { sources: number; failedLoads: number };
   smokePositions: () => { x: number; y: number; z: number; radius: number }[];
   setView: (yawDeg: number, pitchDeg: number) => void;
+  mapId: () => string;
+  voteState: () => VoteState | null;
+  lastVoteResult: () => { winner: string; maps: MapOption[] } | null;
+  /** Only exposed when the server announced test hooks (WEBSTRIKE_TEST_FAST_MATCH=1). */
+  testFinishMatch?: (winner?: 'raiders' | 'wardens') => void;
 }
 
 declare global {
@@ -69,6 +77,7 @@ declare global {
 
 interface MatchRuntime {
   localId: number;
+  mapId: string;
   map: RenderMapData;
   weapons: GameData;
   predictor: Predictor;
@@ -100,6 +109,8 @@ interface MatchRuntime {
   scoreboard: Scoreboard;
   radar: Radar;
   pauseMenu: PauseMenu;
+  voteMenu: VoteMenu;
+  syncUi: () => void;
   spectateIndex: number;
   spectateTarget: number | null;
   prevCycleButtons: number;
@@ -137,7 +148,15 @@ function disconnectText(reason: string): string {
 function startApp(root: HTMLElement): void {
   let state: AppState = 'menu';
   let conn: Connection | null = null;
-  let bootstrapPromise: Promise<void> | null = null;
+  let weaponsPromise: Promise<void> | null = null;
+  let bootWeapons: GameData | null = null;
+  let bootManifest: Manifest | null = null;
+  const mapCache = new Map<string, RenderMapData>();
+  let currentMapId = '';
+  let currentMaps: MapOption[] = [];
+  let voteState: VoteState | null = null;
+  let lastVoteResult: { winner: string; maps: MapOption[] } | null = null;
+  let testHooks = false;
   let inMatch = false;
   let selfId: number | null = null;
   let lastSnapshot: Snapshot | null = null;
@@ -173,6 +192,10 @@ function startApp(root: HTMLElement): void {
     knife: () => view.knifeId,
     setKnife: (id: string) => view.setKnife(id),
   };
+  window.__voteDebug = {
+    state: () => voteState,
+    lastResult: () => lastVoteResult,
+  };
 
   function isKnownKnife(id: string): boolean {
     if (id === 'blade') return true;
@@ -180,25 +203,39 @@ function startApp(root: HTMLElement): void {
     return Boolean(boot?.weapons?.knives?.some((k) => k.id === id));
   }
 
-  function loadBootstrap(): Promise<void> {
-    if (!bootstrapPromise) {
-      bootstrapPromise = Promise.all([
-        fetchJSON('/api/map'),
-        fetchJSON('/api/weapons'),
-        fetchJSON('/api/manifest'),
-      ])
-        .then(([map, weapons, manifest]) => {
-          window.__bootstrap = { map, weapons, manifest };
-          view.setKnives(
-            ((weapons as GameData).knives ?? []).flatMap((k) => (k.id ? [{ id: k.id, name: k.name ?? k.id }] : [])),
-          );
+  function loadWeapons(): Promise<void> {
+    if (!weaponsPromise) {
+      weaponsPromise = Promise.all([fetchJSON('/api/weapons'), fetchJSON('/api/manifest')])
+        .then(([weapons, manifest]) => {
+          bootWeapons = weapons as GameData;
+          bootManifest = manifest as Manifest;
+          view.setKnives(((bootWeapons.knives ?? []).flatMap((k) => (k.id ? [{ id: k.id, name: k.name ?? k.id }] : []))));
         })
         .catch((err: unknown) => {
-          bootstrapPromise = null;
+          weaponsPromise = null;
           throw err;
         });
     }
-    return bootstrapPromise;
+    return weaponsPromise;
+  }
+
+  // Loads weapons/manifest once and the map JSON for the current map id, so a
+  // rotation fetches /api/map?map=<id> and the next match builds a fresh world.
+  function loadBootstrap(): Promise<void> {
+    const want = currentMapId;
+    const mapSource = want
+      ? (mapCache.has(want) ? Promise.resolve(mapCache.get(want)!) : fetchJSON(`/api/map?map=${encodeURIComponent(want)}`).then((m) => m as RenderMapData))
+      : fetchJSON('/api/map').then((m) => m as RenderMapData);
+    return Promise.all([loadWeapons(), mapSource]).then(([, map]) => {
+      if (!bootWeapons || !bootManifest) throw new Error('weapons data missing');
+      let id = want;
+      if (!id) {
+        id = (map as RenderMapData & { name?: string }).name ?? '';
+        if (id) currentMapId = id;
+      }
+      if (id) mapCache.set(id, map);
+      window.__bootstrap = { map, weapons: bootWeapons, manifest: bootManifest, mapId: id };
+    });
   }
 
   function updateNames(lobby: LobbyState): void {
@@ -206,6 +243,7 @@ function startApp(root: HTMLElement): void {
     for (const p of lobby.players) playerNames.set(p.id, p.name);
     match?.scene.setPlayerNames(playerNames);
     match?.hudModel.setNames(playerNames);
+    match?.voteMenu.setPlayers(playerNames);
   }
 
   function destroyMatch(m: MatchRuntime): void {
@@ -226,6 +264,7 @@ function startApp(root: HTMLElement): void {
     m.pauseMenu.dispose();
     m.effects.dispose();
     m.audio.dispose();
+    m.voteMenu.dispose();
     m.scene.dispose();
     m.canvas.remove();
     root.querySelector('#match-placeholder')?.classList.remove('is-live');
@@ -364,6 +403,8 @@ function startApp(root: HTMLElement): void {
 
   function applySnapshotToUi(m: MatchRuntime, snap: Snapshot): void {
     if (snap.phase !== 'live' && snap.phase !== 'freeze') m.scene.cancelInspect();
+    if (snap.phase === 'match-end' && document.pointerLockElement) document.exitPointerLock();
+    m.voteMenu.setPhase(snap.phase);
     m.hudModel.applySnapshot(snap, m.localId);
     for (const e of snap.events) {
       m.hudModel.applyEvent(e);
@@ -485,9 +526,13 @@ function startApp(root: HTMLElement): void {
       .then(() => {
         if (!inMatch || state !== 'loading') return;
         const boot = window.__bootstrap as
-          | { map: RenderMapData; weapons: GameData; manifest: Manifest }
+          | { map: RenderMapData; weapons: GameData; manifest: Manifest; mapId?: string }
           | undefined;
         if (!boot) throw new Error('bootstrap data missing');
+        if (boot.mapId && currentMapId && boot.mapId !== currentMapId) {
+          throw new Error(`bootstrap map ${boot.mapId} does not match current map ${currentMapId}`);
+        }
+        const matchMapId = boot.mapId || currentMapId;
         const placeholder = root.querySelector<HTMLElement>('#match-placeholder');
         const canvas = document.createElement('canvas');
         canvas.id = 'match-canvas';
@@ -548,8 +593,9 @@ function startApp(root: HTMLElement): void {
 
           let pauseRef: PauseMenu | null = null;
           let buyRef: BuyMenu | null = null;
+          let voteUi: VoteMenu | null = null;
           const syncUi = (): void => {
-            const open = Boolean(buyRef?.isOpen || pauseRef?.isOpen);
+            const open = Boolean(buyRef?.isOpen || pauseRef?.isOpen || voteUi?.isOpen());
             input?.setUiOpen(open);
             if (open) {
               scoreboardUi.show(false);
@@ -592,9 +638,23 @@ function startApp(root: HTMLElement): void {
           });
           buyRef = buyUi;
           buyMenu = buyUi;
+          const voteMenuUi = new VoteMenu(hudRoot, {
+            onVote(mapId) {
+              activeConn.sendVote(mapId);
+            },
+            onOpenChange() {
+              syncUi();
+            },
+          });
+          voteUi = voteMenuUi;
+          voteMenuUi.setSelf(localId);
+          voteMenuUi.setPlayers(playerNames);
+          voteMenuUi.setPhase(snap?.phase ?? 'lobby');
+          if (voteState) voteMenuUi.setState(voteState);
 
           const m: MatchRuntime = {
             localId,
+            mapId: matchMapId,
             map: boot.map,
             weapons: boot.weapons,
             predictor,
@@ -625,6 +685,8 @@ function startApp(root: HTMLElement): void {
             scoreboard: scoreboardUi,
             radar: radarUi,
             pauseMenu: pauseUi,
+            voteMenu: voteMenuUi,
+            syncUi,
             spectateIndex: 0,
             spectateTarget: null,
             prevCycleButtons: 0,
@@ -638,6 +700,7 @@ function startApp(root: HTMLElement): void {
           match = m;
           const onKeyDown = (ev: KeyboardEvent): void => {
             if (!m.running) return;
+            if (m.voteMenu.handleKey(ev)) return;
             if (m.buyMenu.isOpen && m.buyMenu.handleKey(ev)) return;
             const t = ev.target as HTMLElement | null;
             const tag = t && typeof t.tagName === 'string' ? t.tagName.toUpperCase() : '';
@@ -724,6 +787,12 @@ function startApp(root: HTMLElement): void {
               m.lastYaw = yawDeg;
               m.lastPitch = pitchDeg;
             },
+            mapId: () => m.mapId,
+            voteState: () => voteState,
+            lastVoteResult: () => lastVoteResult,
+            testFinishMatch: testHooks
+              ? (winner: 'raiders' | 'wardens' = 'raiders') => activeConn.sendTestFinishMatch(winner)
+              : undefined,
           };
           input.onInspect = () => {
             const phase = lastSnapshot?.phase;
@@ -778,6 +847,7 @@ function startApp(root: HTMLElement): void {
   function onSnapshot(snap: Snapshot): void {
     lastSnapshot = snap;
     if (snap.phase === 'lobby') {
+      voteState = null;
       leaveMatch();
       return;
     }
@@ -818,6 +888,10 @@ function startApp(root: HTMLElement): void {
     c.onWelcome = (welcome: Welcome) => {
       selfId = welcome.playerId;
       myKnife = welcome.knife || 'blade';
+      testHooks = Boolean(welcome.testHooks);
+      if (welcome.mapId) currentMapId = welcome.mapId;
+      if (welcome.maps?.length) currentMaps = welcome.maps;
+      view.setMapInfo(currentMapId, currentMaps);
       setState('lobby');
       view.setConnected(welcome);
       // A knife picked before joining is sent once the server has admitted us.
@@ -830,8 +904,21 @@ function startApp(root: HTMLElement): void {
     c.onLobby = (lobby: LobbyState) => {
       const self = selfId === null ? undefined : lobby.players.find((p) => p.id === selfId);
       if (self?.knife) myKnife = self.knife;
+      if (lobby.mapId) currentMapId = lobby.mapId;
+      if (lobby.maps?.length) currentMaps = lobby.maps;
+      view.setMapInfo(currentMapId, currentMaps);
       view.setLobby(lobby);
       updateNames(lobby);
+      if (currentMapId && !mapCache.has(currentMapId)) {
+        void loadBootstrap().catch(() => {
+          // Retried when the next match starts.
+        });
+      }
+    };
+    c.onVote = (vote: VoteState) => {
+      voteState = vote;
+      if (!vote.open && vote.winner) lastVoteResult = { winner: vote.winner, maps: vote.maps };
+      match?.voteMenu.setState(vote);
     };
     c.onSnapshot = (snap: Snapshot) => onSnapshot(snap);
     c.onNotice = (notice: Notice) => {

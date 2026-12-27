@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log"
 	"math"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"path"
@@ -43,14 +44,43 @@ const (
 	maxNameRunes         = 24
 )
 
+// MapSource is one playable map in the server's rotation registry.
+type MapSource struct {
+	ID   string
+	JSON []byte
+}
+
 // Config configures a lobby Server. FS is the webroot (built client).
+// Maps is the rotation registry in preference order; when empty, MapJSON is
+// used as a single-map registry with the map id from its JSON name.
 type Config struct {
 	FS           fs.FS
 	MapJSON      []byte
+	Maps         []MapSource
 	WeaponsJSON  []byte
 	ManifestJSON []byte
 	FirstTo      int
 	Seed         int64
+	// Rand returns a uniform integer in [0,n) for vote ties and the zero-vote
+	// fallback (nil = time-seeded generator).
+	Rand func(n int) int
+	// TestHooks enables testFinishMatch for the e2e fast-forward; off in prod.
+	TestHooks bool
+}
+
+type mapEntry struct {
+	id    string
+	name  string
+	json  []byte
+	world *game.World
+}
+
+type voteState struct {
+	open     bool
+	lastMap  string
+	votes    map[game.PlayerID]string
+	deadline uint32
+	winner   string
 }
 
 // Server is the single match room: HTTP handler, WebSocket hub and 64 Hz loop.
@@ -60,6 +90,14 @@ type Server struct {
 	mux  *http.ServeMux
 	logf func(format string, args ...any)
 
+	maps       []*mapEntry // registry order; immutable after NewServer
+	byID       map[string]*mapEntry
+	currentMap string
+	lastPlayed string
+	tick       uint32
+	vote       *voteState
+	randIntn   func(int) int
+
 	mu      sync.Mutex
 	clients map[game.PlayerID]*client
 	all     map[*client]struct{}
@@ -68,13 +106,36 @@ type Server struct {
 
 // ---- JSON message shapes ----
 
-type welcomeMsg struct {
-	Type     string        `json:"type"`
+type mapOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type voteEntry struct {
 	PlayerID game.PlayerID `json:"playerId"`
-	Protocol int           `json:"protocol"`
-	TickRate int           `json:"tickRate"`
-	Host     bool          `json:"host"`
-	Knife    string        `json:"knife"`
+	Map      string        `json:"map"`
+}
+
+type voteStateMsg struct {
+	Type     string      `json:"type"`
+	Open     bool        `json:"open"`
+	LastMap  string      `json:"lastMap"`
+	Maps     []mapOption `json:"maps"`
+	Votes    []voteEntry `json:"votes"`
+	EndsInMs int         `json:"endsInMs"`
+	Winner   string      `json:"winner,omitempty"`
+}
+
+type welcomeMsg struct {
+	Type      string        `json:"type"`
+	PlayerID  game.PlayerID `json:"playerId"`
+	Protocol  int           `json:"protocol"`
+	TickRate  int           `json:"tickRate"`
+	Host      bool          `json:"host"`
+	Knife     string        `json:"knife"`
+	MapID     string        `json:"mapId"`
+	Maps      []mapOption   `json:"maps"`
+	TestHooks bool          `json:"testHooks,omitempty"`
 }
 
 type lobbyPlayer struct {
@@ -95,6 +156,9 @@ type lobbyMsg struct {
 	ScoreRaiders int           `json:"scoreRaiders"`
 	ScoreWardens int           `json:"scoreWardens"`
 	Players      []lobbyPlayer `json:"players"`
+	MapID        string        `json:"mapId"`
+	Maps         []mapOption   `json:"maps"`
+	LastMap      string        `json:"lastMap,omitempty"`
 }
 
 type noticeMsg struct {
@@ -120,13 +184,41 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lobby: weapons JSON: %w", err)
 	}
-	mapData, err := game.LoadMap(cfg.MapJSON)
-	if err != nil {
-		return nil, fmt.Errorf("lobby: map JSON: %w", err)
+	sources := cfg.Maps
+	if len(sources) == 0 {
+		if len(cfg.MapJSON) == 0 {
+			return nil, errors.New("lobby: Config.Maps or Config.MapJSON is required")
+		}
+		mapData, err := game.LoadMap(cfg.MapJSON)
+		if err != nil {
+			return nil, fmt.Errorf("lobby: map JSON: %w", err)
+		}
+		id := mapData.Name
+		if id == "" {
+			id = "siesta"
+		}
+		sources = []MapSource{{ID: id, JSON: cfg.MapJSON}}
 	}
-	world, err := game.NewWorld(mapData)
-	if err != nil {
-		return nil, fmt.Errorf("lobby: world: %w", err)
+	maps := make([]*mapEntry, 0, len(sources))
+	byID := make(map[string]*mapEntry, len(sources))
+	for _, src := range sources {
+		if src.ID == "" {
+			return nil, errors.New("lobby: map source with empty ID")
+		}
+		if _, dup := byID[src.ID]; dup {
+			return nil, fmt.Errorf("lobby: duplicate map id %q", src.ID)
+		}
+		mapData, err := game.LoadMap(src.JSON)
+		if err != nil {
+			return nil, fmt.Errorf("lobby: map JSON %q: %w", src.ID, err)
+		}
+		world, err := game.NewWorld(mapData)
+		if err != nil {
+			return nil, fmt.Errorf("lobby: world %q: %w", src.ID, err)
+		}
+		e := &mapEntry{id: src.ID, name: displayName(src.ID), json: src.JSON, world: world}
+		maps = append(maps, e)
+		byID[src.ID] = e
 	}
 	mcfg := game.DefaultMatchConfig()
 	if cfg.FirstTo == 5 || cfg.FirstTo == 8 || cfg.FirstTo == 13 {
@@ -134,18 +226,48 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	mcfg.Seed = cfg.Seed
 
+	sim := game.NewSim(maps[0].world, data, mcfg)
+	if len(maps) > 1 {
+		// Multi-map servers own the match-end -> lobby transition: the next map
+		// is chosen by the post-match vote, not by the RoundEndDelay timer.
+		sim.HoldMatchEnd(true)
+	}
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	randIntn := rng.Intn
+	if cfg.Rand != nil {
+		randIntn = cfg.Rand
+	}
 	srv := &Server{
-		cfg:     cfg,
-		sim:     game.NewSim(world, data, mcfg),
-		logf:    log.Printf,
-		clients: map[game.PlayerID]*client{},
-		all:     map[*client]struct{}{},
+		cfg:        cfg,
+		sim:        sim,
+		maps:       maps,
+		byID:       byID,
+		currentMap: maps[0].id,
+		randIntn:   randIntn,
+		logf:       log.Printf,
+		clients:    map[game.PlayerID]*client{},
+		all:        map[*client]struct{}{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		serveBytes(w, []byte(`{"ok":true}`))
 	})
-	mux.HandleFunc("GET /api/map", func(w http.ResponseWriter, r *http.Request) { serveBytes(w, cfg.MapJSON) })
+	mux.HandleFunc("GET /api/map", func(w http.ResponseWriter, r *http.Request) {
+		want := r.URL.Query().Get("map")
+		if want == "" {
+			srv.mu.Lock()
+			want = srv.currentMap
+			srv.mu.Unlock()
+		}
+		entry := srv.byID[want]
+		if entry == nil {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"unknown map"}`))
+			return
+		}
+		serveBytes(w, entry.json)
+	})
 	mux.HandleFunc("GET /api/weapons", func(w http.ResponseWriter, r *http.Request) { serveBytes(w, cfg.WeaponsJSON) })
 	mux.HandleFunc("GET /api/manifest", func(w http.ResponseWriter, r *http.Request) { serveBytes(w, cfg.ManifestJSON) })
 	mux.HandleFunc("GET /api/", apiNotFound)
@@ -159,6 +281,26 @@ func serveBytes(w http.ResponseWriter, data []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write(data)
 }
+
+// displayName turns a map id ("medina") into its display name ("Medina").
+func displayName(id string) string {
+	r := []rune(id)
+	if len(r) == 0 {
+		return id
+	}
+	r[0] = unicode.ToUpper(r[0])
+	return string(r)
+}
+
+func (srv *Server) mapOptions() []mapOption {
+	out := make([]mapOption, 0, len(srv.maps))
+	for _, m := range srv.maps {
+		out = append(out, mapOption{ID: m.id, Name: m.name})
+	}
+	return out
+}
+
+func (srv *Server) hasMap(id string) bool { return srv.byID[id] != nil }
 
 func apiNotFound(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -394,6 +536,13 @@ func (srv *Server) dropListLocked(cs []*client) {
 		changed = true
 	}
 	if changed {
+		if srv.vote != nil && srv.vote.open {
+			if srv.allVotedLocked() {
+				srv.closeVoteLocked() // broadcasts the closed vote and the rotated lobby
+				return
+			}
+			srv.broadcastVoteLocked() // a departed player's vote no longer counts
+		}
 		srv.broadcastLobbyLocked()
 	}
 }
@@ -484,7 +633,152 @@ func (srv *Server) lobbyLocked() lobbyMsg {
 		Type: "lobby", Host: host, FirstTo: srv.sim.Config().FirstTo,
 		Phase: srv.sim.Phase().String(), Round: srv.sim.Round(),
 		ScoreRaiders: raiders, ScoreWardens: wardens, Players: players,
+		MapID: srv.currentMap, Maps: srv.mapOptions(), LastMap: srv.lastPlayed,
 	}
+}
+
+// ---- map vote & rotation ----
+
+// voteDurationTicks is the post-match vote window (15 s at 64 Hz).
+const voteDurationTicks = 15 * game.TickRate
+
+// openVoteLocked starts the post-match map vote; single-map servers skip it.
+func (srv *Server) openVoteLocked() {
+	if len(srv.maps) < 2 {
+		return
+	}
+	srv.vote = &voteState{
+		open:     true,
+		lastMap:  srv.currentMap,
+		votes:    map[game.PlayerID]string{},
+		deadline: srv.tick + voteDurationTicks,
+	}
+	srv.broadcastVoteLocked()
+}
+
+func (srv *Server) voteMsgLocked() voteStateMsg {
+	v := srv.vote
+	msg := voteStateMsg{
+		Type: "voteState", Open: v.open, LastMap: v.lastMap,
+		Maps: srv.mapOptions(), Votes: []voteEntry{}, Winner: v.winner,
+	}
+	if v.open && v.deadline > srv.tick {
+		msg.EndsInMs = int(v.deadline-srv.tick) * 1000 / game.TickRate
+	}
+	ids := make([]game.PlayerID, 0, len(v.votes))
+	for id := range v.votes {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		if _, ok := srv.clients[id]; !ok {
+			continue
+		}
+		msg.Votes = append(msg.Votes, voteEntry{PlayerID: id, Map: v.votes[id]})
+	}
+	return msg
+}
+
+func (srv *Server) broadcastVoteLocked() {
+	if srv.vote == nil {
+		return
+	}
+	f := jsonFrame(srv.voteMsgLocked())
+	var failed []*client
+	for _, c := range srv.sortedClientsLocked() {
+		if !send(c, f) {
+			failed = append(failed, c)
+		}
+	}
+	if len(failed) > 0 {
+		srv.dropListLocked(failed)
+	}
+}
+
+// allVotedLocked reports whether every connected joined player has voted.
+func (srv *Server) allVotedLocked() bool {
+	if srv.vote == nil || !srv.vote.open {
+		return false
+	}
+	for id := range srv.clients {
+		if _, ok := srv.vote.votes[id]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// closeVoteLocked tallies the votes, broadcasts the closed voteState with the
+// winner and rotates to that map. Caller holds srv.mu.
+func (srv *Server) closeVoteLocked() {
+	v := srv.vote
+	if v == nil || !v.open {
+		return
+	}
+	tally := map[string]int{}
+	for id, m := range v.votes {
+		if _, ok := srv.clients[id]; ok {
+			tally[m]++
+		}
+	}
+	winner := srv.pickWinnerLocked(tally, v)
+	v.open = false
+	v.winner = winner
+	srv.broadcastVoteLocked()
+	srv.rotateLocked(winner)
+}
+
+// pickWinnerLocked chooses the map with the most votes (random among ties).
+// With no votes it picks uniformly among all maps except the one just played
+// (unless the registry only has that one map). Explicit votes for the last map
+// are allowed and can win.
+func (srv *Server) pickWinnerLocked(tally map[string]int, v *voteState) string {
+	best := 0
+	var tied []string
+	for _, m := range srv.maps {
+		n := tally[m.id]
+		if n > best {
+			best, tied = n, []string{m.id}
+		} else if n == best && n > 0 {
+			tied = append(tied, m.id)
+		}
+	}
+	if best > 0 {
+		return tied[srv.pickIndex(len(tied))]
+	}
+	cands := make([]string, 0, len(srv.maps))
+	for _, m := range srv.maps {
+		if len(srv.maps) > 1 && m.id == v.lastMap {
+			continue
+		}
+		cands = append(cands, m.id)
+	}
+	return cands[srv.pickIndex(len(cands))]
+}
+
+// pickIndex clamps injectable randomness to [0,n).
+func (srv *Server) pickIndex(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	i := srv.randIntn(n)
+	if i < 0 || i >= n {
+		i = ((i % n) + n) % n
+	}
+	return i
+}
+
+// rotateLocked moves the simulation onto winner's world and broadcasts the
+// lobby state for the new map. Caller holds srv.mu.
+func (srv *Server) rotateLocked(winner string) {
+	entry := srv.byID[winner]
+	if entry == nil {
+		return
+	}
+	srv.lastPlayed = srv.currentMap
+	srv.currentMap = entry.id
+	srv.sim.RotateWorld(entry.world)
+	srv.broadcastLobbyLocked()
 }
 
 // broadcastLobbyLocked sends the lobby state to every joined client. Caller
@@ -650,6 +944,45 @@ func (srv *Server) handleText(c *client, data []byte) {
 			return
 		}
 		srv.broadcastLobbyLocked()
+	case "vote":
+		var m struct {
+			Map string `json:"map"`
+		}
+		if err := json.Unmarshal(data, &m); err != nil {
+			srv.noticeLocked(c, "bad_json", "invalid JSON message")
+			return
+		}
+		if srv.vote == nil || !srv.vote.open {
+			srv.noticeLocked(c, "bad_vote", "map voting is not open")
+			return
+		}
+		if !srv.hasMap(m.Map) {
+			srv.noticeLocked(c, "bad_vote", "unknown map: "+m.Map)
+			return
+		}
+		srv.vote.votes[c.id] = m.Map
+		srv.broadcastVoteLocked()
+		if srv.allVotedLocked() {
+			srv.closeVoteLocked()
+		}
+	case "testFinishMatch":
+		// Test-only fast-forward for the browser e2e; enabled by WEBSTRIKE_TEST_FAST_MATCH=1.
+		if !srv.cfg.TestHooks {
+			srv.noticeLocked(c, "unknown_type", "unknown message type")
+			return
+		}
+		var m struct {
+			Winner string `json:"winner"`
+		}
+		if err := json.Unmarshal(data, &m); err != nil {
+			srv.noticeLocked(c, "bad_json", "invalid JSON message")
+			return
+		}
+		winner := game.TeamRaiders
+		if m.Winner == "wardens" {
+			winner = game.TeamWardens
+		}
+		srv.sim.ForceMatchEnd(winner)
 	default:
 		srv.noticeLocked(c, "unknown_type", "unknown message type")
 	}
@@ -696,7 +1029,11 @@ func (srv *Server) handleHelloLocked(c *client, data []byte) {
 	}
 	srv.sendLocked(c, jsonFrame(welcomeMsg{
 		Type: "welcome", PlayerID: id, Protocol: ProtocolVersion, TickRate: game.TickRate, Host: p != nil && p.Host, Knife: knife,
+		MapID: srv.currentMap, Maps: srv.mapOptions(), TestHooks: srv.cfg.TestHooks,
 	}))
+	if srv.vote != nil && srv.vote.open {
+		srv.sendLocked(c, jsonFrame(srv.voteMsgLocked()))
+	}
 	srv.broadcastLobbyLocked()
 }
 
@@ -755,8 +1092,18 @@ func (srv *Server) stepOnce() {
 		c.ackSeq = in.Seq
 		inputs[c.id] = in
 	}
+	srv.tick++
 	srv.sim.Step(inputs)
-	if srv.sim.Phase() != phaseBefore || srv.lobbyLocked().Host != hostBefore {
+	rotated := false
+	if srv.vote != nil && srv.vote.open && srv.tick >= srv.vote.deadline {
+		srv.closeVoteLocked()
+		rotated = !srv.vote.open && srv.sim.Phase() == game.PhaseLobby
+	}
+	phaseAfter := srv.sim.Phase()
+	if !rotated && (phaseAfter != phaseBefore || srv.lobbyLocked().Host != hostBefore) {
+		if phaseAfter == game.PhaseMatchEnd && phaseBefore != game.PhaseMatchEnd {
+			srv.openVoteLocked()
+		}
 		srv.broadcastLobbyLocked()
 	}
 

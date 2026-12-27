@@ -9,6 +9,7 @@ import {
   type Phase,
   type Snapshot,
   type Team,
+  type VoteState,
   type Welcome,
 } from './protocol';
 
@@ -20,7 +21,7 @@ interface ErrorMessage {
   message: string;
 }
 
-type ServerMessage = Welcome | LobbyState | Notice | ErrorMessage | { type?: string };
+type ServerMessage = Welcome | LobbyState | Notice | VoteState | ErrorMessage | { type?: string };
 
 /** Same-origin WebSocket URL: ws:// (or wss:// behind https) on the page's host + /ws. */
 export function defaultWsUrl(loc: Pick<Location, 'protocol' | 'host'> = window.location): string {
@@ -38,6 +39,7 @@ export class Connection {
   onLobby?: (l: LobbyState) => void;
   onSnapshot?: (s: Snapshot) => void;
   onNotice?: (n: Notice) => void;
+  onVote?: (v: VoteState) => void;
   onClose?: (reason: string) => void;
 
   private readonly url: string;
@@ -105,6 +107,15 @@ export class Connection {
     this.sendJSON({ type: 'sell', item });
   }
 
+  sendVote(map: string): void {
+    this.sendJSON({ type: 'vote', map });
+  }
+
+  /** Test-only fast-forward; the server rejects it unless test hooks are enabled. */
+  sendTestFinishMatch(winner: 'raiders' | 'wardens'): void {
+    this.sendJSON({ type: 'testFinishMatch', winner });
+  }
+
   private sendJSON(msg: object): void {
     const ws = this.ws;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
@@ -128,6 +139,9 @@ export class Connection {
           break;
         case 'notice':
           this.onNotice?.(msg as Notice);
+          break;
+        case 'voteState':
+          this.onVote?.(msg as VoteState);
           break;
         case 'error':
           this.lastError = (msg as ErrorMessage).message || 'server error';
