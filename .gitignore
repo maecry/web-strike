@@ -14,3 +14,5 @@
 *.exe
 .env
 /tools/playtest/out/
+
+/.superpowers/
