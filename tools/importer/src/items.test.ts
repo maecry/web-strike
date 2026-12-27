@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildGameData, buildGameDataFromItems, loadItemsGame, loadTuning, resolvePrefab } from './items';
-import { GEAR_IDS, GRENADE_IDS, ROSTER, WEAPON_IDS } from './roster';
+import { GEAR_IDS, GRENADE_IDS, KNIFE_IDS, KNIVES, ROSTER, WEAPON_IDS } from './roster';
 import { openVPK } from './vpk';
 
 const TUNING_PATH = resolve(import.meta.dirname, '../../../shared/data/tuning.json');
@@ -66,6 +66,11 @@ describe('roster', () => {
     expect(WEAPON_IDS).toHaveLength(14);
     expect(GRENADE_IDS).toEqual(['frag', 'flashbang', 'smoke', 'firebomb', 'incendiary', 'charge']);
     expect(GEAR_IDS).toEqual(['vest', 'vest_helmet', 'defuse_kit']);
+    expect(KNIFE_IDS).toEqual([
+      'blade_butterfly', 'blade_karambit', 'blade_m9', 'blade_flip', 'blade_huntsman',
+      'blade_falchion', 'blade_bowie', 'blade_stiletto', 'blade_talon', 'blade_ursus',
+      'blade_navaja', 'blade_gut',
+    ]);
     const names: Record<string, string> = {
       blade: 'Ranger Blade',
       sparrow: 'Sparrow',
@@ -90,10 +95,29 @@ describe('roster', () => {
       vest: 'Armor Vest',
       vest_helmet: 'Vest + Helmet',
       defuse_kit: 'Defuse Kit',
+      blade_butterfly: 'Butterfly Blade',
+      blade_karambit: 'Karambit Blade',
+      blade_m9: 'M9 Blade',
+      blade_flip: 'Flip Blade',
+      blade_huntsman: 'Huntsman Blade',
+      blade_falchion: 'Falchion Blade',
+      blade_bowie: 'Bowie Blade',
+      blade_stiletto: 'Stiletto Blade',
+      blade_talon: 'Talon Blade',
+      blade_ursus: 'Ursus Blade',
+      blade_navaja: 'Navaja Blade',
+      blade_gut: 'Gut Blade',
     };
     for (const id of [...WEAPON_IDS, ...GRENADE_IDS, ...GEAR_IDS]) {
       expect(ROSTER[id]?.name).toBe(names[id]);
       expect(ROSTER[id]?.id).toBe(id);
+    }
+    for (const id of KNIFE_IDS) {
+      expect(KNIVES[id].name).toBe(names[id]);
+      expect(KNIVES[id].id).toBe(id);
+      expect(KNIVES[id].kind).toBe('knife');
+      expect(KNIVES[id].team).toBe('both');
+      expect(KNIVES[id].model.view).toBe(`/assets/local/${KNIVES[id].referenceModelBase}`);
     }
   });
 });
@@ -134,12 +158,22 @@ describe.skipIf(!hasInstall)('items game (reference install)', () => {
     expect(ak.item_type_name).toBe('#CSGO_Type_Rifle');
   });
 
-  it('builds weapons.json with every gun, grenade and gear id', () => {
+  it('builds weapons.json with every gun, grenade, gear and knife id', () => {
     const data = buildGameData(dir, tuning);
+    expect(Object.keys(data).sort()).toEqual(['weapons', 'gear', 'grenades', 'economy', 'knives'].sort());
     expect(Object.keys(data.weapons).sort()).toEqual([...WEAPON_IDS].sort());
     expect(Object.keys(data.grenades).sort()).toEqual([...GRENADE_IDS].sort());
     expect(Object.keys(data.gear).sort()).toEqual([...GEAR_IDS].sort());
     expect(data.economy).toEqual(tuning.economy);
+    expect(data.knives.map((knife) => knife.id)).toEqual([...KNIFE_IDS]);
+    for (const knife of data.knives) {
+      const entry = KNIVES[knife.id as (typeof KNIFE_IDS)[number]];
+      expect(Object.keys(knife).sort(), knife.id).toEqual(['id', 'name', 'team', 'kind', 'model'].sort());
+      expect(knife.name, knife.id).toBe(entry.name);
+      expect(knife.team, knife.id).toBe('both');
+      expect(knife.kind, knife.id).toBe('knife');
+      expect(knife.model.view, knife.id).toBe(`/assets/local/${entry.referenceModelBase}`);
+    }
 
     const weaponKeys = [
       'id', 'name', 'category', 'slot', 'team', 'price', 'damage', 'armorRatio', 'penetration',
@@ -249,6 +283,11 @@ describe.skipIf(!hasInstall)('items game (reference install)', () => {
     }
     for (const id of GEAR_IDS) {
       expect(vpk.find(ROSTER[id]!.icon), `${id} icon`).toBeDefined();
+    }
+    for (const id of KNIFE_IDS) {
+      const entry = KNIVES[id];
+      expect(entry.model.view, id).toBe(`/assets/local/${entry.referenceModelBase}`);
+      expect(vpk.find(`${entry.referenceModelBase}.mdl`), `${id} reference mdl`).toBeDefined();
     }
   });
 

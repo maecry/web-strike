@@ -33,7 +33,7 @@ export interface ImportReport {
     fx: CategoryTotals;
     models: CategoryTotals;
   };
-  counts: { weapons: number; grenades: number; gear: number };
+  counts: { weapons: number; grenades: number; gear: number; knives: number };
   warnings: string[];
 }
 
@@ -356,6 +356,7 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
       weapons: Object.keys(weapons.weapons).length,
       grenades: Object.keys(weapons.grenades).length,
       gear: Object.keys(weapons.gear).length,
+      knives: weapons.knives.length,
     },
     warnings,
   };

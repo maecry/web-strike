@@ -4,6 +4,8 @@ import { parseKeyValues, type KVObject, type KVValue } from './keyvalues';
 import {
   GEAR_IDS,
   GRENADE_IDS,
+  KNIFE_IDS,
+  KNIVES,
   ROSTER,
   WEAPON_IDS,
   type ItemRosterEntry,
@@ -142,11 +144,20 @@ export interface GrenadeData {
   spec: GrenadeSpec;
 }
 
+export interface KnifeData {
+  id: string;
+  name: string;
+  team: Team;
+  kind: 'knife';
+  model: { view: string };
+}
+
 export interface GameData {
   weapons: Record<string, WeaponData>;
   gear: Record<string, GearData>;
   grenades: Record<string, GrenadeData>;
   economy: Economy;
+  knives: KnifeData[];
 }
 
 function isObject(value: KVValue | undefined): value is KVObject {
@@ -573,7 +584,17 @@ export function buildGameDataFromItems(itemsGame: KVObject, tuning: Tuning): Gam
   for (const id of GEAR_IDS) {
     gear[id] = buildGear(id, ROSTER[id], itemsGame);
   }
-  return { weapons, gear, grenades, economy };
+  const knives: KnifeData[] = KNIFE_IDS.map((id) => {
+    const entry = KNIVES[id];
+    return {
+      id: entry.id,
+      name: entry.name,
+      team: entry.team,
+      kind: entry.kind,
+      model: { view: entry.model.view },
+    };
+  });
+  return { weapons, gear, grenades, economy, knives };
 }
 
 export function buildGameData(sourceDir: string, tuning: Tuning): GameData {

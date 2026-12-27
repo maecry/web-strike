@@ -22,9 +22,25 @@ export const GRENADE_IDS = ['frag', 'flashbang', 'smoke', 'firebomb', 'incendiar
 
 export const GEAR_IDS = ['vest', 'vest_helmet', 'defuse_kit'] as const;
 
+export const KNIFE_IDS = [
+  'blade_butterfly',
+  'blade_karambit',
+  'blade_m9',
+  'blade_flip',
+  'blade_huntsman',
+  'blade_falchion',
+  'blade_bowie',
+  'blade_stiletto',
+  'blade_talon',
+  'blade_ursus',
+  'blade_navaja',
+  'blade_gut',
+] as const;
+
 export type WeaponId = (typeof WEAPON_IDS)[number];
 export type GrenadeId = (typeof GRENADE_IDS)[number];
 export type GearId = (typeof GEAR_IDS)[number];
+export type KnifeId = (typeof KNIFE_IDS)[number];
 export type Team = 'raiders' | 'wardens' | 'both';
 export type WeaponCategory = 'pistol' | 'smg' | 'rifle' | 'sniper' | 'melee';
 export type WeaponSlot = 'primary' | 'secondary' | 'melee';
@@ -65,6 +81,17 @@ export interface ItemRosterEntry {
   icon: string;
   /** Spec-table price, asserted against the item's `in game price`. */
   price: number;
+}
+
+export interface KnifeRosterEntry {
+  kind: 'knife';
+  id: KnifeId;
+  /** Original Web-Strike display name. */
+  name: string;
+  team: 'both';
+  /** Reference viewmodel base (VPK path without extension). */
+  referenceModelBase: string;
+  model: { view: string };
 }
 
 type Roster = { [K in WeaponId]: WeaponRosterEntry } & { [K in GrenadeId]: ItemRosterEntry } & {
@@ -358,4 +385,31 @@ export const ROSTER: Roster = {
     icon: 'materials/vgui/gfx/vgui/defuser.vtf',
     price: 400,
   },
+};
+
+function knife(id: KnifeId, name: string, referenceModelBase: string): KnifeRosterEntry {
+  return {
+    kind: 'knife',
+    id,
+    name,
+    team: 'both',
+    referenceModelBase,
+    model: { view: `/assets/local/${referenceModelBase}` },
+  };
+}
+
+// Reference knife viewmodels, mapped to original Web-Strike ids/names inside the importer only.
+export const KNIVES: { [K in KnifeId]: KnifeRosterEntry } = {
+  blade_butterfly: knife('blade_butterfly', 'Butterfly Blade', 'models/weapons/v_knife_butterfly'),
+  blade_karambit: knife('blade_karambit', 'Karambit Blade', 'models/weapons/v_knife_karam'),
+  blade_m9: knife('blade_m9', 'M9 Blade', 'models/weapons/v_knife_m9_bay'),
+  blade_flip: knife('blade_flip', 'Flip Blade', 'models/weapons/v_knife_flip'),
+  blade_huntsman: knife('blade_huntsman', 'Huntsman Blade', 'models/weapons/v_knife_tactical'),
+  blade_falchion: knife('blade_falchion', 'Falchion Blade', 'models/weapons/v_knife_falchion_advanced'),
+  blade_bowie: knife('blade_bowie', 'Bowie Blade', 'models/weapons/v_knife_survival_bowie'),
+  blade_stiletto: knife('blade_stiletto', 'Stiletto Blade', 'models/weapons/v_knife_stiletto'),
+  blade_talon: knife('blade_talon', 'Talon Blade', 'models/weapons/v_knife_widowmaker'),
+  blade_ursus: knife('blade_ursus', 'Ursus Blade', 'models/weapons/v_knife_ursus'),
+  blade_navaja: knife('blade_navaja', 'Navaja Blade', 'models/weapons/v_knife_gypsy_jackknife'),
+  blade_gut: knife('blade_gut', 'Gut Blade', 'models/weapons/v_knife_gut'),
 };

@@ -14,7 +14,8 @@ async function main(argv: string[]): Promise<number> {
   for (const warning of result.warnings) console.warn(`Warning: ${warning}`);
   console.log(
     `Wrote ${join(repoRootAbs, 'generated', 'data', 'weapons.json')} (${Object.keys(result.weapons.weapons).length} weapons, ` +
-      `${Object.keys(result.weapons.grenades).length} grenades, ${Object.keys(result.weapons.gear).length} gear)`,
+      `${Object.keys(result.weapons.grenades).length} grenades, ${Object.keys(result.weapons.gear).length} gear, ` +
+      `${result.weapons.knives.length} knives)`,
   );
   console.log(
     `Wrote ${join(repoRootAbs, 'generated', 'assets', 'manifest.json')} ` +

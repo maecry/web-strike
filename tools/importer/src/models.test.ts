@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runImport, type ImportResult } from './media';
 import { fileRecord, type FileRecord } from './manifest';
-import { extractModelBundle, OPERATOR_MODELS } from './models';
+import { extractModelBundle, OPERATOR_MODELS, runModelStage } from './models';
+import { KNIFE_IDS } from './roster';
 import { openVPK, type VPK } from './vpk';
 
 const sourceDir = process.env.SOURCE_GAME_DIR;
@@ -120,5 +121,31 @@ describe.skipIf(!hasInstall)('runImport model stage (reference install)', () => 
     }
     expect(result.manifest.files.some((f) => f.path.endsWith('.vmt'))).toBe(true);
     expect(result.manifest.files.some((f) => f.path.endsWith('.vtf'))).toBe(true);
+  });
+
+  it('extracts all knife viewmodel bundles and lists them in manifest files', () => {
+    const knives = result.weapons.knives;
+    expect(knives.map((knife) => knife.id)).toEqual([...KNIFE_IDS]);
+    for (const knife of knives) {
+      const view = knife.model.view;
+      expect(view, knife.id).toMatch(/^\/assets\/local\/models\/weapons\/v_knife_/);
+      for (const ext of ['.mdl', '.vvd', '.dx90.vtx']) {
+        const url = `${view}${ext}`;
+        expect(result.manifest.files.some((f) => f.path === url), url).toBe(true);
+        const abs = urlToGenerated(repoRoot, url);
+        expect(existsSync(abs), url).toBe(true);
+        if (ext === '.mdl') expect(readFileSync(abs).toString('latin1', 0, 4), url).toBe('IDST');
+      }
+    }
+  });
+
+  it('throws naming the missing knife model when a knife viewmodel is absent', () => {
+    const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
+    const bad = structuredClone(result.weapons);
+    const missing = '/assets/local/models/weapons/v_knife_does_not_exist';
+    bad.knives = [{ ...bad.knives[0]!, model: { view: missing } }];
+    expect(() => runModelStage(vpk, join(tmpdir(), 'webstrike-knife-missing'), bad, [])).toThrow(
+      /models\/weapons\/v_knife_does_not_exist\.mdl/,
+    );
   });
 });

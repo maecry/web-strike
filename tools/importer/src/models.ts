@@ -195,6 +195,7 @@ export function runModelStage(
   };
   const bases = [
     ...Object.values(weapons.weapons).map((weapon) => weapon.model.view),
+    ...weapons.knives.map((knife) => knife.model.view),
     operators.raiders,
     operators.wardens,
   ];
