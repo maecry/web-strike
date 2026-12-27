@@ -1073,5 +1073,115 @@
       2900,
       3400
     ]
-  }
+  },
+  "knives": [
+    {
+      "id": "blade_butterfly",
+      "name": "Butterfly Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_butterfly"
+      }
+    },
+    {
+      "id": "blade_karambit",
+      "name": "Karambit Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_karam"
+      }
+    },
+    {
+      "id": "blade_m9",
+      "name": "M9 Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_m9_bay"
+      }
+    },
+    {
+      "id": "blade_flip",
+      "name": "Flip Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_flip"
+      }
+    },
+    {
+      "id": "blade_huntsman",
+      "name": "Huntsman Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_tactical"
+      }
+    },
+    {
+      "id": "blade_falchion",
+      "name": "Falchion Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_falchion_advanced"
+      }
+    },
+    {
+      "id": "blade_bowie",
+      "name": "Bowie Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_survival_bowie"
+      }
+    },
+    {
+      "id": "blade_stiletto",
+      "name": "Stiletto Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_stiletto"
+      }
+    },
+    {
+      "id": "blade_talon",
+      "name": "Talon Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_widowmaker"
+      }
+    },
+    {
+      "id": "blade_ursus",
+      "name": "Ursus Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_ursus"
+      }
+    },
+    {
+      "id": "blade_navaja",
+      "name": "Navaja Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_gypsy_jackknife"
+      }
+    },
+    {
+      "id": "blade_gut",
+      "name": "Gut Blade",
+      "team": "both",
+      "kind": "knife",
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_gut"
+      }
+    }
+  ]
 }

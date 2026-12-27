@@ -182,7 +182,7 @@ export interface ModelStageResult {
   files: FileRecord[];
 }
 
-/** Extracts every weapon viewmodel plus both operator models and resolves their manifest URLs. */
+/** Extracts every weapon and knife viewmodel plus both operator models and resolves their manifest URLs. */
 export function runModelStage(
   vpk: VPK,
   outDir: string,

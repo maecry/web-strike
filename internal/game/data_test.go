@@ -50,6 +50,33 @@ func TestLoadGameData(t *testing.T) {
 			t.Errorf("missing gear %q", id)
 		}
 	}
+	knifeIDs := []string{
+		"blade_butterfly", "blade_karambit", "blade_m9", "blade_flip", "blade_huntsman", "blade_falchion",
+		"blade_bowie", "blade_stiletto", "blade_talon", "blade_ursus", "blade_navaja", "blade_gut",
+	}
+	if len(gd.Knives) != len(knifeIDs) {
+		t.Errorf("knives = %d, want %d", len(gd.Knives), len(knifeIDs))
+	}
+	for i, id := range knifeIDs {
+		k, ok := gd.KnifeDefFor(id)
+		if !ok {
+			t.Errorf("missing knife %q", id)
+			continue
+		}
+		if k.ID != id || k.Name == "" || k.Team != "both" || k.Kind != "knife" ||
+			!strings.HasPrefix(k.Model.View, "/assets/local/models/weapons/") {
+			t.Errorf("knife %q = %+v", id, k)
+		}
+		if i < len(gd.Knives) && gd.Knives[i].ID != id {
+			t.Errorf("knives[%d] = %q, want %q (order preserved)", i, gd.Knives[i].ID, id)
+		}
+	}
+	if _, ok := gd.KnifeDefFor("blade"); ok {
+		t.Errorf("blade should not have a selectable KnifeDef")
+	}
+	if _, ok := gd.KnifeDefFor("nope"); ok {
+		t.Errorf("KnifeDefFor(nope) returned ok")
+	}
 
 	m := gd.Weapons["marauder"]
 	if m.Price != 2700 || m.Damage != 36 || m.ArmorRatio != 1.55 || m.Penetration != 2 ||
@@ -147,6 +174,65 @@ func TestLoadGameData(t *testing.T) {
 		})
 		if err == nil || !strings.Contains(err.Error(), "vest") {
 			t.Errorf("err = %v, want error naming vest", err)
+		}
+	})
+	t.Run("missing knives", func(t *testing.T) {
+		err := mutate(t, func(root map[string]any) {
+			delete(root, "knives")
+		})
+		if err == nil || !strings.Contains(err.Error(), "knives") {
+			t.Errorf("err = %v, want error naming knives", err)
+		}
+	})
+	t.Run("empty knives", func(t *testing.T) {
+		err := mutate(t, func(root map[string]any) {
+			root["knives"] = []any{}
+		})
+		if err == nil || !strings.Contains(err.Error(), "knives") {
+			t.Errorf("err = %v, want error naming knives", err)
+		}
+	})
+	knifeAt := func(root map[string]any, i int) map[string]any {
+		return root["knives"].([]any)[i].(map[string]any)
+	}
+	t.Run("duplicate knife id", func(t *testing.T) {
+		err := mutate(t, func(root map[string]any) {
+			knifeAt(root, 1)["id"] = knifeAt(root, 0)["id"]
+		})
+		if err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Errorf("err = %v, want duplicate error", err)
+		}
+	})
+	t.Run("empty knife id", func(t *testing.T) {
+		err := mutate(t, func(root map[string]any) {
+			knifeAt(root, 0)["id"] = ""
+		})
+		if err == nil || !strings.Contains(err.Error(), "empty id") {
+			t.Errorf("err = %v, want empty id error", err)
+		}
+	})
+	t.Run("empty knife name", func(t *testing.T) {
+		err := mutate(t, func(root map[string]any) {
+			knifeAt(root, 0)["name"] = ""
+		})
+		if err == nil || !strings.Contains(err.Error(), "blade_butterfly") {
+			t.Errorf("err = %v, want error naming blade_butterfly", err)
+		}
+	})
+	t.Run("bad knife kind", func(t *testing.T) {
+		err := mutate(t, func(root map[string]any) {
+			knifeAt(root, 0)["kind"] = "rifle"
+		})
+		if err == nil || !strings.Contains(err.Error(), "blade_butterfly") {
+			t.Errorf("err = %v, want error naming blade_butterfly", err)
+		}
+	})
+	t.Run("bad knife view URL", func(t *testing.T) {
+		err := mutate(t, func(root map[string]any) {
+			knifeAt(root, 0)["model"].(map[string]any)["view"] = "/assets/remote/v_knife_butterfly"
+		})
+		if err == nil || !strings.Contains(err.Error(), "blade_butterfly") {
+			t.Errorf("err = %v, want error naming blade_butterfly", err)
 		}
 	})
 	if _, err := LoadGameData([]byte("{")); err == nil {

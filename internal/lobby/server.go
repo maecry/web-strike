@@ -74,6 +74,7 @@ type welcomeMsg struct {
 	Protocol int           `json:"protocol"`
 	TickRate int           `json:"tickRate"`
 	Host     bool          `json:"host"`
+	Knife    string        `json:"knife"`
 }
 
 type lobbyPlayer struct {
@@ -82,6 +83,7 @@ type lobbyPlayer struct {
 	Team      string        `json:"team"`
 	Ready     bool          `json:"ready"`
 	Connected bool          `json:"connected"`
+	Knife     string        `json:"knife"`
 }
 
 type lobbyMsg struct {
@@ -474,7 +476,7 @@ func (srv *Server) lobbyLocked() lobbyMsg {
 			host = p.ID
 		}
 		players = append(players, lobbyPlayer{
-			ID: p.ID, Name: p.Name, Team: p.Team.String(), Ready: p.Ready, Connected: p.Connected,
+			ID: p.ID, Name: p.Name, Team: p.Team.String(), Ready: p.Ready, Connected: p.Connected, Knife: p.Knife,
 		})
 	}
 	raiders, wardens := srv.sim.Scores()
@@ -635,6 +637,19 @@ func (srv *Server) handleText(c *client, data []byte) {
 		if err := srv.sim.Sell(c.id, m.Item); err != nil {
 			srv.noticeErrLocked(c, err)
 		}
+	case "knife":
+		var m struct {
+			Knife string `json:"knife"`
+		}
+		if err := json.Unmarshal(data, &m); err != nil {
+			srv.noticeLocked(c, "bad_json", "invalid JSON message")
+			return
+		}
+		if err := srv.sim.SetKnife(c.id, m.Knife); err != nil {
+			srv.noticeErrLocked(c, err)
+			return
+		}
+		srv.broadcastLobbyLocked()
 	default:
 		srv.noticeLocked(c, "unknown_type", "unknown message type")
 	}
@@ -675,8 +690,12 @@ func (srv *Server) handleHelloLocked(c *client, data []byte) {
 	c.joined = true
 	srv.clients[id] = c
 	p := srv.sim.Player(id)
+	knife := "blade"
+	if p != nil && p.Knife != "" {
+		knife = p.Knife
+	}
 	srv.sendLocked(c, jsonFrame(welcomeMsg{
-		Type: "welcome", PlayerID: id, Protocol: ProtocolVersion, TickRate: game.TickRate, Host: p != nil && p.Host,
+		Type: "welcome", PlayerID: id, Protocol: ProtocolVersion, TickRate: game.TickRate, Host: p != nil && p.Host, Knife: knife,
 	}))
 	srv.broadcastLobbyLocked()
 }

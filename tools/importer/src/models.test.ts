@@ -143,6 +143,7 @@ describe.skipIf(!hasInstall)('runImport model stage (reference install)', () => 
     const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
     const bad = structuredClone(result.weapons);
     const missing = '/assets/local/models/weapons/v_knife_does_not_exist';
+    bad.weapons = {};
     bad.knives = [{ ...bad.knives[0]!, model: { view: missing } }];
     expect(() => runModelStage(vpk, join(tmpdir(), 'webstrike-knife-missing'), bad, [])).toThrow(
       /models\/weapons\/v_knife_does_not_exist\.mdl/,

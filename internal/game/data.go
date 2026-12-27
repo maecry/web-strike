@@ -3,6 +3,7 @@ package game
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // GameData mirrors the Task 4 importer's generated weapons.json (camelCase).
@@ -11,6 +12,29 @@ type GameData struct {
 	Gear     map[string]GearDef    `json:"gear"`
 	Grenades map[string]GrenadeDef `json:"grenades"`
 	Economy  EconomyDef            `json:"economy"`
+	Knives   []KnifeDef            `json:"knives"`
+}
+
+// KnifeDef is one selectable knife from the importer's top-level knives array.
+// The default "blade" has no KnifeDef; its model lives at weapons["blade"].
+type KnifeDef struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Team  string `json:"team"`
+	Kind  string `json:"kind"`
+	Model struct {
+		View string `json:"view"`
+	} `json:"model"`
+}
+
+// KnifeDefFor returns the selectable knife with the given id.
+func (d *GameData) KnifeDefFor(id string) (KnifeDef, bool) {
+	for _, k := range d.Knives {
+		if k.ID == id {
+			return k, true
+		}
+	}
+	return KnifeDef{}, false
 }
 
 type ZoomLevel struct {
@@ -232,6 +256,28 @@ func LoadGameData(data []byte) (*GameData, error) {
 		}
 		if !validItemTeam(g.Team) {
 			return nil, fmt.Errorf("gear %q: invalid team %q", id, g.Team)
+		}
+	}
+	if len(gd.Knives) == 0 {
+		return nil, fmt.Errorf("missing knives")
+	}
+	seenKnife := map[string]bool{}
+	for i, k := range gd.Knives {
+		if k.ID == "" {
+			return nil, fmt.Errorf("knives[%d]: empty id", i)
+		}
+		if seenKnife[k.ID] {
+			return nil, fmt.Errorf("knife %q: duplicate id", k.ID)
+		}
+		seenKnife[k.ID] = true
+		if k.Name == "" {
+			return nil, fmt.Errorf("knife %q: empty name", k.ID)
+		}
+		if k.Kind != "knife" {
+			return nil, fmt.Errorf("knife %q: invalid kind %q", k.ID, k.Kind)
+		}
+		if !strings.HasPrefix(k.Model.View, "/assets/local/") {
+			return nil, fmt.Errorf("knife %q: invalid model.view %q", k.ID, k.Model.View)
 		}
 	}
 	e := gd.Economy

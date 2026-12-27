@@ -564,6 +564,68 @@ func TestLobbyFlowAndSettings(t *testing.T) {
 	a.awaitNotice("already_owned")
 }
 
+func TestKnifeSelection(t *testing.T) {
+	srv, ts := startTestServer(t, 0)
+	a := dialClient(t, ts)
+	wa := a.hello("Alice")
+	if wa.Knife != "blade" {
+		t.Errorf("welcome knife = %q, want blade", wa.Knife)
+	}
+	la := a.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 1 })
+	if p, _ := hasLobbyPlayer(la, wa.PlayerID); p.Knife != "blade" {
+		t.Errorf("lobby knife = %q, want blade", p.Knife)
+	}
+
+	a.sendJSON(map[string]any{"type": "knife", "knife": "blade_butterfly"})
+	lb := a.awaitLobby(func(l lobbyMsg) bool {
+		p, ok := hasLobbyPlayer(l, wa.PlayerID)
+		return ok && p.Knife == "blade_butterfly"
+	})
+	if p, _ := hasLobbyPlayer(lb, wa.PlayerID); p.Knife != "blade_butterfly" {
+		t.Errorf("lobby knife after select = %q, want blade_butterfly", p.Knife)
+	}
+
+	// Invalid knife -> notice naming it; the stored choice is unchanged.
+	a.sendJSON(map[string]any{"type": "knife", "knife": "laser"})
+	if n := a.awaitNotice("bad_setting"); !strings.Contains(n.Message, "laser") {
+		t.Errorf("invalid knife notice = %+v, want bad_setting naming laser", n)
+	}
+	srv.mu.Lock()
+	got := srv.sim.Player(wa.PlayerID)
+	srv.mu.Unlock()
+	if got == nil || got.Knife != "blade_butterfly" {
+		t.Errorf("player after invalid knife = %+v, want knife blade_butterfly", got)
+	}
+
+	// Knife survives match start; changing it in-match -> lobby_only notice.
+	b := dialClient(t, ts)
+	wb := b.hello("Bob")
+	if wb.Knife != "blade" {
+		t.Errorf("welcome B knife = %q, want blade", wb.Knife)
+	}
+	for _, c := range []*testClient{a, b} {
+		l := c.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 2 && l.Phase == "lobby" })
+		if p, _ := hasLobbyPlayer(l, wa.PlayerID); p.Knife != "blade_butterfly" {
+			t.Errorf("lobby A knife = %q, want blade_butterfly", p.Knife)
+		}
+	}
+	a.sendJSON(map[string]any{"type": "ready", "ready": true})
+	b.sendJSON(map[string]any{"type": "ready", "ready": true})
+	a.awaitLobby(allReady)
+	b.awaitLobby(allReady)
+	srv.stepOnce()
+	a.awaitLobby(func(l lobbyMsg) bool { return l.Phase == "freeze" })
+	b.awaitLobby(func(l lobbyMsg) bool { return l.Phase == "freeze" })
+	a.sendJSON(map[string]any{"type": "knife", "knife": "blade_karambit"})
+	a.awaitNotice("lobby_only")
+	srv.mu.Lock()
+	got = srv.sim.Player(wa.PlayerID)
+	srv.mu.Unlock()
+	if got == nil || got.Knife != "blade_butterfly" {
+		t.Errorf("player after in-match knife = %+v, want knife blade_butterfly", got)
+	}
+}
+
 func TestSnapshotsAndPredictionAck(t *testing.T) {
 	srv, ts := startTestServer(t, 0)
 	a := dialClient(t, ts)

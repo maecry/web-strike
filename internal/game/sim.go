@@ -2,6 +2,7 @@ package game
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 )
@@ -102,6 +103,7 @@ type Player struct {
 	ID         PlayerID
 	Name       string
 	Team       Team
+	Knife      string // cosmetic blade choice: "blade" or a data.Knives id
 	Slot       int
 	Connected  bool
 	Ready      bool
@@ -485,7 +487,7 @@ func (s *Sim) AddPlayer(name string, team Team) PlayerID {
 			break
 		}
 	}
-	p := &Player{ID: id, Name: name, Team: target, Connected: true, Host: host}
+	p := &Player{ID: id, Name: name, Team: target, Knife: "blade", Connected: true, Host: host}
 	s.players[id] = p
 	if s.phase == PhaseLobby {
 		s.reindexTeams()
@@ -568,6 +570,26 @@ func (s *Sim) SetReady(id PlayerID, ready bool) error {
 		return ErrNotAllowed
 	}
 	p.Ready = ready
+	return nil
+}
+
+// SetKnife selects the cosmetic knife shown for the player. It is a lobby-only
+// choice and survives teams, rounds, halftime and rematch; "blade" is the
+// implicit default and any id from data.Knives is also valid.
+func (s *Sim) SetKnife(id PlayerID, knife string) error {
+	if s.phase != PhaseLobby {
+		return ErrLobbyOnly
+	}
+	p := s.players[id]
+	if p == nil {
+		return ErrNotAllowed
+	}
+	if knife != "blade" {
+		if _, ok := s.data.KnifeDefFor(knife); !ok {
+			return fmt.Errorf("%w: unknown knife %q", ErrBadSetting, knife)
+		}
+	}
+	p.Knife = knife
 	return nil
 }
 
