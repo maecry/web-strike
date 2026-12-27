@@ -158,14 +158,16 @@ export function buildHudModel(): HudModel {
         if (e.target === localId) model.flashUntil = Math.max(model.flashUntil, now + Math.max(0, e.value) * 1000 / TICK_RATE);
         break;
       case 'kill':
-        model.killFeed.unshift({
-          actor: e.actor,
-          target: e.target,
-          weapon: e.weapon,
-          headshot: (e.flags & 1) !== 0,
-          at: now,
-        });
-        if (model.killFeed.length > KILL_FEED_MAX) model.killFeed.length = KILL_FEED_MAX;
+        model.killFeed = [
+          {
+            actor: e.actor,
+            target: e.target,
+            weapon: e.weapon,
+            headshot: (e.flags & 1) !== 0,
+            at: now,
+          },
+          ...model.killFeed,
+        ].slice(0, KILL_FEED_MAX);
         break;
       case 'buy':
         if (e.actor === localId) {

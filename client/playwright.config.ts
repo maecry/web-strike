@@ -6,6 +6,7 @@ export default defineConfig({
   testDir: './tests',
   outputDir: join(tmpdir(), 'webstrike-model-proof'),
   timeout: 60_000,
+  workers: 1,
   use: {
     baseURL: 'http://127.0.0.1:18080',
     viewport: { width: 900, height: 900 },

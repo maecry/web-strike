@@ -201,6 +201,9 @@ describe('HUD event reducer', () => {
     expect(m.killFeed[0].target).toBe(17);
     expect(m.killFeed[0].headshot).toBe(true);
     expect(m.killFeed[4].target).toBe(13);
+    const previous = m.killFeed;
+    m.applyEvent(event({ type: 'kill', actor: 1, target: 99, weapon: 'sparrow', flags: 0 }), 2000);
+    expect(m.killFeed).not.toBe(previous);
   });
 
   it('sets flashUntil from blind ticks', () => {
