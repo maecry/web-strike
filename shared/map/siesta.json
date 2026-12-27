@@ -253,7 +253,6 @@
 {"name":"Window","rect":{"minx":-100,"maxx":350,"minz":-1400,"maxz":-1050}},
 {"name":"Ticket","rect":{"minx":440,"maxx":990,"minz":-1920,"maxz":-1471}},
 {"name":"Market","rect":{"minx":-1010,"maxx":-490,"minz":-1760,"maxz":-1450}},
-{"name":"B Link","rect":{"minx":-1010,"maxx":-290,"minz":-650,"maxz":-340}},
 {"name":"B Doors","rect":{"minx":-1310,"maxx":-490,"minz":790,"maxz":1010}},
 {"name":"Mid North","rect":{"minx":-310,"maxx":310,"minz":-1060,"maxz":-340}},
 {"name":"Raider Spawn","rect":{"minx":-852,"maxx":852,"minz":1290,"maxz":1904}},
@@ -262,6 +261,7 @@
 {"name":"Mid Plaza","rect":{"minx":-308,"maxx":308,"minz":-108,"maxz":540}},
 {"name":"A Site","rect":{"minx":700,"maxx":1500,"minz":-1470,"maxz":-800}},
 {"name":"B Site","rect":{"minx":-1608,"maxx":-800,"minz":-1450,"maxz":-550}},
+{"name":"B Link","rect":{"minx":-1010,"maxx":-290,"minz":-650,"maxz":-340}},
 {"name":"Catwalk","rect":{"minx":300,"maxx":985,"minz":-805,"maxz":-90}},
 {"name":"Bazaar","rect":{"minx":-1460,"maxx":-784,"minz":-549,"maxz":1010}},
 {"name":"Rambla","rect":{"minx":890,"maxx":1310,"minz":-410,"maxz":1250}}

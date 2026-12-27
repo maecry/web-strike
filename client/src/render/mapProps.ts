@@ -209,10 +209,10 @@ function arch(ctx: Ctx, p: PropDef, b: Box3): void {
     ctx.buckets.quad(mat, P(i0s, t0, i0y), P(i1s, t0, i1y), P(i1s, t1, i1y), P(i0s, t1, i0y), inHint, uv, colDark);
     ctx.buckets.quad(mat, P(o0s, t0, o0y), P(o1s, t0, o1y), P(o1s, t1, o1y), P(o0s, t1, o0y), outHint, uv, colDark);
   }
-  // Keystone + spring-line capitals.
+  // Keystone sits over the crown (above the intrados) + spring-line capitals.
   const key = alongX
-    ? { x0: sc - 15, x1: sc + 15, y0: b.y1 - 26, y1: b.y1 + 6, z0: t0 - 4, z1: t1 + 4 }
-    : { x0: t0 - 4, x1: t1 + 4, y0: b.y1 - 26, y1: b.y1 + 6, z0: sc - 15, z1: sc + 15 };
+    ? { x0: sc - 15, x1: sc + 15, y0: b.y1 - Math.min(12, riseIn), y1: b.y1 + 8, z0: t0 - 4, z1: t1 + 4 }
+    : { x0: t0 - 4, x1: t1 + 4, y0: b.y1 - Math.min(12, riseIn), y1: b.y1 + 8, z0: sc - 15, z1: sc + 15 };
   boxWith(ctx, mat, key, shader(ctx, mulColor(tint, 0.82), b.y0, 80), false);
   for (const [cs0, cs1] of [
     [s0 - 4, s0 + 24],

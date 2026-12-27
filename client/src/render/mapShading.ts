@@ -60,14 +60,14 @@ export function smooth(t: number): number {
 
 // Per-zone tint multipliers (linear-ish) keyed by world position.
 export function zoneTint(x: number, z: number): RGB {
-  if (x > 650 && z > -1460) return [1.06, 1.0, 0.91]; // A Site: sun-bleached
   if (z < -1450 && x > 500) return [1.05, 0.97, 0.9]; // Ticket arcade: warm
   if (z < -1450) return [0.97, 0.99, 1.03]; // Warden Spawn: cool stone
   if (x < -450 && z < -1400) return [1.04, 1.01, 0.96]; // Market: bright plaster
   if (x < -780 && z < -560) return [0.93, 0.97, 1.04]; // B Site: cool courtyard
   if (x < -780 && z < 1010) return [1.05, 0.96, 0.88]; // Bazaar: warm terracotta
-  if (x > 880 && z > -410) return [1.04, 0.99, 0.92]; // Rambla / Long / Pit: dusty
-  if (z > 1290) return [1.02, 0.99, 0.95]; // Raider Spawn terrace
+  if (z >= 1260) return [1.02, 0.99, 0.95]; // Raider Spawn terrace
+  if (x >= 900 && z > -850 && z < 900) return [1.04, 0.99, 0.92]; // Rambla / Long / Pit: dusty
+  if (x > 650 && z > -1600) return [1.06, 1.0, 0.91]; // A Site: sun-bleached
   if (x > -120 && x < 380 && z > -1410 && z < -1040) return [0.96, 0.98, 1.0]; // Window room
   if (Math.abs(x) <= 650 && z > -1050) return [1.0, 0.98, 0.94]; // Mid lane
   return [1.0, 1.0, 1.0];

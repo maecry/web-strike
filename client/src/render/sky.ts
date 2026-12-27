@@ -79,7 +79,7 @@ export function buildSkyDome(): THREE.Group {
   const sunPos = SUN_DIRECTION.clone().multiplyScalar(SKY_RADIUS * 0.9);
   const halo = new THREE.Mesh(
     new THREE.CircleGeometry(1150, 24),
-    new THREE.MeshBasicMaterial({ color: 0xffe9b8, transparent: true, opacity: 0.28, fog: false, depthWrite: false, depthTest: false }),
+    new THREE.MeshBasicMaterial({ color: 0xffe9b8, transparent: true, opacity: 0.28, fog: false, depthWrite: false }),
   );
   halo.position.copy(sunPos).multiplyScalar(0.93);
   halo.lookAt(0, 0, 0);
