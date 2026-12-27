@@ -384,7 +384,7 @@
     "cobble_floor": "materials/cobblestone/hr_c/inferno/cobblestone_a.vmt",
     "sand_wall": "materials/anubis/sandstone_wall01.vmt",
     "plaster_wall": "materials/anubis/plaster_wall01_bot.vmt",
-    "stone_wall": "materials/anubis/sandstone_wall03.vmt",
+    "stone_wall": "materials/anubis/hr_stone_wall05_plaster01.vmt",
     "terracotta": "materials/de_cbble/rooftile_a_01.vmt",
     "wood_door": "materials/de_cbble/door_wood_exterior_01.vmt",
     "wood_crate": "materials/de_cbble/cratesm01.vmt",
