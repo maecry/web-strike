@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"path"
@@ -688,6 +689,11 @@ func (srv *Server) handleBinary(c *client, data []byte) {
 	if err != nil {
 		return
 	}
+	// Hostile binary frames must not inject NaN/Inf aim into snapshots.
+	if math.IsNaN(float64(in.Yaw)) || math.IsInf(float64(in.Yaw), 0) ||
+		math.IsNaN(float64(in.Pitch)) || math.IsInf(float64(in.Pitch), 0) {
+		return
+	}
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
 	if !c.joined {
@@ -712,8 +718,8 @@ func (srv *Server) handleBinary(c *client, data []byte) {
 // on phase/host transitions and sends every client its own snapshot.
 func (srv *Server) stepOnce() {
 	srv.mu.Lock()
+	defer srv.mu.Unlock() // deferred so a tick panic recovered by Run cannot leave the mutex locked
 	if srv.closed {
-		srv.mu.Unlock()
 		return
 	}
 	phaseBefore := srv.sim.Phase()
@@ -750,7 +756,6 @@ func (srv *Server) stepOnce() {
 	if len(failed) > 0 {
 		srv.dropListLocked(failed)
 	}
-	srv.mu.Unlock()
 }
 
 // Run drives the 64 Hz tick loop until ctx is cancelled, then closes every
