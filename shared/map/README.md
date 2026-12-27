@@ -59,6 +59,17 @@ Window room, Connector, B Link, B Site, Bazaar, Market, Catwalk, Ticket corridor
 Long Doors, Rambla flats) is at `y = 0`. The Window room is at grade with a wall gap
 overlooking Mid. The Balcony is a decorative `props` item above A.
 
+## Lane tuning (route timings)
+
+The Raider half is compacted so blade-out route times match §10.2: Raider spawns sit
+at z 1330–1420 and the Raider Spawn floor extends to z 1200. Connector floors:
+Raider West z 900–1300, Raider East z 800–1400, Long Doors floor z 800–1200 with
+Rambla South widened to x 1100–1550, B Doors floor z 700–1050, Bazaar South z 0–700
+and Bazaar North widened to x −1600…−1250. Bazaar Arch Two piers sit at
+x −1540…−1490 and x −1270…−1220 (z −260…−220) so a straight center lane clears both
+arches. Callout rectangles are unchanged. `route_test.go` steers the sim through each
+lane and asserts the target times within ±1 s plus hull clearance along every segment.
+
 ## Zones and callouts
 
 | Callout / zone | x range | z range | Notes |
@@ -86,5 +97,7 @@ Bombsites: `a` = x 900…1400, z -1400…-800; `b` = x -1500…-900, z -1400…-
 
 `go test ./internal/game` proves: map loads and validates, all 10 spawns are clear and
 on a floor, every required callout has a cell reachable from both spawn teams on a
-32 u walkable grid (hull width 32, step ≤ 18 u), and the only non-zero walkable
-surfaces are the Pit (-24) and the A plateau (+24) with ramp heights in between.
+32 u walkable grid (hull width 32, step ≤ 18 u), the only non-zero walkable
+surfaces are the Pit (-24) and the A plateau (+24) with ramp heights in between, and
+the seven blade-speed routes hit their target times within ±1 s with clear hull
+segments.

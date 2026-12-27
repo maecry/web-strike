@@ -1,0 +1,1056 @@
+{
+ "map": {
+  "version": 1,
+  "name": "flat_course",
+  "solids": [
+   {
+    "id": "floor",
+    "kind": "box",
+    "min": {
+     "x": -2000,
+     "y": -48,
+     "z": -2000
+    },
+    "max": {
+     "x": 2000,
+     "y": 0,
+     "z": 2000
+    },
+    "axis": "",
+    "ymin": 0,
+    "ymax": 0,
+    "material": "sand_floor",
+    "penetrable": false,
+    "thickness": 0,
+    "name": ""
+   },
+   {
+    "id": "step18",
+    "kind": "box",
+    "min": {
+     "x": 300,
+     "y": 0,
+     "z": -100
+    },
+    "max": {
+     "x": 420,
+     "y": 18,
+     "z": 100
+    },
+    "axis": "",
+    "ymin": 0,
+    "ymax": 0,
+    "material": "stone_wall",
+    "penetrable": false,
+    "thickness": 0,
+    "name": ""
+   },
+   {
+    "id": "block24",
+    "kind": "box",
+    "min": {
+     "x": 600,
+     "y": 0,
+     "z": -100
+    },
+    "max": {
+     "x": 720,
+     "y": 24,
+     "z": 100
+    },
+    "axis": "",
+    "ymin": 0,
+    "ymax": 0,
+    "material": "stone_wall",
+    "penetrable": false,
+    "thickness": 0,
+    "name": ""
+   },
+   {
+    "id": "ramp",
+    "kind": "ramp",
+    "min": {
+     "x": 900,
+     "y": 0,
+     "z": -400
+    },
+    "max": {
+     "x": 1300,
+     "y": 36,
+     "z": -200
+    },
+    "axis": "x",
+    "ymin": 0,
+    "ymax": 36,
+    "material": "sand_floor",
+    "penetrable": false,
+    "thickness": 0,
+    "name": ""
+   },
+   {
+    "id": "ramp_top",
+    "kind": "box",
+    "min": {
+     "x": 1300,
+     "y": 0,
+     "z": -400
+    },
+    "max": {
+     "x": 1700,
+     "y": 36,
+     "z": -200
+    },
+    "axis": "",
+    "ymin": 0,
+    "ymax": 0,
+    "material": "sand_floor",
+    "penetrable": false,
+    "thickness": 0,
+    "name": ""
+   },
+   {
+    "id": "low_ceiling",
+    "kind": "box",
+    "min": {
+     "x": 0,
+     "y": 60,
+     "z": -700
+    },
+    "max": {
+     "x": 400,
+     "y": 96,
+     "z": -500
+    },
+    "axis": "",
+    "ymin": 0,
+    "ymax": 0,
+    "material": "stone_wall",
+    "penetrable": false,
+    "thickness": 0,
+    "name": ""
+   }
+  ],
+  "props": null,
+  "spawns": null,
+  "bombsites": null,
+  "buyzones": null,
+  "callouts": null
+ },
+ "cases": [
+  {
+   "name": "run",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 150,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 150,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 569.5021871792717,
+     "y": 0,
+     "z": 1000
+    },
+    "vel": {
+     "x": 260,
+     "y": 0,
+     "z": 4.7761225166746695e-14
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 6,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
+   "name": "walk",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 150,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 150,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 4
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 286.45115455708464,
+     "y": 0,
+     "z": 1000
+    },
+    "vel": {
+     "x": 135.20000000000002,
+     "y": 0,
+     "z": 2.4835837086708293e-14
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 0,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
+   "name": "crouch",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 150,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 150,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 2
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 142.3614360009791,
+     "y": 0,
+     "z": 1000
+    },
+    "vel": {
+     "x": 88.40000000000002,
+     "y": 0,
+     "z": 1.6238816556693884e-14
+    },
+    "onGround": true,
+    "duckFrac": 1,
+    "stamina": 0,
+    "events": {
+     "footstep": 0,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
+   "name": "weapon_215",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 215,
+   "ticks": 150,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 150,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 469.8081091589281,
+     "y": 0,
+     "z": 1000
+    },
+    "vel": {
+     "x": 215,
+     "y": 0,
+     "z": 3.9494859272502104e-14
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 5,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
+   "name": "weapon_200",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 200,
+   "ticks": 150,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 150,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 436.4460734979704,
+     "y": 0,
+     "z": 1000
+    },
+    "vel": {
+     "x": 200,
+     "y": 0,
+     "z": 3.673940397442056e-14
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 4,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
+   "name": "counter_strafe",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 140,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 64,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 64,
+     "to": 76,
+     "forward": 1,
+     "side": 0,
+     "yaw": 90,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 76,
+     "to": 140,
+     "forward": 0,
+     "side": 0,
+     "yaw": 90,
+     "pitch": 0,
+     "buttons": 0
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 222.79592888830354,
+     "y": 0,
+     "z": 1000
+    },
+    "vel": {
+     "x": 0,
+     "y": 0,
+     "z": 0
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 2,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
+   "name": "jump",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 110,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 10,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 10,
+     "to": 12,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 1
+    },
+    {
+     "from": 12,
+     "to": 110,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 325.1636605613522,
+     "y": 0,
+     "z": 1000
+    },
+    "vel": {
+     "x": 260,
+     "y": 0,
+     "z": 4.7761225166746695e-14
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 3,
+     "jumped": 1,
+     "landed": 1
+    }
+   }
+  },
+  {
+   "name": "air_strafe",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 140,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 40,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 40,
+     "to": 42,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 1
+    },
+    {
+     "from": 42,
+     "to": 44,
+     "forward": 1,
+     "side": 1,
+     "yaw": 0,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 44,
+     "to": 46,
+     "forward": 1,
+     "side": 1,
+     "yaw": 4,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 46,
+     "to": 48,
+     "forward": 1,
+     "side": 1,
+     "yaw": 8,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 48,
+     "to": 50,
+     "forward": 1,
+     "side": 1,
+     "yaw": 12,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 50,
+     "to": 52,
+     "forward": 1,
+     "side": 1,
+     "yaw": 16,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 52,
+     "to": 54,
+     "forward": 1,
+     "side": 1,
+     "yaw": 20,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 54,
+     "to": 56,
+     "forward": 1,
+     "side": 1,
+     "yaw": 24,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 56,
+     "to": 58,
+     "forward": 1,
+     "side": 1,
+     "yaw": 28,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 58,
+     "to": 60,
+     "forward": 1,
+     "side": 1,
+     "yaw": 32,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 60,
+     "to": 62,
+     "forward": 1,
+     "side": 1,
+     "yaw": 36,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 62,
+     "to": 64,
+     "forward": 1,
+     "side": 1,
+     "yaw": 40,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 64,
+     "to": 66,
+     "forward": 1,
+     "side": 1,
+     "yaw": 44,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 66,
+     "to": 68,
+     "forward": 1,
+     "side": 1,
+     "yaw": 48,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 68,
+     "to": 70,
+     "forward": 1,
+     "side": 1,
+     "yaw": 52,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 70,
+     "to": 72,
+     "forward": 1,
+     "side": 1,
+     "yaw": 56,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 72,
+     "to": 74,
+     "forward": 1,
+     "side": 1,
+     "yaw": 60,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 74,
+     "to": 76,
+     "forward": 1,
+     "side": 1,
+     "yaw": 64,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 76,
+     "to": 78,
+     "forward": 1,
+     "side": 1,
+     "yaw": 68,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 78,
+     "to": 80,
+     "forward": 1,
+     "side": 1,
+     "yaw": 72,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 80,
+     "to": 82,
+     "forward": 1,
+     "side": 1,
+     "yaw": 76,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 82,
+     "to": 84,
+     "forward": 1,
+     "side": 1,
+     "yaw": 80,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 84,
+     "to": 86,
+     "forward": 1,
+     "side": 1,
+     "yaw": 84,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 86,
+     "to": 88,
+     "forward": 1,
+     "side": 1,
+     "yaw": 88,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 88,
+     "to": 90,
+     "forward": 1,
+     "side": 1,
+     "yaw": 92,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 90,
+     "to": 92,
+     "forward": 1,
+     "side": 1,
+     "yaw": 96,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 92,
+     "to": 94,
+     "forward": 1,
+     "side": 1,
+     "yaw": 100,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 94,
+     "to": 96,
+     "forward": 1,
+     "side": 1,
+     "yaw": 104,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 96,
+     "to": 98,
+     "forward": 1,
+     "side": 1,
+     "yaw": 108,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 98,
+     "to": 100,
+     "forward": 1,
+     "side": 1,
+     "yaw": 112,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 100,
+     "to": 102,
+     "forward": 1,
+     "side": 1,
+     "yaw": 116,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 102,
+     "to": 104,
+     "forward": 1,
+     "side": 1,
+     "yaw": 120,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 104,
+     "to": 106,
+     "forward": 1,
+     "side": 1,
+     "yaw": 124,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 106,
+     "to": 108,
+     "forward": 1,
+     "side": 1,
+     "yaw": 128,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 108,
+     "to": 110,
+     "forward": 1,
+     "side": 1,
+     "yaw": 132,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 110,
+     "to": 140,
+     "forward": 0,
+     "side": 0,
+     "yaw": 0,
+     "pitch": 0,
+     "buttons": 0
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 249.66713008543724,
+     "y": 0,
+     "z": 895.4605101196536
+    },
+    "vel": {
+     "x": 0,
+     "y": 0,
+     "z": 0
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 1,
+     "jumped": 1,
+     "landed": 1
+    }
+   }
+  },
+  {
+   "name": "step_up",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 200,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 200,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 583.9999799000664,
+     "y": 0,
+     "z": 2.1125654911756682e-13
+    },
+    "vel": {
+     "x": 0,
+     "y": 0,
+     "z": 2.3656731840404235e-13
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 6,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
+   "name": "ramp",
+   "spawn": {
+    "x": 850,
+    "y": 0,
+    "z": -300
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 170,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 170,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 1500.752187179272,
+     "y": 36,
+     "z": -300
+    },
+    "vel": {
+     "x": 260,
+     "y": 0,
+     "z": 4.7761225166746695e-14
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 7,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
+   "name": "low_ceiling",
+   "spawn": {
+    "x": 360,
+    "y": 0,
+    "z": -600
+   },
+   "onGround": true,
+   "duckFrac": 1,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 200,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 30,
+     "forward": 0,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 30,
+     "to": 200,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 710.0469846644427,
+     "y": 0,
+     "z": -600
+    },
+    "vel": {
+     "x": 260,
+     "y": 0,
+     "z": 4.7761225166746695e-14
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 4,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
+   "name": "duck_repeat",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 90,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 30,
+     "forward": 0,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 2
+    },
+    {
+     "from": 30,
+     "to": 35,
+     "forward": 0,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 35,
+     "to": 90,
+     "forward": 0,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 2
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 0,
+     "y": 0,
+     "z": 1000
+    },
+    "vel": {
+     "x": 0,
+     "y": 0,
+     "z": 0
+    },
+    "onGround": true,
+    "duckFrac": 1,
+    "stamina": 0,
+    "events": {
+     "footstep": 0,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  }
+ ]
+}
