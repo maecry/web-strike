@@ -236,8 +236,9 @@ export class InputController {
   consume(): InputConsume {
     const p = this.pressed;
     const out = this.result;
-    out.forward = (p.has('KeyW') ? 1 : 0) - (p.has('KeyS') ? 1 : 0);
-    out.side = (p.has('KeyD') ? 1 : 0) - (p.has('KeyA') ? 1 : 0);
+    // Menus disable game actions and movement; they never move the player blind.
+    out.forward = this.uiOpen ? 0 : (p.has('KeyW') ? 1 : 0) - (p.has('KeyS') ? 1 : 0);
+    out.side = this.uiOpen ? 0 : (p.has('KeyD') ? 1 : 0) - (p.has('KeyA') ? 1 : 0);
     let buttons = this.tapBits;
     if ((this.fullAuto && (this.mouseButtons & BTN_FIRE) !== 0) || this.fireLatch) buttons |= BTN_FIRE;
     if ((this.mouseButtons & BTN_ALT) !== 0 || this.altLatch) buttons |= BTN_ALT;
@@ -251,10 +252,7 @@ export class InputController {
     return out;
   }
 
-  /**
-   * One-shot latches go into exactly one input frame; the send pipeline gives
-   * frames with buttons/slot priority so that frame is never coalesced away.
-   */
+  /** One-shot latches go into exactly one input frame, which is sent at once. */
   markSent(): void {
     this.fireLatch = false;
     this.altLatch = false;

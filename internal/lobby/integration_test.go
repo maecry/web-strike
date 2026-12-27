@@ -139,7 +139,7 @@ func (c *integClient) sendAndStep(t *testing.T, srv *Server, in game.Input) {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
 		cl := srv.clients[c.id]
-		return cl != nil && cl.pending != nil
+		return cl != nil && len(cl.pending) > 0
 	})
 	stepPaced(t, srv)
 }
@@ -381,7 +381,7 @@ func TestHeadlessFullMatchWithTenClients(t *testing.T) {
 			defer srv.mu.Unlock()
 			for _, c := range cs {
 				cl := srv.clients[c.id]
-				if cl == nil || cl.pending == nil {
+				if cl == nil || len(cl.pending) == 0 {
 					return false
 				}
 			}

@@ -157,7 +157,6 @@ interface MatchRuntime {
   canvas: HTMLCanvasElement;
   conn: Connection;
   raf: number;
-  pumpTimer: number;
   running: boolean;
   acc: number;
   lastFrame: number;
@@ -165,7 +164,6 @@ interface MatchRuntime {
   local: PlayerState | null;
   localWeapon: WeaponData | undefined;
   frame: InputFrame;
-  outbox: InputFrame[];
   eye: { x: number; y: number; z: number };
   hudModel: HudModel;
   hud: Hud;
@@ -333,7 +331,6 @@ function startApp(root: HTMLElement): void {
   function destroyMatch(m: MatchRuntime): void {
     m.running = false;
     cancelAnimationFrame(m.raf);
-    window.clearTimeout(m.pumpTimer);
     window.removeEventListener('keydown', m.onKeyDown);
     window.removeEventListener('keyup', m.onKeyUp);
     window.removeEventListener('pointerdown', m.unlockAudio, true);
@@ -423,52 +420,9 @@ function startApp(root: HTMLElement): void {
     f.slot = spectating ? 0 : c.slot;
     if (!spectating) m.predictor.predict(f, m.localWeapon?.maxSpeed || RUN_SPEED);
     m.input.markSent();
-    // Queue instead of sending a burst at once: the server keeps only one
-    // pending input per tick, so a slow render frame must not collapse 4 into 1.
-    if (f.buttons !== 0 || f.slot !== 0) {
-      // One-shot/held action frames jump the queue so the send pipeline can
-      // deliver them alone and never let a following zero frame overwrite them.
-      for (let i = m.outbox.length - 1; i >= 0; i--) {
-        const queued = m.outbox[i];
-        if (queued.buttons !== 0 || queued.slot !== 0) m.outbox.splice(i, 1);
-      }
-      m.outbox.unshift({ ...f });
-    } else {
-      m.outbox.push({ ...f });
-      if (m.outbox.length > 512) {
-        // Never drop a pending one-shot action frame when trimming the backlog.
-        const zero = m.outbox.findIndex((queued) => queued.buttons === 0 && queued.slot === 0);
-        m.outbox.splice(zero >= 0 ? zero : 0, 1);
-      }
-    }
-  }
-
-  function startPump(m: MatchRuntime): void {
-    const period = TICK_DT * 1000;
-    let next = performance.now() + period;
-    const pump = (): void => {
-      if (!m.running) return;
-      const now = performance.now();
-      if (m.outbox.length === 0) {
-        next = now + period;
-        // Keep polling at 4 ms: setTimeout(15.625 ms) on Windows can slip to the
-        // next OS timer tick (~31 ms), stalling input and filling the outbox.
-        m.pumpTimer = window.setTimeout(pump, 4);
-        return;
-      }
-      // Poll faster than the tick period: Windows setTimeout(15.625 ms) can miss
-      // the OS timer tick and fire at ~31 ms, halving the send rate and filling
-      // the outbox. Waking every 4 ms lands on the first timer tick instead.
-      if (now >= next - 1) {
-        // One frame per wake: the server keeps only one pending input per tick,
-        // so never burst catch-up frames (they would coalesce into one tick).
-        const frame = m.outbox.shift();
-        if (frame) m.conn.sendInput(frame);
-        next = now + period;
-      }
-      m.pumpTimer = window.setTimeout(pump, 4);
-    };
-    m.pumpTimer = window.setTimeout(pump, 4);
+    // Send immediately: the server queues a slow frame's burst FIFO and applies
+    // one input per tick, so nothing is dropped or piled up behind a timer.
+    m.conn.sendInput(f);
   }
 
   function syncLocalWeapon(m: MatchRuntime): void {
@@ -762,7 +716,6 @@ function startApp(root: HTMLElement): void {
             canvas,
             conn: activeConn,
             raf: 0,
-            pumpTimer: 0,
             running: true,
             acc: 0,
             lastFrame: 0,
@@ -770,7 +723,6 @@ function startApp(root: HTMLElement): void {
             local: local0,
             localWeapon: local0 ? boot.weapons.weapons[local0.weaponId] : undefined,
             frame: { seq: 0, tick: 0, buttons: 0, yaw: 0, pitch: 0, forward: 0, side: 0, slot: 0 },
-            outbox: [],
             eye: { x: 0, y: 0, z: 0 },
             hudModel,
             hud,
@@ -911,7 +863,6 @@ function startApp(root: HTMLElement): void {
           if (snap) applySnapshotToUi(m, snap);
           else syncLocalWeapon(m);
           startLoop(m);
-          startPump(m);
           setState('match');
         } catch (err) {
           if (listeners) {

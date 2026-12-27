@@ -41,6 +41,7 @@ const (
 	outQueueSize         = 64
 	writeTimeout         = 2 * time.Second
 	maxMessagesPerSecond = 128
+	maxQueuedInputs      = 8
 	maxNameRunes         = 24
 )
 
@@ -396,7 +397,7 @@ type client struct {
 	ackSeq  uint32
 	maxSeq  uint32
 	seenSeq bool
-	pending *game.Input
+	pending []game.Input
 
 	// read loop only
 	rateStart time.Time
@@ -1063,14 +1064,19 @@ func (srv *Server) handleBinary(c *client, data []byte) {
 		c.seenSeq = true
 		c.maxSeq = in.Seq
 	}
-	cp := in
-	c.pending = &cp
+	// Queue frames FIFO so a slow render frame's burst of catch-up inputs is
+	// applied one per tick instead of collapsing into a single tick. Overflow
+	// drops the oldest input to keep latency bounded for a flooding client.
+	c.pending = append(c.pending, in)
+	if len(c.pending) > maxQueuedInputs {
+		c.pending = c.pending[len(c.pending)-maxQueuedInputs:]
+	}
 }
 
 // ---- 64 Hz loop ----
 
-// stepOnce advances the simulation one tick: drains the latest queued input
-// per client (at most one per client), steps the sim, broadcasts lobby changes
+// stepOnce advances the simulation one tick: drains the oldest queued input
+// per client (at most one per client, FIFO), steps the sim, broadcasts lobby changes
 // on phase/host transitions and sends every client its own snapshot.
 func (srv *Server) stepOnce() {
 	srv.mu.Lock()
@@ -1084,11 +1090,11 @@ func (srv *Server) stepOnce() {
 
 	inputs := make(map[game.PlayerID]game.Input, len(clients))
 	for _, c := range clients {
-		if c.pending == nil {
+		if len(c.pending) == 0 {
 			continue
 		}
-		in := *c.pending
-		c.pending = nil
+		in := c.pending[0]
+		c.pending = c.pending[1:]
 		c.ackSeq = in.Seq
 		inputs[c.id] = in
 	}

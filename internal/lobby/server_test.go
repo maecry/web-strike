@@ -661,20 +661,28 @@ func TestSnapshotsAndPredictionAck(t *testing.T) {
 	a.sendInput(game.Input{Seq: 1, Tick: 1, Forward: 1, Yaw: 0})
 	a.sendInput(game.Input{Seq: 2, Tick: 2, Forward: 1, Yaw: 0})
 	a.sendInput(game.Input{Seq: 3, Tick: 3, Forward: 1, Yaw: 0})
-	waitFor(t, "input seq 3 queued", func() bool {
+	waitFor(t, "input seqs 1-3 queued", func() bool {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
 		c := srv.clients[1]
-		return c != nil && c.pending != nil && c.pending.Seq == 3
+		return c != nil && len(c.pending) == 3 && c.pending[2].Seq == 3
 	})
+	// FIFO: each tick consumes the oldest queued input, acking one at a time.
+	srv.stepOnce()
+	first := a.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 1 && s.Phase == game.PhaseLive })
+	selfFirst, _ := snapPlayer(first, 1)
+	if selfFirst.Pos.Z >= selfBefore.Pos.Z {
+		t.Errorf("predicted move not applied: z before %v after %v (forward at yaw 0 must decrease z)", selfBefore.Pos.Z, selfFirst.Pos.Z)
+	}
+	srv.stepOnce()
 	srv.stepOnce()
 	snap := a.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 3 && s.Phase == game.PhaseLive })
 	if snap.AckSeq != 3 {
 		t.Fatalf("AckSeq = %d, want 3", snap.AckSeq)
 	}
 	selfAfter, _ := snapPlayer(snap, 1)
-	if selfAfter.Pos.Z >= selfBefore.Pos.Z {
-		t.Errorf("predicted move not applied: z before %v after %v (forward at yaw 0 must decrease z)", selfBefore.Pos.Z, selfAfter.Pos.Z)
+	if selfAfter.Pos.Z >= selfFirst.Pos.Z {
+		t.Errorf("queued inputs not applied in order: z after seq1 %v after seq3 %v", selfFirst.Pos.Z, selfAfter.Pos.Z)
 	}
 	if remote, ok := snapPlayer(snap, 2); !ok || remote.WeaponID != "hush" {
 		t.Errorf("remote player after input = %+v", remote)
@@ -690,7 +698,7 @@ func TestSnapshotsAndPredictionAck(t *testing.T) {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
 		c := srv.clients[1]
-		return c != nil && c.pending != nil && c.pending.Seq == 4
+		return c != nil && len(c.pending) == 1 && c.pending[0].Seq == 4
 	})
 	srv.stepOnce()
 	jump := a.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 4 })
@@ -789,19 +797,23 @@ func TestMalformedAndRateLimit(t *testing.T) {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
 		cl := srv.clients[1]
-		return cl != nil && cl.pending != nil && cl.pending.Seq == 128
+		return cl != nil && len(cl.pending) == maxQueuedInputs && cl.pending[len(cl.pending)-1].Seq == 128
 	})
 	srv.mu.Lock()
 	readyAfterSpam := srv.sim.Player(1).Ready
-	pendingSeq := srv.clients[1].pending.Seq
+	firstSeq := srv.clients[1].pending[0].Seq
+	lastSeq := srv.clients[1].pending[len(srv.clients[1].pending)-1].Seq
 	srv.mu.Unlock()
 	if readyAfterSpam {
 		t.Errorf("ready message inside the spam window was not rate limited")
 	}
-	if pendingSeq != 128 {
-		t.Errorf("last accepted spam seq = %d, want 128", pendingSeq)
+	if firstSeq != 121 || lastSeq != 128 {
+		t.Errorf("queued spam seqs = %d..%d, want 121..128 (oldest dropped, latest kept)", firstSeq, lastSeq)
 	}
-	srv.stepOnce()
+	// Overflow kept the newest maxQueuedInputs inputs; drain them FIFO.
+	for i := 0; i < maxQueuedInputs; i++ {
+		srv.stepOnce()
+	}
 	c.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 128 })
 
 	// After the 1 s window resets the connection still works.
@@ -812,8 +824,8 @@ func TestMalformedAndRateLimit(t *testing.T) {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
 		cl, bl := srv.clients[1], srv.clients[2]
-		return cl != nil && cl.pending != nil && cl.pending.Seq == 999 &&
-			bl != nil && bl.pending != nil && bl.pending.Seq == 5
+		return cl != nil && len(cl.pending) == 1 && cl.pending[0].Seq == 999 &&
+			bl != nil && len(bl.pending) == 1 && bl.pending[0].Seq == 5
 	})
 	srv.stepOnce()
 	snap := c.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 999 })
