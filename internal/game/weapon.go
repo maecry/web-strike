@@ -182,6 +182,8 @@ func (s *Sim) equipWeapon(p *Player, id string) *WeaponInstance {
 	w := newWeaponInstance(&def, slot)
 	p.Weapons[id] = w
 	p.ActiveSlot = slot
+	p.ActiveGrenade = ""
+	p.PrevSlot = 0
 	return w
 }
 
@@ -358,7 +360,14 @@ func (s *Sim) updateWeaponTimers(p *Player, w *WeaponInstance) []Event {
 }
 
 func (s *Sim) selectSlot(p *Player, slot uint8) []Event {
-	if slot < SlotPrimary || slot > SlotCharge || slot == p.ActiveSlot {
+	if slot < SlotPrimary || slot > SlotCharge {
+		return nil
+	}
+	if slot == SlotGrenade {
+		// Entering slot 4 picks the first owned grenade; pressing 4 again cycles.
+		return s.selectGrenadeSlot(p, p.ActiveSlot == SlotGrenade)
+	}
+	if slot == p.ActiveSlot {
 		return nil
 	}
 	var id string
@@ -371,8 +380,6 @@ func (s *Sim) selectSlot(p *Player, slot uint8) []Event {
 		if p.Loadout.HasBlade {
 			id = "blade"
 		}
-	case SlotGrenade:
-		return nil // Task 9 owns grenade runtime
 	case SlotCharge:
 		if p.Loadout.HasBomb {
 			id = "charge"
@@ -381,14 +388,8 @@ func (s *Sim) selectSlot(p *Player, slot uint8) []Event {
 	if id == "" {
 		return nil
 	}
-	if old := s.ActiveWeapon(p); old != nil {
-		old.Reloading = false
-		old.ReloadEndTick = 0
-		old.Scoped = false
-		old.ZoomLevel = 0
-		old.ZoomEndTick = 0
-		old.BurstLeft = 0
-	}
+	cancelWeaponState(s.ActiveWeapon(p))
+	p.ActiveGrenade = ""
 	p.ActiveSlot = slot
 	if slot != SlotCharge {
 		if w := s.ensureWeapon(p, id, slot); w != nil {
@@ -738,6 +739,8 @@ func (s *Sim) tryPickupWeapon(p *Player) []Event {
 	inst.DrawEndTick = s.tick + uint32(ticksFor(def.DrawTime))
 	p.Weapons[inst.ID] = &inst
 	p.ActiveSlot = inst.Slot
+	p.ActiveGrenade = ""
+	p.PrevSlot = 0
 	return []Event{{Type: EvPickup, Actor: p.ID, Pos: d.Pos, Weapon: inst.ID}}
 }
 
@@ -753,6 +756,9 @@ func (s *Sim) stepWeapon(p *Player, in Input) []Event {
 	}
 	if in.Buttons&BtnUse != 0 {
 		evs = append(evs, s.tryPickupWeapon(p)...)
+	}
+	if p.ActiveSlot == SlotGrenade {
+		return append(evs, s.handleGrenadeInput(p, in)...)
 	}
 	w := s.ActiveWeapon(p)
 	if w == nil {

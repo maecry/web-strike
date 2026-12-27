@@ -99,25 +99,29 @@ type Loadout struct {
 
 // Player is the authoritative per-player state.
 type Player struct {
-	ID          PlayerID
-	Name        string
-	Team        Team
-	Slot        int
-	Connected   bool
-	Ready       bool
-	Host        bool
-	Alive       bool
-	Move        MoveState
-	Yaw         float64
-	Pitch       float64
-	Health      int
-	Armor       int
-	Helmet      bool
-	Money       int
-	Loadout     Loadout
-	ActiveSlot  uint8
-	Weapons     map[string]*WeaponInstance
-	prevButtons uint32
+	ID         PlayerID
+	Name       string
+	Team       Team
+	Slot       int
+	Connected  bool
+	Ready      bool
+	Host       bool
+	Alive      bool
+	Move       MoveState
+	Yaw        float64
+	Pitch      float64
+	Health     int
+	Armor      int
+	Helmet     bool
+	Money      int
+	Loadout    Loadout
+	ActiveSlot uint8
+	// ActiveGrenade is the owned grenade id selected while ActiveSlot is
+	// SlotGrenade; PrevSlot is the weapon slot restored after a throw.
+	ActiveGrenade string
+	PrevSlot      uint8
+	Weapons       map[string]*WeaponInstance
+	prevButtons   uint32
 }
 
 type EventType uint8
@@ -165,8 +169,11 @@ const FlagHeadshot uint8 = 1 << 0
 
 // Event is one discrete simulation event. Value carries the team for
 // round/match events, the money amount for buy/sell/kill, damage for hits,
-// zoom level for EvZoom and 1/0 for the burst toggle on EvSwitch. Dir is the
-// aim direction of EvShot; Group is the body region of a player hit.
+// zoom level for EvZoom, 1/0 for the burst toggle on EvSwitch, the projectile
+// / smoke / fire ID for utility events and blind ticks for EvFlash. Dir is the
+// aim/throw direction of EvShot/EvGrenadeThrown and the post-bounce velocity
+// on EvGrenadeBounce; Group is the body region of a player hit; Radius is the
+// effect radius on EvExplosion/EvFlash/EvSmoke*/EvFire* (0 elsewhere).
 type Event struct {
 	Type   EventType
 	Actor  PlayerID
@@ -178,6 +185,7 @@ type Event struct {
 	Flags  uint8
 	Dir    Vec3
 	Group  HitGroup
+	Radius float64
 }
 
 var (
@@ -239,26 +247,33 @@ type BombInfo struct {
 
 // Sim is the authoritative fixed-step game simulation.
 type Sim struct {
-	world        *World
-	data         *GameData
-	cfg          MatchConfig
-	tick         uint32
-	phase        Phase
-	phaseTicks   int
-	players      map[PlayerID]*Player
-	nextID       PlayerID
-	scoreRaiders int
-	scoreWardens int
-	lossStreak   [3]int
-	roundsPlayed int
-	swapped      bool
-	roundWinner  Team
-	exploding    bool
-	Bomb         BombInfo
-	bombPlanted  bool // Charge was planted during the current round
-	pending      []Event
-	Drops        []DroppedWeapon
-	history      [HistoryTicks]historyFrame
+	world            *World
+	data             *GameData
+	cfg              MatchConfig
+	tick             uint32
+	phase            Phase
+	phaseTicks       int
+	players          map[PlayerID]*Player
+	nextID           PlayerID
+	scoreRaiders     int
+	scoreWardens     int
+	lossStreak       [3]int
+	roundsPlayed     int
+	swapped          bool
+	roundWinner      Team
+	exploding        bool
+	Bomb             BombInfo
+	bombPlanted      bool // Charge was planted during the current round
+	pending          []Event
+	Drops            []DroppedWeapon
+	history          [HistoryTicks]historyFrame
+	projectiles      []ProjectileState
+	smokes           []SmokeState
+	fires            []FireState
+	nextProjectileID uint32
+	nextSmokeID      uint32
+	nextFireID       uint32
+	spottedUntil     map[PlayerID]map[Team]uint32
 }
 
 func NewSim(w *World, data *GameData, cfg MatchConfig) *Sim {
@@ -414,6 +429,8 @@ func (s *Sim) resetPlayerFull(p *Player) {
 	p.Helmet = false
 	p.Money = s.data.Economy.StartMoney
 	p.ActiveSlot = SlotSecondary
+	p.ActiveGrenade = ""
+	p.PrevSlot = 0
 	p.Pitch = 0
 	p.prevButtons = 0
 	s.placeAtSpawn(p)
@@ -623,6 +640,7 @@ func (s *Sim) Step(inputs map[PlayerID]Input) []Event {
 			s.returnToLobby()
 		}
 	}
+	s.ComputeSpotted()
 	s.RecordHistory(s.tick)
 	return evs
 }
@@ -733,6 +751,9 @@ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
 		evs = append(evs, s.movePlayer(p, in)...)
 		p.prevButtons = in.Buttons
 	}
+
+	// Grenade projectiles, smokes and fire pools advance after player actions.
+	evs = append(evs, s.stepUtility()...)
 
 	// Planted Charge countdown and explosion.
 	if s.Bomb.Phase == BombPlanted && !plantedThisTick {

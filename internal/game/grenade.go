@@ -1,0 +1,355 @@
+package game
+
+import (
+	"math"
+	"sort"
+)
+
+// Grenade physics constants. A thrown grenade is a 4 u sphere integrated in
+// deterministic substeps at 64 Hz.
+const (
+	GrenadeRadius       = 4.0
+	projectileSubsteps  = 4
+	bounceEventMinSpeed = 10.0 // |normal speed| above this emits EvGrenadeBounce
+	grenadeRestSpeed    = 6.0
+	// fireAirFuseSeconds is the safety air burst for firebomb/incendiary
+	// (their data fuse is 0 because they ignite on ground contact).
+	fireAirFuseSeconds = 3.0
+	// defaultThrowSpeed / defaultUnderhandSpeed are fallbacks if data is empty.
+	defaultThrowSpeed     = 750.0
+	defaultUnderhandSpeed = 450.0
+)
+
+// ProjectileState is one live thrown grenade. Exported for snapshots (Task 10).
+// StartTick/EndTick fence the fuse; EndTick is 0 only for a projectile with no
+// fuse at all (never produced by throw: fire grenades use an air-burst tick).
+type ProjectileState struct {
+	ID        uint32
+	Kind      string // grenade id: frag, flashbang, smoke, firebomb, incendiary
+	Pos       Vec3
+	Vel       Vec3
+	Owner     PlayerID
+	StartTick uint32
+	EndTick   uint32
+	Radius    float64
+	Grounded  bool
+	Resting   bool
+}
+
+// Projectiles returns a copy of the live projectiles in ID order.
+func (s *Sim) Projectiles() []ProjectileState {
+	if len(s.projectiles) == 0 {
+		return nil
+	}
+	out := make([]ProjectileState, len(s.projectiles))
+	copy(out, s.projectiles)
+	return out
+}
+
+// ownedGrenadeIDs returns the player's owned grenade ids sorted
+// deterministically (the "charge" pseudo-entry is never throwable).
+func (s *Sim) ownedGrenadeIDs(p *Player) []string {
+	if p == nil || len(p.Loadout.Grenades) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(p.Loadout.Grenades))
+	for id, n := range p.Loadout.Grenades {
+		if n <= 0 || id == "charge" {
+			continue
+		}
+		if s.data != nil {
+			if _, ok := s.data.Grenades[id]; !ok {
+				continue
+			}
+		}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// slotAvailable reports whether the player has anything in the given slot.
+func (s *Sim) slotAvailable(p *Player, slot uint8) bool {
+	switch slot {
+	case SlotPrimary:
+		return p.Loadout.Primary != ""
+	case SlotSecondary:
+		return p.Loadout.Secondary != ""
+	case SlotBlade:
+		return p.Loadout.HasBlade
+	case SlotGrenade:
+		return len(s.ownedGrenadeIDs(p)) > 0
+	case SlotCharge:
+		return p.Loadout.HasBomb
+	}
+	return false
+}
+
+// cancelWeaponState clears transient firing state when a weapon is holstered.
+func cancelWeaponState(w *WeaponInstance) {
+	if w == nil {
+		return
+	}
+	w.Reloading = false
+	w.ReloadEndTick = 0
+	w.Scoped = false
+	w.ZoomLevel = 0
+	w.ZoomEndTick = 0
+	w.BurstLeft = 0
+}
+
+// selectGrenadeSlot enters slot 4 (picking the first owned grenade type) or,
+// when cycle is true and the slot is already active, cycles to the next owned
+// type in sorted order and wraps.
+func (s *Sim) selectGrenadeSlot(p *Player, cycle bool) []Event {
+	ids := s.ownedGrenadeIDs(p)
+	if len(ids) == 0 {
+		return nil
+	}
+	if p.ActiveSlot != SlotGrenade {
+		cancelWeaponState(s.ActiveWeapon(p))
+		p.PrevSlot = p.ActiveSlot
+		p.ActiveSlot = SlotGrenade
+		p.ActiveGrenade = ids[0]
+		return []Event{{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: ids[0]}}
+	}
+	if !cycle {
+		return nil
+	}
+	idx := -1
+	for i, id := range ids {
+		if id == p.ActiveGrenade {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		p.ActiveGrenade = ids[0]
+		return []Event{{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: ids[0]}}
+	}
+	next := ids[(idx+1)%len(ids)]
+	if next == p.ActiveGrenade {
+		return nil
+	}
+	p.ActiveGrenade = next
+	return []Event{{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: next}}
+}
+
+// restoreAfterGrenade clears the active grenade and selects the slot held
+// before slot 4, falling back to pistol, blade, primary, then Charge.
+func (s *Sim) restoreAfterGrenade(p *Player) []Event {
+	prev := p.PrevSlot
+	p.PrevSlot = 0
+	p.ActiveGrenade = ""
+	for _, slot := range []uint8{prev, SlotSecondary, SlotBlade, SlotPrimary, SlotCharge} {
+		if slot < SlotPrimary || slot > SlotCharge || slot == SlotGrenade {
+			continue
+		}
+		if !s.slotAvailable(p, slot) {
+			continue
+		}
+		if evs := s.selectSlot(p, slot); len(evs) > 0 {
+			return evs
+		}
+	}
+	p.ActiveSlot = 0
+	return nil
+}
+
+// handleGrenadeInput runs slot 4 controls: BtnCycleGrenade cycles owned types
+// and edge-triggered BtnFire (full) / BtnAlt (underhand) throws the active one.
+func (s *Sim) handleGrenadeInput(p *Player, in Input) []Event {
+	if p.ActiveGrenade == "" || p.Loadout.Grenades[p.ActiveGrenade] <= 0 {
+		return s.restoreAfterGrenade(p)
+	}
+	var evs []Event
+	if in.Buttons&BtnCycleGrenade != 0 && p.prevButtons&BtnCycleGrenade == 0 {
+		evs = append(evs, s.selectGrenadeSlot(p, true)...)
+	}
+	fire := in.Buttons&BtnFire != 0 && p.prevButtons&BtnFire == 0
+	alt := in.Buttons&BtnAlt != 0 && p.prevButtons&BtnAlt == 0
+	switch {
+	case fire:
+		evs = append(evs, s.throwGrenade(p, false)...)
+	case alt:
+		evs = append(evs, s.throwGrenade(p, true)...)
+	}
+	return evs
+}
+
+// throwGrenade spawns a projectile at the eye with a small forward offset.
+// Its velocity is the aim direction times the data throw speed plus 50% of the
+// player's velocity. Throwing consumes one grenade and holsters back to the
+// previous weapon.
+func (s *Sim) throwGrenade(p *Player, underhand bool) []Event {
+	kind := p.ActiveGrenade
+	if s.data == nil || kind == "" {
+		return nil
+	}
+	count := p.Loadout.Grenades[kind]
+	if count <= 0 {
+		return nil
+	}
+	def, ok := s.data.Grenades[kind]
+	if !ok {
+		return nil
+	}
+	speed := def.Spec.ThrowSpeed
+	var flags uint8
+	if underhand {
+		speed = def.Spec.UnderhandSpeed
+		flags = FlagUnderhand
+	}
+	if speed <= 0 {
+		if underhand {
+			speed = defaultUnderhandSpeed
+		} else {
+			speed = defaultThrowSpeed
+		}
+	}
+	dir := dirFromAngles(p.Yaw, clampF(p.Pitch, -89, 89))
+	origin := p.Move.Pos.Add(Vec3{Y: EyeHeight(p.Move.DuckFrac)}).Add(dir.Mul(8))
+	vel := dir.Mul(speed).Add(p.Move.Vel.Mul(0.5))
+	fuse := def.Spec.FuseSeconds
+	if fuse <= 0 {
+		fuse = fireAirFuseSeconds
+	}
+	s.nextProjectileID++
+	id := s.nextProjectileID
+	s.projectiles = append(s.projectiles, ProjectileState{
+		ID: id, Kind: kind, Pos: origin, Vel: vel, Owner: p.ID,
+		StartTick: s.tick, EndTick: s.tick + uint32(ticksFor(fuse)), Radius: GrenadeRadius,
+	})
+	p.Loadout.Grenades[kind] = count - 1
+	if p.Loadout.Grenades[kind] <= 0 {
+		delete(p.Loadout.Grenades, kind)
+	}
+	evs := []Event{{
+		Type: EvGrenadeThrown, Actor: p.ID, Pos: origin, Dir: dir,
+		Weapon: kind, Value: int32(id), Flags: flags,
+	}}
+	return append(evs, s.restoreAfterGrenade(p)...)
+}
+
+// stepProjectiles advances all live projectiles and detonates expired fuses.
+func (s *Sim) stepProjectiles() []Event {
+	var evs []Event
+	kept := s.projectiles[:0]
+	for i := range s.projectiles {
+		pr := s.projectiles[i]
+		var pevs []Event
+		var ignited bool
+		pr, pevs, ignited = s.advanceProjectile(pr)
+		evs = append(evs, pevs...)
+		if ignited {
+			continue
+		}
+		if pr.EndTick != 0 && s.tick >= pr.EndTick {
+			evs = append(evs, s.detonateProjectile(pr)...)
+			continue
+		}
+		kept = append(kept, pr)
+	}
+	for i := len(kept); i < len(s.projectiles); i++ {
+		s.projectiles[i] = ProjectileState{}
+	}
+	s.projectiles = kept
+	return evs
+}
+
+// groundBounceFriction scales the tangential velocity of a bouncing sphere
+// by (1 - friction) for a floor contact.
+func groundBounceFriction(v, n Vec3, friction float64) Vec3 {
+	if friction <= 0 {
+		return v
+	}
+	vn := v.Dot(n)
+	tangent := v.Sub(n.Mul(vn))
+	return n.Mul(vn).Add(tangent.Mul(clampF(1-friction, 0, 1)))
+}
+
+// rollingFriction bleeds horizontal speed while the sphere rolls on the ground.
+func rollingFriction(v Vec3, friction float64) Vec3 {
+	if friction <= 0 {
+		return v
+	}
+	factor := math.Pow(clampF(1-friction, 1e-4, 1), 4*TickDT)
+	return Vec3{X: v.X * factor, Y: v.Y, Z: v.Z * factor}
+}
+
+// advanceProjectile integrates one tick of sphere physics: gravity, swept
+// World.Raycast collision (so thin walls never tunnel), restitution bounce
+// with EvGrenadeBounce, and floor friction until the sphere rests. Fire
+// grenades ignite on their first ground contact (ignited=true).
+func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, bool) {
+	if pr.Resting {
+		return pr, nil, false
+	}
+	spec := s.grenadeSpec(pr.Kind)
+	restitution := spec.Restitution
+	if restitution < 0 {
+		restitution = 0
+	}
+	friction := spec.Friction
+	dtSub := TickDT / projectileSubsteps
+	var evs []Event
+	fireKind := pr.Kind == "firebomb" || pr.Kind == "incendiary"
+
+	for sub := 0; sub < projectileSubsteps; sub++ {
+		pr.Vel.Y -= Gravity * dtSub
+		disp := pr.Vel.Mul(dtSub)
+		dist := disp.Len()
+		if dist <= 1e-12 {
+			continue
+		}
+		dir := disp.Mul(1 / dist)
+		hitGround := false
+		if s.world != nil {
+			if hit, ok := s.world.Raycast(pr.Pos, dir, dist+pr.Radius); ok {
+				contact := hit.T - pr.Radius
+				if contact < 0 {
+					contact = 0
+				}
+				if contact <= dist+1e-9 {
+					pr.Pos = pr.Pos.Add(dir.Mul(contact))
+					n := hit.Normal
+					if n.Len() == 0 {
+						n = dir.Mul(-1)
+					}
+					vn := pr.Vel.Dot(n)
+					if vn < 0 {
+						if -vn > bounceEventMinSpeed {
+							pr.Vel = pr.Vel.Sub(n.Mul((1 + restitution) * vn))
+							if n.Y > 0.5 {
+								pr.Vel = groundBounceFriction(pr.Vel, n, friction)
+							}
+							evs = append(evs, Event{
+								Type: EvGrenadeBounce, Actor: pr.Owner, Pos: pr.Pos, Pos2: n,
+								Dir: pr.Vel, Weapon: pr.Kind, Value: int32(pr.ID),
+							})
+						} else {
+							pr.Vel = pr.Vel.Sub(n.Mul(vn))
+						}
+					}
+					hitGround = n.Y > 0.5
+					pr.Grounded = hitGround
+					if fireKind && hitGround {
+						return pr, append(evs, s.igniteFire(hit.Point, pr.Kind, pr.Owner)...), true
+					}
+					continue
+				}
+			}
+		}
+		pr.Pos = pr.Pos.Add(disp)
+		pr.Grounded = false
+	}
+
+	if pr.Grounded {
+		pr.Vel = rollingFriction(pr.Vel, friction)
+		if pr.Vel.Len2D() <= grenadeRestSpeed && math.Abs(pr.Vel.Y) <= grenadeRestSpeed {
+			pr.Vel = Vec3{}
+			pr.Resting = true
+		}
+	}
+	return pr, evs, false
+}

@@ -11,6 +11,7 @@ func (s *Sim) startMatch() []Event {
 	s.exploding = false
 	s.Bomb = BombInfo{}
 	s.Drops = nil
+	s.clearUtility()
 	for _, id := range s.sortedIDs() {
 		p := s.players[id]
 		s.resetPlayerFull(p)
@@ -85,6 +86,7 @@ func (s *Sim) resetRound() {
 	s.roundWinner = 0
 	s.exploding = false
 	s.Drops = nil
+	s.clearUtility()
 	for _, id := range s.sortedIDs() {
 		p := s.players[id]
 		if !p.Alive {
@@ -99,6 +101,8 @@ func (s *Sim) resetRound() {
 		s.placeAtSpawn(p)
 		p.Pitch = 0
 		p.prevButtons = 0
+		p.ActiveGrenade = ""
+		p.PrevSlot = 0
 		switch {
 		case p.Loadout.Primary != "":
 			p.ActiveSlot = SlotPrimary
@@ -161,6 +165,7 @@ func (s *Sim) halftimeReset() {
 	s.roundWinner = 0
 	s.exploding = false
 	s.Drops = nil
+	s.clearUtility()
 	for _, id := range s.sortedIDs() {
 		s.resetPlayerFull(s.players[id])
 	}
@@ -181,6 +186,7 @@ func (s *Sim) returnToLobby() {
 	s.Bomb = BombInfo{}
 	s.bombPlanted = false
 	s.Drops = nil
+	s.clearUtility()
 	s.reindexTeams()
 	for _, id := range s.sortedIDs() {
 		p := s.players[id]
