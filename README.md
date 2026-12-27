@@ -520,15 +520,15 @@ software WebGL unless noted). Re-measure with `scripts\sizes.mjs` and the tests 
 
 | Item | Raw | Gzip (per-file, level 6) |
 |---|---:|---:|
-| `generated\webroot` (6 files incl. built HTML/CSS/JS) | 2.2 MB | 0.6 MB |
+| `generated\webroot` (3 files incl. built HTML/JS/CSS) | 0.7 MB | 0.2 MB |
 | `generated\assets` (321 files: compressed model textures, materials, sounds, icons) | 39.8 MB | 23.9 MB |
-| **Served total** (326 files) | **41.9 MB** (43,982,886 bytes) | **24.5 MB** (25,645,994 bytes) |
-| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 48.5 MB (50,860,032 bytes) | — |
+| **Served total** (324 files) | **40.5 MB** (42,494,580 bytes) | **24.1 MB** (25,254,769 bytes) |
+| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 47.1 MB (49,373,184 bytes) | — |
 
 Model textures are converted by the importer from the local reference VTFs to opaque WebP (max
 1024 px, quality 82) and the client's VMT loader remaps `.vtf` to `.webp`; geometry and audio are
-kept as imported (16 extracted WAV SFX plus weapon/UI sounds). Served total is **24.5 MB gzip /
-41.9 MB raw**, inside the **≤ 40 MB compressed initial download** budget; the executable is ~48.5 MB
+kept as imported (16 extracted WAV SFX plus weapon/UI sounds). Served total is **24.1 MB gzip /
+40.5 MB raw**, inside the **≤ 40 MB compressed initial download** budget; the executable is ~47.1 MB
 because it embeds the compressed asset snapshot. Re-measure with `node scripts/asset-size.mjs` or
 `powershell -File scripts/build.ps1 -SkipImport -SkipTests`.
 
