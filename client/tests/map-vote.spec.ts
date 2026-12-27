@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { basename, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 
 // Three-map rotation + post-match vote e2e. Spawns its own ephemeral server
@@ -120,7 +122,8 @@ test('map-vote: match-end vote overlay rotates siesta -> medina and the next mat
   const server = await startIsolatedServer();
   const baseURL = server.url;
   const viewport = { width: 1280, height: 720 };
-  const shotDir = 'G:/Projects/web-strike/.superpowers/sdd/2026-12-27-web-strike';
+  const shotDir = process.env.WEBSTRIKE_SHOT_DIR ?? join(tmpdir(), 'webstrike-shots');
+  mkdirSync(shotDir, { recursive: true });
   const ctxA = await browser.newContext({ baseURL, viewport });
   const ctxB = await browser.newContext({ baseURL, viewport });
   const a = await ctxA.newPage();

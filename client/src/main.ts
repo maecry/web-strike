@@ -231,7 +231,10 @@ function startApp(root: HTMLElement): void {
       let id = want;
       if (!id) {
         id = (map as RenderMapData & { name?: string }).name ?? '';
-        if (id) currentMapId = id;
+        if (id && !currentMapId) currentMapId = id;
+        // A welcome received while this default fetch was in flight may have
+        // set a rotated map id; never let the stale response overwrite it.
+        if (id && currentMapId !== id) return;
       }
       if (id) mapCache.set(id, map);
       window.__bootstrap = { map, weapons: bootWeapons, manifest: bootManifest, mapId: id };
