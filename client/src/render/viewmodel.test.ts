@@ -118,6 +118,34 @@ describe('viewmodel arms', () => {
     }
   });
 
+  it('gives every knife a pose and an arms target (horizontal knives use their own offset)', () => {
+    const knives = [
+      'blade',
+      'blade_butterfly',
+      'blade_karambit',
+      'blade_m9',
+      'blade_flip',
+      'blade_huntsman',
+      'blade_falchion',
+      'blade_bowie',
+      'blade_stiletto',
+      'blade_talon',
+      'blade_ursus',
+      'blade_navaja',
+      'blade_gut',
+    ];
+    for (const id of knives) {
+      expect(VIEWMODEL_POSE[id], `pose ${id}`).toBeDefined();
+      expect(VIEWMODEL_ARMS_OFFSET[id], `arms offset ${id}`).toBeDefined();
+      expect(armsOffset(id), id).toHaveLength(3);
+    }
+    const horizontal = ['blade_flip', 'blade_falchion', 'blade_stiletto', 'blade_navaja'];
+    for (const id of horizontal) {
+      expect(armsOffset(id), id).toEqual(armsOffset('blade_flip'));
+      expect(armsOffset(id), id).not.toEqual(armsOffset('blade'));
+    }
+  });
+
   it('merges arm bones onto the same-named weapon bones and keeps unmatched bones at rest', () => {
     const weapon = new THREE.Group();
     const wRoot = bone('v_weapon', 0, 0, 0);

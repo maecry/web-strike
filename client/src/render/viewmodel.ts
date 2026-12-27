@@ -104,19 +104,22 @@ export function viewmodelPose(id: string | null): ViewModelPose {
 // weapon; the reference arm bones' rest pose sits below/behind each gun's mesh.
 const KNIFE_ARMS_OFFSET: readonly [number, number, number] = [-5, 8, 9];
 const HORIZONTAL_KNIFE_IDS = new Set(['blade_flip', 'blade_falchion', 'blade_stiletto', 'blade_navaja']);
+// Those knives reuse the default blade's grip skeleton, nudged right/down so the gloved
+// hand sits under the horizontal handle while the sleeve stays in the lower-right corner.
+const HORIZONTAL_ARMS_OFFSET: readonly [number, number, number] = [-4, 8, 8.5];
 export const VIEWMODEL_ARMS_OFFSET: Record<string, readonly [number, number, number]> = {
   blade: KNIFE_ARMS_OFFSET,
   blade_butterfly: KNIFE_ARMS_OFFSET,
   blade_karambit: KNIFE_ARMS_OFFSET,
   blade_m9: KNIFE_ARMS_OFFSET,
-  blade_flip: KNIFE_ARMS_OFFSET,
+  blade_flip: HORIZONTAL_ARMS_OFFSET,
   blade_huntsman: KNIFE_ARMS_OFFSET,
-  blade_falchion: KNIFE_ARMS_OFFSET,
+  blade_falchion: HORIZONTAL_ARMS_OFFSET,
   blade_bowie: KNIFE_ARMS_OFFSET,
-  blade_stiletto: KNIFE_ARMS_OFFSET,
+  blade_stiletto: HORIZONTAL_ARMS_OFFSET,
   blade_talon: KNIFE_ARMS_OFFSET,
   blade_ursus: KNIFE_ARMS_OFFSET,
-  blade_navaja: KNIFE_ARMS_OFFSET,
+  blade_navaja: HORIZONTAL_ARMS_OFFSET,
   blade_gut: KNIFE_ARMS_OFFSET,
   sentinel: [2, 2, 12],
   wraith: [2.5, -2, 5.5],
@@ -326,6 +329,8 @@ export class ViewModel {
   private readonly armFailed = new Set<Team>();
   private armTeam: Team | null = null;
   private currentArms: THREE.Group | null = null;
+  /** True while a horizontal knife waits for the default blade skeleton to pose its arms. */
+  private armsPending = false;
   private readonly anim = freshViewModelAnim();
   private readonly inspectState = freshInspectState();
   private readonly muzzle: THREE.Sprite;
@@ -378,9 +383,14 @@ export class ViewModel {
     return this.currentTriangles;
   }
 
-  /** True once the requested weapon/knife model is loaded and attached (not the previous one). */
+  /** True once the requested weapon/knife model (and any pending canonical arm pose) is ready. */
   get modelReady(): boolean {
-    return this._currentId !== null && this.currentModel !== null && this.models.get(this._currentId)?.group === this.currentModel;
+    return (
+      this._currentId !== null &&
+      this.currentModel !== null &&
+      this.models.get(this._currentId)?.group === this.currentModel &&
+      !this.armsPending
+    );
   }
 
   get inspectActive(): boolean {
@@ -460,15 +470,33 @@ export class ViewModel {
     if (!team) return;
     const entry = this._currentId ? this.models.get(this._currentId) : undefined;
     this.currentTriangles = entry?.stats.triangles ?? 0;
-    // The +Y-bind knives carry a T-pose arm skeleton whose hand bones sit far from the
-    // grip, which stretches the merged sleeve across the screen; render them knife-only.
-    if (HORIZONTAL_KNIFE_IDS.has(this._currentId ?? '')) return;
     const arms = this.armModels.get(team);
     if (!arms) {
       void this.loadArms(team);
       return;
     }
-    applyArmPose(weaponGroup, arms.bones, arms.rest);
+    // The +Y-bind knives (flip/falchion/stiletto/navaja) carry a T-pose arm skeleton whose
+    // hand bones are not mirrored (both on +X, unlike the sleeve model's R hand at -X), so
+    // copying those bones folds the right sleeve across the whole camera. Borrow the default
+    // blade's working grip skeleton for the arm pose instead; the knife keeps its own model.
+    const horizontal = HORIZONTAL_KNIFE_IDS.has(this._currentId ?? '');
+    let poseGroup = weaponGroup;
+    if (horizontal) {
+      const blade = this.models.get('blade');
+      if (!blade) {
+        this.armsPending = !this.failed.has('blade');
+        if (this.armsPending) {
+          void this.load('blade').then(() => {
+            if (this.currentModel && HORIZONTAL_KNIFE_IDS.has(this._currentId ?? '')) this.syncArms(this.currentModel);
+          });
+        }
+        return;
+      }
+      poseGroup = blade.group;
+    }
+    this.armsPending = false;
+    applyArmPose(poseGroup, arms.bones, arms.rest);
+    arms.group.rotation.x = -Math.PI / 2;
     const [ax, ay, az] = armsOffset(this._currentId);
     arms.group.position.set(ax, az, -ay); // Source (x,y,z) -> root-local Three (x, z, -y)
     this.root.add(arms.group);
@@ -554,6 +582,7 @@ export class ViewModel {
     this.currentModel = null;
     this.currentArms = null;
     this.currentTriangles = 0;
+    this.armsPending = false;
   }
 
   private showError(id: string, message: string): void {
