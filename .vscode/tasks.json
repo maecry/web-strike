@@ -18,14 +18,14 @@
     {
       "label": "Build Client",
       "type": "shell",
-      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"npm --prefix client run build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not (Test-Path generated\\webroot)) { New-Item -ItemType Directory -Path generated\\webroot | Out-Null }; Get-ChildItem generated\\webroot -Force | Where-Object { $_.Name -ne '.keep' } | Remove-Item -Recurse -Force; Copy-Item client\\dist\\* generated\\webroot -Recurse -Force\"",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command 'npm --prefix client run build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not (Test-Path generated\\webroot)) { New-Item -ItemType Directory -Path generated\\webroot | Out-Null }; Get-ChildItem generated\\webroot -Force | Where-Object { $_.Name -ne \".keep\" } | Remove-Item -Recurse -Force; Copy-Item client\\dist\\* generated\\webroot -Recurse -Force'",
       "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     },
     {
       "label": "Build Exe",
       "type": "shell",
-      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"if (-not (Test-Path dist)) { New-Item -ItemType Directory -Path dist | Out-Null }; go build -trimpath -ldflags '-s -w' -o dist/webstrike.exe ./cmd/server\"",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command 'if (-not (Test-Path dist)) { New-Item -ItemType Directory -Path dist | Out-Null }; go build -trimpath -ldflags \"-s -w\" -o dist/webstrike.exe ./cmd/server; exit $LASTEXITCODE'",
       "options": { "cwd": "${workspaceFolder}" },
       "group": { "kind": "build", "isDefault": true },
       "problemMatcher": ["$go"]

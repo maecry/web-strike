@@ -203,9 +203,12 @@ To play on a machine that has the repository and Go but not the reference game f
 
    ```powershell
    New-Item -ItemType Directory -Force web-strike\generated | Out-Null
+   # Remove tracked .keep-only folders first so Copy-Item does not nest assets\assets.
+   Remove-Item web-strike\generated\assets, web-strike\generated\data, web-strike\generated\webroot -Recurse -Force -ErrorAction SilentlyContinue
    Copy-Item web-strike-assets\assets  web-strike\generated\assets  -Recurse -Force
    Copy-Item web-strike-assets\data    web-strike\generated\data    -Recurse -Force
    Copy-Item web-strike-assets\webroot web-strike\generated\webroot -Recurse -Force
+   Test-Path web-strike\generated\assets\manifest.json   # must be True
    ```
 
 4. Build the single executable:
@@ -236,7 +239,10 @@ When the game changes, push a new snapshot from the home PC (steps above), then 
 ```powershell
 git -C web-strike pull
 git -C web-strike-assets pull
-# re-copy assets\, data\, webroot\ into web-strike\generated\ (remove old copies first)
+Remove-Item web-strike\generated\assets, web-strike\generated\data, web-strike\generated\webroot -Recurse -Force -ErrorAction SilentlyContinue
+Copy-Item web-strike-assets\assets  web-strike\generated\assets  -Recurse -Force
+Copy-Item web-strike-assets\data    web-strike\generated\data    -Recurse -Force
+Copy-Item web-strike-assets\webroot web-strike\generated\webroot -Recurse -Force
 go build -trimpath -ldflags "-s -w" -o dist\webstrike.exe .\cmd\server
 ```
 
@@ -644,12 +650,10 @@ a preallocated sample ring; sorting happens once per 5 s window.
   bots, voice/text chat and the full reference arsenal are out of scope.
 - **Real-hardware frame rate not measured.** The 60 fps at 1080p integrated-graphics target is a
   design budget; only headless SwiftShader numbers exist (see above).
-- **Single match room per server**, no accounts, ranks, persistence or matchmaking. One map is
-  played per server until the map-vote flow is merged.
+- **Single match room per server**, no accounts, ranks, persistence or matchmaking. After each
+  match players vote for the next of the three maps (random fallback never repeats the last map).
 - **Go race detector** was not run on the original dev machine (no C toolchain/gcc available for
   cgo); run it where `CGO_ENABLED=1` works.
-- **Asset download size** currently exceeds the 40 MB gzip budget until the pending
-  asset-compression pass is merged.
 
 ---
 
