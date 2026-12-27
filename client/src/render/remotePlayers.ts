@@ -126,7 +126,7 @@ export class RemotePlayers {
     };
   }
 
-  sync(snapshot: Snapshot, localId: number, nowMs: number, hidden?: (p: PlayerState) => boolean): void {
+  sync(snapshot: Snapshot, localId: number, nowMs: number, hidden?: (p: PlayerState) => boolean, spectatedId?: number | null): void {
     const local = snapshot.players.find((p) => p.id === localId);
     if (local) this.localTeam = local.team;
     const localTeam = local?.team ?? this.localTeam;
@@ -142,7 +142,8 @@ export class RemotePlayers {
       const alive = (p.flags & PLAYER_FLAG_ALIVE) !== 0;
       // Enemies hidden when the local eye -> enemy chest segment is blocked by smoke.
       const smokeHidden = hidden !== undefined && p.team !== localTeam && hidden(p);
-      tr.root.visible = alive && !smokeHidden;
+      // The spectated teammate's body would sit inside the first-person camera.
+      tr.root.visible = alive && !smokeHidden && p.id !== spectatedId;
     }
     for (const [id, tr] of this.tracked) {
       if (seen.has(id)) continue;

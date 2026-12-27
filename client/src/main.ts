@@ -970,7 +970,7 @@ function startApp(root: HTMLElement): void {
     m.local = snap.players.find((p) => p.id === m.localId) ?? null;
     m.localWeapon = m.local ? m.weapons.weapons[m.local.weaponId] : undefined;
     applySnapshotToUi(m, snap);
-    m.scene.syncPlayers(snap, m.localId, performance.now(), (p) => Effects.smokeBlocksEnemy(snap, m.eye, p.pos));
+    m.scene.syncPlayers(snap, m.localId, performance.now(), (p) => Effects.smokeBlocksEnemy(snap, m.eye, p.pos), m.spectateTarget);
   }
 
   function onClosed(reason: string): void {

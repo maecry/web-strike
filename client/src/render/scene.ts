@@ -183,9 +183,15 @@ export class SceneView {
     this.remote.setNames(names);
   }
 
-  syncPlayers(snapshot: Snapshot, localId: number, nowMs: number, hidden?: (p: PlayerState) => boolean): void {
+  syncPlayers(
+    snapshot: Snapshot,
+    localId: number,
+    nowMs: number,
+    hidden?: (p: PlayerState) => boolean,
+    spectatedId?: number | null,
+  ): void {
     if (this.disposed) return;
-    this.remote.sync(snapshot, localId, nowMs, hidden);
+    this.remote.sync(snapshot, localId, nowMs, hidden, spectatedId);
   }
 
   /** Underlying Three.js scene (Effects attaches pooled visuals to it). */
