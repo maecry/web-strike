@@ -12,6 +12,7 @@ import {
   type ParticleKey,
 } from './manifest';
 import { GEAR_IDS, GRENADE_IDS, ROSTER, WEAPON_IDS } from './roster';
+import { runModelStage } from './models';
 import { openVPK, type VPK } from './vpk';
 import { decodeVTF } from './vtf';
 
@@ -25,7 +26,13 @@ export interface ImportReport {
   sourceDir: string;
   generatedAt: string;
   totalBytes: number;
-  categories: { icons: CategoryTotals; sounds: CategoryTotals; materials: CategoryTotals; fx: CategoryTotals };
+  categories: {
+    icons: CategoryTotals;
+    sounds: CategoryTotals;
+    materials: CategoryTotals;
+    fx: CategoryTotals;
+    models: CategoryTotals;
+  };
   counts: { weapons: number; grenades: number; gear: number };
   warnings: string[];
 }
@@ -299,20 +306,13 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
   for (const key of MAP_MATERIAL_KEYS) materials[key] = `/assets/local/materials/${key}.webp`;
   const particles = {} as Record<ParticleKey, string>;
   for (const key of PARTICLE_KEYS) particles[key] = `/assets/local/fx/${key}.webp`;
-  const manifest: Manifest = {
-    version: 1,
-    materials,
-    operators: { raiders: '', wardens: '' },
-    particles,
-    radar: { iconUrl: '/assets/local/fx/radar.webp' },
-    files,
-  };
 
   const categoryTotals: ImportReport['categories'] = {
     icons: { count: 0, bytes: 0 },
     sounds: { count: 0, bytes: 0 },
     materials: { count: 0, bytes: 0 },
     fx: { count: 0, bytes: 0 },
+    models: { count: 0, bytes: 0 },
   };
   const assetsRoot = join(repoRoot, 'generated', 'assets');
   for (const asset of pending) {
@@ -323,15 +323,29 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
     totals.count += 1;
     totals.bytes += asset.data.length;
   }
-  mkdirSync(assetsRoot, { recursive: true });
-  writeFileSync(join(assetsRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 
   const dataDir = join(repoRoot, 'generated', 'data');
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(join(dataDir, 'weapons.json'), `${JSON.stringify(weapons, null, 2)}\n`);
 
+  const modelStage = runModelStage(vpk, assetsRoot, weapons, files);
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  categoryTotals.models.count = modelStage.files.length;
+  categoryTotals.models.bytes = modelStage.files.reduce((sum, file) => sum + file.size, 0);
+
+  const manifest: Manifest = {
+    version: 1,
+    materials,
+    operators: modelStage.operators,
+    particles,
+    radar: { iconUrl: '/assets/local/fx/radar.webp' },
+    files,
+  };
+  mkdirSync(assetsRoot, { recursive: true });
+  writeFileSync(join(assetsRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-  const warnings = ['manifest.operators is empty: operator models are extracted by the model stage (Task 6)'];
+  const warnings: string[] = [];
   const report: ImportReport = {
     stage: 'full',
     sourceDir,

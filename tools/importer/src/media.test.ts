@@ -177,8 +177,8 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
     expect(report.stage).toBe('full');
     expect(report.warnings).toEqual(result.warnings);
     const categories = report.categories;
-    expect(Object.keys(categories).sort()).toEqual(['fx', 'icons', 'materials', 'sounds'].sort());
-    for (const key of ['fx', 'icons', 'materials', 'sounds']) {
+    expect(Object.keys(categories).sort()).toEqual(['fx', 'icons', 'materials', 'models', 'sounds'].sort());
+    for (const key of ['fx', 'icons', 'materials', 'models', 'sounds']) {
       expect(categories[key].count).toBeGreaterThan(0);
       expect(categories[key].bytes).toBeGreaterThan(0);
     }
