@@ -1,3 +1,21 @@
+:root {
+  --bg: #0f151d;
+  --bg-panel: #151e29;
+  --bg-raised: #1c2836;
+  --line: #2a394b;
+  --ink: #e8eef5;
+  --ink-dim: #93a4b8;
+  --sand: #d9b36c;
+  --teal: #3fb8b0;
+  --raider: #f0a83c;
+  --raider-soft: rgba(240, 168, 60, 0.14);
+  --warden: #5fb0f0;
+  --warden-soft: rgba(95, 176, 240, 0.14);
+  --danger: #f07178;
+  --heading: 'Bahnschrift SemiCondensed', 'Arial Narrow', 'Roboto Condensed', 'Segoe UI', system-ui, sans-serif;
+  --body: 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+
 html,
 body,
 #app {
@@ -8,4 +26,534 @@ body,
   background: #4a505c;
   color: #e5e7eb;
   font-family: system-ui, sans-serif;
+}
+
+#lobby[hidden],
+#match-placeholder[hidden] {
+  display: none !important;
+}
+
+/* ---- lobby / menu overlay ---- */
+
+#lobby {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(14px, 2.2vh, 26px);
+  padding: clamp(16px, 2.6vw, 40px);
+  background:
+    radial-gradient(1100px 520px at 12% -10%, rgba(63, 184, 176, 0.13), transparent 62%),
+    radial-gradient(900px 520px at 96% 0%, rgba(217, 179, 108, 0.12), transparent 58%),
+    linear-gradient(180deg, #111a24 0%, var(--bg) 55%, #0b1017 100%);
+  color: var(--ink);
+  font-family: var(--body);
+}
+
+.lobby-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px 28px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: clamp(12px, 1.8vh, 20px);
+}
+
+.lobby-kicker {
+  margin: 0 0 4px;
+  font-family: var(--heading);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--teal);
+}
+
+.lobby-title {
+  margin: 0;
+  font-family: var(--heading);
+  font-size: clamp(40px, 6vw, 76px);
+  font-stretch: condensed;
+  font-weight: 700;
+  line-height: 0.92;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sand);
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.45);
+}
+
+.lobby-sub {
+  margin: 6px 0 0;
+  font-family: var(--heading);
+  font-size: 14px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: min(100%, 320px);
+}
+
+.field-label {
+  font-family: var(--heading);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.connect-row {
+  display: flex;
+  gap: 8px;
+}
+
+#player-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-raised);
+  color: var(--ink);
+  font: 600 16px/1.2 var(--body);
+}
+
+#player-name::placeholder {
+  color: #6f8196;
+  font-weight: 400;
+}
+
+#player-name:focus-visible,
+#first-to:focus-visible,
+.btn:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.btn {
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-raised);
+  color: var(--ink);
+  font-family: var(--heading);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--teal);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  border-color: var(--sand);
+  background: var(--sand);
+  color: #101820;
+  white-space: nowrap;
+}
+
+.btn-primary:hover:not(:disabled) {
+  border-color: #f0cf8e;
+  background: #e6c583;
+}
+
+.lobby-main {
+  display: grid;
+  grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.keybinds-panel {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 1280px) {
+  .lobby-main {
+    grid-template-columns: minmax(250px, 310px) minmax(0, 1fr) minmax(230px, 290px);
+  }
+
+  .keybinds-panel {
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 1023px) {
+  .lobby-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.panel {
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(28, 40, 54, 0.72), rgba(21, 30, 41, 0.88));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.panel h2 {
+  margin: 0 0 12px;
+  font-family: var(--heading);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--sand);
+}
+
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.panel-head h2 {
+  margin: 0;
+}
+
+.count {
+  font-family: var(--heading);
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  color: var(--ink-dim);
+}
+
+/* ---- teams and controls ---- */
+
+.team-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.team-btn {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    'name count'
+    'role count';
+  align-items: center;
+  gap: 0 8px;
+  padding: 10px 12px;
+  text-align: left;
+  border-width: 1px 1px 1px 4px;
+}
+
+.team-btn .team-name {
+  grid-area: name;
+  font-size: 17px;
+  letter-spacing: 0.08em;
+}
+
+.team-btn .team-role {
+  grid-area: role;
+  font-family: var(--body);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+
+.team-btn .team-count {
+  grid-area: count;
+  font-family: var(--heading);
+  font-size: 16px;
+  letter-spacing: 0.06em;
+}
+
+.team-btn.team-raiders {
+  border-left-color: var(--raider);
+  color: var(--raider);
+}
+
+.team-btn.team-wardens {
+  border-left-color: var(--warden);
+  color: var(--warden);
+}
+
+.team-btn:hover:not(:disabled) {
+  border-color: var(--line);
+}
+
+.team-btn.team-raiders:hover:not(:disabled),
+.team-btn.team-raiders.is-selected {
+  background: var(--raider-soft);
+  border-color: var(--raider);
+}
+
+.team-btn.team-wardens:hover:not(:disabled),
+.team-btn.team-wardens.is-selected {
+  background: var(--warden-soft);
+  border-color: var(--warden);
+}
+
+.team-btn.is-full:not(.is-selected) {
+  opacity: 0.55;
+}
+
+.lobby-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.btn-ready {
+  width: 100%;
+  padding: 12px 16px;
+  border-color: var(--teal);
+  color: var(--teal);
+}
+
+.btn-ready:hover:not(:disabled) {
+  background: rgba(63, 184, 176, 0.12);
+}
+
+.btn-ready.is-ready {
+  background: var(--teal);
+  color: #08181a;
+}
+
+.first-to-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+#first-to {
+  min-width: 74px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-raised);
+  color: var(--ink);
+  font: 700 15px/1.2 var(--heading);
+  letter-spacing: 0.06em;
+}
+
+#first-to:disabled {
+  opacity: 0.6;
+}
+
+.host-note {
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+
+.lobby-status {
+  min-height: 1.4em;
+  margin: 12px 0 0;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--ink-dim);
+  overflow-wrap: anywhere;
+}
+
+.lobby-status.is-notice {
+  color: var(--teal);
+}
+
+.lobby-status.is-error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* ---- roster ---- */
+
+.player-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.roster-empty {
+  grid-column: 1 / -1;
+  margin: 4px 0;
+  color: var(--ink-dim);
+  font-size: 14px;
+}
+
+.player-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-raised);
+}
+
+.player-card.team-raiders {
+  border-left-color: var(--raider);
+}
+
+.player-card.team-wardens {
+  border-left-color: var(--warden);
+}
+
+.team-tag {
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-family: var(--heading);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.player-card.team-raiders .team-tag {
+  background: var(--raider-soft);
+  color: var(--raider);
+}
+
+.player-card.team-wardens .team-tag {
+  background: var(--warden-soft);
+  color: var(--warden);
+}
+
+.player-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.player-badges {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 18px;
+}
+
+.player-badges:empty {
+  display: none;
+}
+
+.badge {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(147, 164, 184, 0.16);
+  color: var(--ink-dim);
+  font-family: var(--heading);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.badge-host {
+  background: rgba(217, 179, 108, 0.18);
+  color: var(--sand);
+}
+
+.badge-ready {
+  background: rgba(63, 184, 176, 0.18);
+  color: var(--teal);
+}
+
+.badge-offline {
+  background: rgba(240, 113, 120, 0.16);
+  color: var(--danger);
+}
+
+/* ---- keybinds ---- */
+
+.keybinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 2px 20px;
+  margin: 0;
+}
+
+.keybinds div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px dashed rgba(42, 57, 75, 0.8);
+}
+
+.keybinds dt {
+  color: var(--ink);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.keybinds dd {
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: 13px;
+  text-align: right;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  background: var(--bg-raised);
+  color: var(--sand);
+  font: 700 11px/1.4 var(--heading);
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+/* ---- match placeholder (until Task 13 builds the scene) ---- */
+
+#match-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background:
+    radial-gradient(900px 480px at 50% 38%, rgba(63, 184, 176, 0.14), transparent 66%),
+    linear-gradient(180deg, #111a24 0%, var(--bg) 60%, #0b1017 100%);
+}
+
+#match-placeholder p {
+  margin: 0;
+  font-family: var(--heading);
+  font-size: clamp(22px, 3.4vw, 40px);
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--sand);
+  text-align: center;
 }

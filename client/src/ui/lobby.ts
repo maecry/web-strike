@@ -1,0 +1,276 @@
+import type { LobbyState, Notice, Phase, Team, Welcome } from '../net/protocol';
+
+export interface LobbyHandlers {
+  onConnect(name: string): void;
+  onTeam(team: Team): void;
+  onReady(ready: boolean): void;
+  onFirstTo(firstTo: 5 | 8 | 13): void;
+}
+
+const NAME_KEY = 'webstrike.name';
+const MAX_TEAM = 5;
+const NOTICE_MS = 4000;
+const DEFAULT_NAME = 'Player';
+
+function requireEl<T extends HTMLElement>(root: ParentNode, selector: string): T {
+  const el = root.querySelector<T>(selector);
+  if (!el) throw new Error(`lobby: missing element ${selector}`);
+  return el;
+}
+
+function loadName(): string {
+  try {
+    return window.localStorage.getItem(NAME_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveName(name: string): void {
+  try {
+    window.localStorage.setItem(NAME_KEY, name);
+  } catch {
+    // Private mode or disabled storage: the name still works for this session.
+  }
+}
+
+/**
+ * Owns the lobby/menu overlay DOM (markup lives in index.html). Player names
+ * are only ever written with textContent; nothing from the wire reaches innerHTML.
+ */
+export class LobbyView {
+  private readonly handlers: LobbyHandlers;
+  private readonly lobbyEl: HTMLElement;
+  private readonly placeholderEl: HTMLElement;
+  private readonly formEl: HTMLFormElement;
+  private readonly nameEl: HTMLInputElement;
+  private readonly connectEl: HTMLButtonElement;
+  private readonly readyEl: HTMLButtonElement;
+  private readonly teamEls: Record<Team, HTMLButtonElement>;
+  private readonly teamCountEls: Record<Team, HTMLElement>;
+  private readonly countEl: HTMLElement;
+  private readonly playersEl: HTMLElement;
+  private readonly firstToEl: HTMLSelectElement;
+  private readonly firstToLabelEl: HTMLElement | null;
+  private readonly hostNoteEl: HTMLElement | null;
+  private readonly statusEl: HTMLElement;
+
+  private connected = false;
+  private myId: number | null = null;
+  private lobby: LobbyState | null = null;
+  private phase: Phase = 'lobby';
+  private ready = false;
+  private statusTimer: number | undefined;
+
+  constructor(root: ParentNode, handlers: LobbyHandlers) {
+    this.handlers = handlers;
+    this.lobbyEl = requireEl(root, '#lobby');
+    this.placeholderEl = requireEl(root, '#match-placeholder');
+    this.formEl = requireEl<HTMLFormElement>(root, '#connect-form');
+    this.nameEl = requireEl<HTMLInputElement>(root, '#player-name');
+    this.connectEl = requireEl<HTMLButtonElement>(root, '#connect-btn');
+    this.readyEl = requireEl<HTMLButtonElement>(root, '#ready-btn');
+    this.teamEls = {
+      raiders: requireEl<HTMLButtonElement>(root, '[data-team="raiders"]'),
+      wardens: requireEl<HTMLButtonElement>(root, '[data-team="wardens"]'),
+    };
+    this.teamCountEls = {
+      raiders: requireEl(root, '#team-count-raiders'),
+      wardens: requireEl(root, '#team-count-wardens'),
+    };
+    this.countEl = requireEl(root, '#lobby-count');
+    this.playersEl = requireEl(root, '#lobby-players');
+    this.firstToEl = requireEl<HTMLSelectElement>(root, '#first-to');
+    this.firstToLabelEl = root.querySelector<HTMLElement>('#lobby-first-to-label');
+    this.hostNoteEl = root.querySelector<HTMLElement>('#host-note');
+    this.statusEl = requireEl(root, '#lobby-status');
+
+    this.nameEl.value = loadName();
+
+    this.formEl.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (this.connected) return;
+      const name = this.nameEl.value.trim() || DEFAULT_NAME;
+      this.nameEl.value = name;
+      saveName(name);
+      this.handlers.onConnect(name);
+    });
+    for (const team of ['raiders', 'wardens'] as const) {
+      this.teamEls[team].addEventListener('click', () => {
+        if (this.connected && !this.teamEls[team].disabled) this.handlers.onTeam(team);
+      });
+    }
+    this.readyEl.addEventListener('click', () => {
+      if (this.connected && !this.readyEl.disabled) this.handlers.onReady(!this.ready);
+    });
+    this.firstToEl.addEventListener('change', () => {
+      const value = Number(this.firstToEl.value);
+      if (this.connected && !this.firstToEl.disabled && (value === 5 || value === 8 || value === 13)) {
+        this.handlers.onFirstTo(value);
+      }
+    });
+
+    this.render();
+  }
+
+  get playerName(): string {
+    return this.nameEl.value.trim() || DEFAULT_NAME;
+  }
+
+  /** Socket opened; hello sent, waiting for welcome. */
+  setConnecting(): void {
+    this.connectEl.disabled = true;
+    this.connectEl.textContent = 'Connecting…';
+    this.nameEl.disabled = true;
+    this.setStatus('info', 'Connecting…');
+  }
+
+  setConnected(welcome: Welcome): void {
+    this.connected = true;
+    this.myId = welcome.playerId;
+    this.connectEl.disabled = true;
+    this.connectEl.textContent = 'Connected';
+    this.nameEl.disabled = true;
+    this.setStatus('info', '');
+    this.render();
+  }
+
+  setLobby(lobby: LobbyState): void {
+    this.lobby = lobby;
+    this.phase = lobby.phase;
+    const self = this.myId === null ? undefined : lobby.players.find((p) => p.id === this.myId);
+    this.ready = self?.ready ?? false;
+    this.render();
+  }
+
+  showNotice(notice: Notice): void {
+    this.setStatus('notice', notice.message || notice.code, NOTICE_MS);
+  }
+
+  showError(text: string): void {
+    this.setStatus('error', text);
+  }
+
+  /** Connection closed: no reconnect in v1, so the overlay becomes read-only. */
+  showDisconnected(reason: string): void {
+    this.connected = false;
+    this.ready = false;
+    this.lobbyEl.hidden = false;
+    this.placeholderEl.hidden = true;
+    this.connectEl.disabled = true;
+    this.connectEl.textContent = 'Disconnected';
+    this.nameEl.disabled = true;
+    this.setStatus('error', reason || 'Disconnected — reload to rejoin');
+    this.render();
+  }
+
+  /** 'lobby' shows the overlay; 'match' hides it and shows the world placeholder. */
+  setOverlay(mode: 'lobby' | 'match'): void {
+    this.lobbyEl.hidden = mode === 'match';
+    this.placeholderEl.hidden = mode !== 'match';
+    if (mode === 'lobby') this.render();
+  }
+
+  private setStatus(kind: 'info' | 'notice' | 'error', text: string, autoHideMs = 0): void {
+    if (this.statusTimer !== undefined) {
+      window.clearTimeout(this.statusTimer);
+      this.statusTimer = undefined;
+    }
+    this.statusEl.textContent = text;
+    this.statusEl.dataset.kind = kind;
+    this.statusEl.classList.toggle('is-error', kind === 'error');
+    this.statusEl.classList.toggle('is-notice', kind === 'notice');
+    if (autoHideMs > 0) {
+      this.statusTimer = window.setTimeout(() => {
+        this.statusEl.textContent = '';
+        this.statusEl.dataset.kind = '';
+        this.statusEl.classList.remove('is-error', 'is-notice');
+        this.statusTimer = undefined;
+      }, autoHideMs);
+    }
+  }
+
+  private render(): void {
+    const players = this.lobby?.players ?? [];
+    const self = this.myId === null ? undefined : players.find((p) => p.id === this.myId);
+    const myTeam = self?.team;
+    const isHost = this.connected && this.myId !== null && this.lobby?.host === this.myId;
+    const counts: Record<Team, number> = { raiders: 0, wardens: 0 };
+    for (const p of players) counts[p.team]++;
+
+    this.lobbyEl.dataset.state = this.connected ? 'connected' : 'menu';
+    this.lobbyEl.dataset.phase = this.phase;
+    this.lobbyEl.dataset.host = String(isHost);
+
+    for (const team of ['raiders', 'wardens'] as const) {
+      const btn = this.teamEls[team];
+      btn.disabled = !this.connected || this.phase !== 'lobby' || myTeam === team || counts[team] >= MAX_TEAM;
+      btn.setAttribute('aria-pressed', String(myTeam === team));
+      btn.classList.toggle('is-selected', myTeam === team);
+      btn.classList.toggle('is-full', counts[team] >= MAX_TEAM);
+      this.teamCountEls[team].textContent = `${counts[team]}/${MAX_TEAM}`;
+    }
+
+    this.countEl.textContent = `${players.length}/10`;
+
+    const canAct = this.connected && this.phase === 'lobby' && this.lobby !== null;
+    this.readyEl.disabled = !canAct;
+    this.readyEl.setAttribute('aria-pressed', String(this.ready));
+    this.readyEl.dataset.ready = String(this.ready);
+    this.readyEl.classList.toggle('is-ready', this.ready);
+    this.readyEl.textContent = this.ready ? 'Ready ✓' : 'Ready';
+
+    const firstTo = this.lobby?.firstTo ?? 8;
+    this.firstToEl.value = String(firstTo);
+    this.firstToEl.disabled = !(canAct && isHost);
+    this.firstToEl.dataset.host = String(isHost);
+    if (this.firstToLabelEl) this.firstToLabelEl.textContent = String(firstTo);
+    if (this.hostNoteEl) {
+      this.hostNoteEl.textContent = isHost ? 'You are host — pick the match length' : 'Host picks the match length';
+    }
+
+    this.renderPlayers(players, this.myId);
+  }
+
+  private renderPlayers(players: LobbyState['players'], myId: number | null): void {
+    const frag = document.createDocumentFragment();
+    if (players.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'roster-empty';
+      empty.textContent = 'No players yet — connect to join the lobby.';
+      frag.appendChild(empty);
+    }
+    for (const p of players) {
+      const card = document.createElement('div');
+      card.className = `player-card team-${p.team}`;
+      card.dataset.playerId = String(p.id);
+      card.dataset.playerTeam = p.team;
+
+      const tag = document.createElement('span');
+      tag.className = 'team-tag';
+      tag.textContent = p.team === 'raiders' ? 'Raider' : 'Warden';
+
+      const name = document.createElement('span');
+      name.className = 'player-name';
+      name.textContent = p.name;
+
+      const badges = document.createElement('span');
+      badges.className = 'player-badges';
+      if (p.id === myId) badges.appendChild(badge('you', 'You'));
+      if (p.id === this.lobby?.host) badges.appendChild(badge('host', 'Host'));
+      if (p.ready) badges.appendChild(badge('ready', 'Ready'));
+      if (!p.connected) badges.appendChild(badge('offline', 'Offline'));
+
+      card.append(tag, name, badges);
+      frag.appendChild(card);
+    }
+    this.playersEl.replaceChildren(frag);
+  }
+}
+
+function badge(kind: string, text: string): HTMLSpanElement {
+  const el = document.createElement('span');
+  el.className = `badge badge-${kind}`;
+  el.textContent = text;
+  return el;
+}

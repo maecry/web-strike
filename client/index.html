@@ -3,11 +3,104 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Web-Strike</title>
+    <title>Web-Strike — siesta</title>
     <link rel="icon" href="data:," />
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div id="lobby" data-state="menu" data-phase="lobby">
+        <header class="lobby-header">
+          <div class="lobby-brand">
+            <p class="lobby-kicker">Web-Strike // LAN tactical shooter</p>
+            <h1 class="lobby-title">Siesta</h1>
+            <p class="lobby-sub">Desert three-lane · first to <span id="lobby-first-to-label">8</span> rounds</p>
+          </div>
+          <form id="connect-form" class="connect-form" autocomplete="off">
+            <label class="field-label" for="player-name">Callsign</label>
+            <div class="connect-row">
+              <input
+                id="player-name"
+                data-role="name"
+                name="name"
+                type="text"
+                maxlength="24"
+                placeholder="Enter callsign"
+                spellcheck="false"
+                autocomplete="off"
+              />
+              <button id="connect-btn" data-role="connect" type="submit" class="btn btn-primary">Connect</button>
+            </div>
+          </form>
+        </header>
+
+        <main class="lobby-main">
+          <section class="panel teams-panel" aria-labelledby="teams-title">
+            <h2 id="teams-title">Teams</h2>
+            <div class="team-buttons">
+              <button type="button" class="btn team-btn team-raiders" data-team="raiders" aria-pressed="false" disabled>
+                <span class="team-name">Raiders</span>
+                <span class="team-role">Attackers</span>
+                <span id="team-count-raiders" class="team-count">0/5</span>
+              </button>
+              <button type="button" class="btn team-btn team-wardens" data-team="wardens" aria-pressed="false" disabled>
+                <span class="team-name">Wardens</span>
+                <span class="team-role">Defenders</span>
+                <span id="team-count-wardens" class="team-count">0/5</span>
+              </button>
+            </div>
+
+            <div class="lobby-controls">
+              <button id="ready-btn" data-role="ready" type="button" class="btn btn-ready" aria-pressed="false" data-ready="false" disabled>
+                Ready
+              </button>
+              <div class="first-to-box">
+                <label class="field-label" for="first-to">First to</label>
+                <select id="first-to" data-role="first-to" disabled>
+                  <option value="5">5</option>
+                  <option value="8" selected>8</option>
+                  <option value="13">13</option>
+                </select>
+                <span id="host-note" class="host-note">Host picks the match length</span>
+              </div>
+            </div>
+
+            <p id="lobby-status" data-role="status" class="lobby-status" role="status" aria-live="polite"></p>
+          </section>
+
+          <section class="panel roster-panel" aria-labelledby="roster-title">
+            <div class="panel-head">
+              <h2 id="roster-title">Players</h2>
+              <span id="lobby-count" class="count">0/10</span>
+            </div>
+            <div id="lobby-players" data-role="players" class="player-grid"></div>
+          </section>
+
+          <section class="panel keybinds-panel" aria-labelledby="keybinds-title">
+            <h2 id="keybinds-title">Controls</h2>
+            <dl class="keybinds">
+              <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
+              <div><dt>Mouse</dt><dd>Aim</dd></div>
+              <div><dt><kbd>LMB</kbd></dt><dd>Fire</dd></div>
+              <div><dt><kbd>RMB</kbd></dt><dd>Alt-fire / scope</dd></div>
+              <div><dt><kbd>Space</kbd></dt><dd>Jump</dd></div>
+              <div><dt><kbd>Ctrl</kbd> / <kbd>C</kbd></dt><dd>Crouch</dd></div>
+              <div><dt><kbd>Shift</kbd></dt><dd>Walk (silent)</dd></div>
+              <div><dt><kbd>R</kbd></dt><dd>Reload</dd></div>
+              <div><dt><kbd>E</kbd></dt><dd>Use / plant / defuse / pick up</dd></div>
+              <div><dt><kbd>B</kbd></dt><dd>Buy menu</dd></div>
+              <div><dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>Primary, pistol, blade, grenades, Charge</dd></div>
+              <div><dt><kbd>Q</kbd></dt><dd>Last weapon</dd></div>
+              <div><dt><kbd>Tab</kbd></dt><dd>Scoreboard</dd></div>
+              <div><dt><kbd>Esc</kbd></dt><dd>Release mouse</dd></div>
+            </dl>
+          </section>
+        </main>
+      </div>
+
+      <div id="match-placeholder" hidden>
+        <p>siesta — loading world…</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
