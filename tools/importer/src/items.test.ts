@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildGameData, buildGameDataFromItems, loadItemsGame, loadTuning, resolvePrefab } from './items';
-import { GEAR_IDS, GRENADE_IDS, KNIFE_IDS, KNIVES, ROSTER, WEAPON_IDS } from './roster';
+import { ARMS, GEAR_IDS, GRENADE_IDS, KNIFE_IDS, KNIVES, ROSTER, WEAPON_IDS } from './roster';
 import { openVPK } from './vpk';
 
 const TUNING_PATH = resolve(import.meta.dirname, '../../../shared/data/tuning.json');
@@ -119,6 +119,14 @@ describe('roster', () => {
       expect(KNIVES[id].team).toBe('both');
       expect(KNIVES[id].model.view).toBe(`/assets/local/${KNIVES[id].referenceModelBase}`);
     }
+    expect(ARMS.arms_raiders.team).toBe('raiders');
+    expect(ARMS.arms_wardens.team).toBe('wardens');
+    for (const entry of Object.values(ARMS)) {
+      expect(entry.kind).toBe('arms');
+      expect(entry.referenceModelBase).toMatch(/^models\/weapons\/v_models\/arms\/[a-z0-9_]+\/v_[a-z0-9_]+$/);
+      expect(entry.model.view).toBe(`/assets/local/models/weapons/${entry.referenceModelBase.split('/').pop()}`);
+    }
+    expect(ARMS.arms_raiders.model.view).not.toBe(ARMS.arms_wardens.model.view);
   });
 });
 
@@ -160,7 +168,8 @@ describe.skipIf(!hasInstall)('items game (reference install)', () => {
 
   it('builds weapons.json with every gun, grenade, gear and knife id', () => {
     const data = buildGameData(dir, tuning);
-    expect(Object.keys(data).sort()).toEqual(['weapons', 'gear', 'grenades', 'economy', 'knives'].sort());
+    expect(Object.keys(data).sort()).toEqual(['weapons', 'gear', 'grenades', 'economy', 'knives', 'arms'].sort());
+    expect(data.arms).toEqual({ raiders: ARMS.arms_raiders.model.view, wardens: ARMS.arms_wardens.model.view });
     expect(Object.keys(data.weapons).sort()).toEqual([...WEAPON_IDS].sort());
     expect(Object.keys(data.grenades).sort()).toEqual([...GRENADE_IDS].sort());
     expect(Object.keys(data.gear).sort()).toEqual([...GEAR_IDS].sort());

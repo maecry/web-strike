@@ -42,6 +42,19 @@ export type GrenadeId = (typeof GRENADE_IDS)[number];
 export type GearId = (typeof GEAR_IDS)[number];
 export type KnifeId = (typeof KNIFE_IDS)[number];
 export type Team = 'raiders' | 'wardens' | 'both';
+
+/** First-person arm/sleeve models, one per team, bone-merged onto the weapon viewmodel. */
+export type ArmsId = 'arms_raiders' | 'arms_wardens';
+
+export interface ArmsRosterEntry {
+  kind: 'arms';
+  id: ArmsId;
+  team: 'raiders' | 'wardens';
+  /** Reference arms viewmodel base (VPK path without extension). */
+  referenceModelBase: string;
+  /** Public URL base where the bundle is extracted. */
+  model: { view: string };
+}
 export type WeaponCategory = 'pistol' | 'smg' | 'rifle' | 'sniper' | 'melee';
 export type WeaponSlot = 'primary' | 'secondary' | 'melee';
 
@@ -397,6 +410,32 @@ function knife(id: KnifeId, name: string, referenceModelBase: string): KnifeRost
     model: { view: `/assets/local/${referenceModelBase}` },
   };
 }
+
+function arms(id: ArmsId, team: 'raiders' | 'wardens', referenceModelBase: string, outName: string): ArmsRosterEntry {
+  return {
+    kind: 'arms',
+    id,
+    team,
+    referenceModelBase,
+    model: { view: `/assets/local/models/weapons/${outName}` },
+  };
+}
+
+// Reference arms viewmodels: khaki sleeves with bare hands for raiders, blue-grey tactical sleeves for wardens.
+export const ARMS: { [K in ArmsId]: ArmsRosterEntry } = {
+  arms_raiders: arms(
+    'arms_raiders',
+    'raiders',
+    'models/weapons/v_models/arms/idf/v_sleeve_idf',
+    'v_sleeve_idf',
+  ),
+  arms_wardens: arms(
+    'arms_wardens',
+    'wardens',
+    'models/weapons/v_models/arms/gsg9/v_sleeve_gsg9',
+    'v_sleeve_gsg9',
+  ),
+};
 
 // Reference knife viewmodels, mapped to original Web-Strike ids/names inside the importer only.
 export const KNIVES: { [K in KnifeId]: KnifeRosterEntry } = {

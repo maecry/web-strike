@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { GameData } from './items';
 import { fileRecord, type FileRecord } from './manifest';
+import { ARMS, type ArmsId } from './roster';
 import type { VPK } from './vpk';
 
 /** Reference operator models, mapped to original Web-Strike teams inside the importer only. */
@@ -112,8 +113,9 @@ export function extractModelBundle(
   outDir: string,
   modelBase: string,
   manifestFiles: FileRecord[],
+  vpkBaseOverride?: string,
 ): void {
-  const vpkBase = modelUrlToVpkBase(modelBase);
+  const vpkBase = vpkBaseOverride ?? modelUrlToVpkBase(modelBase);
   const mdlPath = `${vpkBase}.mdl`;
   const mdlEntry = vpk.find(mdlPath);
   if (!mdlEntry) throw new Error(`Missing VPK entry "${mdlPath}" required for model "${modelBase}"`);
@@ -179,10 +181,11 @@ export function extractModelBundle(
 
 export interface ModelStageResult {
   operators: { raiders: string; wardens: string };
+  arms: { raiders: string; wardens: string };
   files: FileRecord[];
 }
 
-/** Extracts every weapon and knife viewmodel plus both operator models and resolves their manifest URLs. */
+/** Extracts every weapon and knife viewmodel, both operator models and both arm models. */
 export function runModelStage(
   vpk: VPK,
   outDir: string,
@@ -205,5 +208,13 @@ export function runModelStage(
     extractModelBundle(vpk, outDir, base, manifestFiles);
     added.push(...manifestFiles.slice(before));
   }
-  return { operators, files: added };
+  const arms: { raiders: string; wardens: string } = { raiders: '', wardens: '' };
+  for (const id of Object.keys(ARMS) as ArmsId[]) {
+    const entry = ARMS[id];
+    const before = manifestFiles.length;
+    extractModelBundle(vpk, outDir, entry.model.view, manifestFiles, entry.referenceModelBase);
+    added.push(...manifestFiles.slice(before));
+    arms[entry.team] = entry.model.view;
+  }
+  return { operators, arms, files: added };
 }

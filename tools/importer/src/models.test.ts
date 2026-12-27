@@ -139,6 +139,21 @@ describe.skipIf(!hasInstall)('runImport model stage (reference install)', () => 
     }
   });
 
+  it('extracts both team arm models and lists them in manifest files', () => {
+    for (const team of ['raiders', 'wardens'] as const) {
+      const view = result.weapons.arms[team];
+      expect(view, `arms.${team}`).toMatch(/^\/assets\/local\/models\/weapons\//);
+      for (const ext of ['.mdl', '.vvd', '.dx90.vtx']) {
+        const url = `${view}${ext}`;
+        expect(result.manifest.files.some((f) => f.path === url), url).toBe(true);
+        const abs = urlToGenerated(repoRoot, url);
+        expect(existsSync(abs), url).toBe(true);
+        if (ext === '.mdl') expect(readFileSync(abs).toString('latin1', 0, 4), url).toBe('IDST');
+      }
+      expect(result.manifest.files.some((f) => f.path.startsWith('/assets/local/materials/models/weapons/v_models/arms/'))).toBe(true);
+    }
+  });
+
   it('throws naming the missing knife model when a knife viewmodel is absent', () => {
     const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
     const bad = structuredClone(result.weapons);

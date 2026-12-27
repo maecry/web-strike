@@ -3,7 +3,7 @@
 // never clips into walls. Procedural sway, bob, recoil, reload and draw rise.
 import * as THREE from 'three';
 import { loadSourceModel, type SourceModelStats } from '../modelLoader';
-import { PLAYER_FLAG_ALIVE, type Event, type PlayerState } from '../net/protocol';
+import { PLAYER_FLAG_ALIVE, type Event, type PlayerState, type Team } from '../net/protocol';
 import type { GameData, WeaponData } from './scene';
 
 export interface ViewModelPose {
@@ -72,6 +72,19 @@ export const VIEWMODEL_POSE: Record<string, ViewModelPose> = {
 
 export function viewmodelPose(id: string | null): ViewModelPose {
   return (id && VIEWMODEL_POSE[id]) || DEFAULT_POSE;
+}
+
+// Arm/sleeve offset in Source viewmodel space (x right, y forward, z up) so the hands grip the
+// weapon; the reference arm bones' rest pose sits below/behind each gun's mesh.
+export const VIEWMODEL_ARMS_OFFSET: Record<string, readonly [number, number, number]> = {
+  blade: [-5, 8, 9],
+  sentinel: [2, 2, 12],
+  wraith: [2.5, -2, 5.5],
+};
+const DEFAULT_ARMS_OFFSET: readonly [number, number, number] = [0.5, -2, 7.5];
+
+export function armsOffset(id: string | null): readonly [number, number, number] {
+  return (id && VIEWMODEL_ARMS_OFFSET[id]) || DEFAULT_ARMS_OFFSET;
 }
 
 export function freshViewModelAnim(): ViewModelAnim {
@@ -145,6 +158,97 @@ function makeFlashTexture(): THREE.Texture {
   return tex;
 }
 
+/** Source Z-up -> Three.js Y-up, cheap Lambert materials, and no frustum culling for viewmodels. */
+function prepareSourceGroup(group: THREE.Group): void {
+  group.rotation.x = -Math.PI / 2; // Source Z-up -> Three.js Y-up
+  // The reference loader builds textured Phong materials; a Lambert swap
+  // renders the same baked textures far cheaper on software WebGL.
+  const swapped = new Map<THREE.Material, THREE.Material>();
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.frustumCulled = false;
+    const srcMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const nextMats = srcMats.map((src) => {
+      if (!src) return src;
+      let mat = swapped.get(src);
+      if (!mat) {
+        const phong = src as THREE.MeshPhongMaterial;
+        mat = new THREE.MeshLambertMaterial({
+          map: phong.map ?? null,
+          color: phong.color ? phong.color.clone() : new THREE.Color(0xffffff),
+          transparent: phong.transparent,
+          opacity: phong.opacity,
+          alphaTest: phong.alphaTest,
+          side: phong.side,
+          depthWrite: phong.depthWrite,
+        });
+        swapped.set(src, mat);
+        src.dispose();
+      }
+      return mat;
+    });
+    mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+  });
+}
+
+function countTriangles(root: THREE.Object3D): number {
+  let triangles = 0;
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const geometry = mesh.geometry;
+    if (geometry.index) triangles += Math.floor(geometry.index.count / 3);
+    else if (geometry.attributes.position) triangles += Math.floor(geometry.attributes.position.count / 3);
+  });
+  return triangles;
+}
+
+/** Object's local-to-ancestor matrix, or null when `ancestor` is not on its parent chain. */
+function matrixRelativeTo(object: THREE.Object3D, ancestor: THREE.Object3D): THREE.Matrix4 | null {
+  const m = new THREE.Matrix4();
+  let cur: THREE.Object3D | null = object;
+  while (cur && cur !== ancestor) {
+    m.premultiply(cur.matrix);
+    cur = cur.parent;
+  }
+  return cur === ancestor ? m : null;
+}
+
+/**
+ * CS:GO keeps first-person arms in separate MDLs and merges them onto a weapon by bone name.
+ * Copies each arm bone's transform from the same-named weapon bone (in weapon-group space);
+ * arm bones the weapon lacks keep their rest offset under their arm parent. Returns matched bones.
+ */
+export function applyArmPose(
+  weaponGroup: THREE.Group,
+  armBones: THREE.Bone[],
+  armRest: Map<THREE.Bone, THREE.Matrix4>,
+): number {
+  weaponGroup.updateMatrixWorld(true);
+  const weaponBones = new Map<string, THREE.Matrix4>();
+  weaponGroup.traverse((obj) => {
+    const bone = obj as THREE.Bone;
+    if (!bone.isBone || !bone.name) return;
+    const m = matrixRelativeTo(bone, weaponGroup);
+    if (m) weaponBones.set(bone.name, m);
+  });
+  const posed = new Map<THREE.Object3D, THREE.Matrix4>();
+  const identity = new THREE.Matrix4();
+  let matched = 0;
+  for (const bone of armBones) {
+    const parentM = (bone.parent && posed.get(bone.parent)) || identity;
+    const match = weaponBones.get(bone.name);
+    const eff = match ? match.clone() : parentM.clone().multiply(armRest.get(bone) ?? bone.matrix);
+    if (match) matched += 1;
+    const local = parentM.clone().invert().multiply(eff);
+    local.decompose(bone.position, bone.quaternion, bone.scale);
+    bone.updateMatrix();
+    posed.set(bone, eff);
+  }
+  return matched;
+}
+
 function disposeObject(root: THREE.Object3D): void {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
@@ -176,6 +280,11 @@ export class ViewModel {
   private readonly models = new Map<string, { group: THREE.Group; stats: SourceModelStats }>();
   private readonly loading = new Map<string, Promise<void>>();
   private readonly failed = new Set<string>();
+  private readonly armModels = new Map<Team, { group: THREE.Group; bones: THREE.Bone[]; rest: Map<THREE.Bone, THREE.Matrix4>; triangles: number }>();
+  private readonly armLoading = new Map<Team, Promise<void>>();
+  private readonly armFailed = new Set<Team>();
+  private armTeam: Team | null = null;
+  private currentArms: THREE.Group | null = null;
   private readonly anim = freshViewModelAnim();
   private readonly muzzle: THREE.Sprite;
   private readonly flashTexture: THREE.Texture;
@@ -236,6 +345,62 @@ export class ViewModel {
     return this._currentId ? this.weapons.weapons?.[this._currentId] : undefined;
   }
 
+  private armUrl(team: Team): string {
+    const arms = (this.weapons as GameData & { arms?: Partial<Record<Team, string>> }).arms;
+    return arms?.[team] ?? '';
+  }
+
+  /** Loads the team's arm/sleeve MDL once; it is bone-merged onto every weapon viewmodel. */
+  private loadArms(team: Team): Promise<void> {
+    const existing = this.armLoading.get(team);
+    if (existing) return existing;
+    const url = this.armUrl(team);
+    if (!url || this.armModels.has(team) || this.armFailed.has(team)) return Promise.resolve();
+    const task = loadSourceModel(url)
+      .then((loaded) => {
+        this.armLoading.delete(team);
+        if (this.disposed) {
+          disposeObject(loaded.group);
+          return;
+        }
+        prepareSourceGroup(loaded.group);
+        loaded.group.updateMatrixWorld(true);
+        const rest = new Map<THREE.Bone, THREE.Matrix4>();
+        for (const bone of loaded.bones) rest.set(bone, bone.matrix.clone());
+        this.armModels.set(team, { group: loaded.group, bones: loaded.bones, rest, triangles: countTriangles(loaded.group) });
+        if (this.armTeam === team && this.currentModel) this.syncArms(this.currentModel);
+      })
+      .catch(() => {
+        this.armLoading.delete(team);
+        this.armFailed.add(team);
+      });
+    this.armLoading.set(team, task);
+    return task;
+  }
+
+  /** Detaches the previous arms and attaches the current team's arms posed onto the weapon skeleton. */
+  private syncArms(weaponGroup: THREE.Group): void {
+    if (this.currentArms) {
+      this.currentArms.removeFromParent();
+      this.currentArms = null;
+    }
+    const team = this.armTeam;
+    if (!team) return;
+    const entry = this._currentId ? this.models.get(this._currentId) : undefined;
+    this.currentTriangles = entry?.stats.triangles ?? 0;
+    const arms = this.armModels.get(team);
+    if (!arms) {
+      void this.loadArms(team);
+      return;
+    }
+    applyArmPose(weaponGroup, arms.bones, arms.rest);
+    const [ax, ay, az] = armsOffset(this._currentId);
+    arms.group.position.set(ax, az, -ay); // Source (x,y,z) -> root-local Three (x, z, -y)
+    this.root.add(arms.group);
+    this.currentArms = arms.group;
+    this.currentTriangles += arms.triangles;
+  }
+
   async setWeapon(id: string | null): Promise<void> {
     if (this.disposed) return;
     const next = id && this.viewUrl(id) ? id : null;
@@ -275,39 +440,10 @@ export class ViewModel {
           disposeObject(loaded.group);
           return;
         }
-        // Reference v_ weapon MDLs contain only the weapon mesh: CS:GO renders arms/hands
-        // from a separate model that the local importer does not extract.
-        loaded.group.rotation.x = -Math.PI / 2; // Source Z-up -> Three.js Y-up
-        // The reference loader builds textured Phong materials; a Lambert swap
-        // renders the same baked textures far cheaper on software WebGL.
-        const swapped = new Map<THREE.Material, THREE.Material>();
-        loaded.group.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (!mesh.isMesh) return;
-          mesh.frustumCulled = false;
-          const srcMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          const nextMats = srcMats.map((src) => {
-            if (!src) return src;
-            let mat = swapped.get(src);
-            if (!mat) {
-              const phong = src as THREE.MeshPhongMaterial;
-              mat = new THREE.MeshLambertMaterial({
-                map: phong.map ?? null,
-                color: phong.color ? phong.color.clone() : new THREE.Color(0xffffff),
-                transparent: phong.transparent,
-                opacity: phong.opacity,
-                alphaTest: phong.alphaTest,
-                side: phong.side,
-                depthWrite: phong.depthWrite,
-              });
-              swapped.set(src, mat);
-              src.dispose();
-            }
-            return mat;
-          });
-          mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
-        });
         loaded.group.removeFromParent();
+        // Reference v_ weapon MDLs contain only the weapon mesh: CS:GO renders arms/hands
+        // from a separate team model that syncArms() bone-merges onto this skeleton.
+        prepareSourceGroup(loaded.group);
         this.models.set(id, { group: loaded.group, stats: loaded.stats });
         if (this._currentId === id) {
           this.attach(id);
@@ -332,13 +468,15 @@ export class ViewModel {
     if (this.currentModel && this.currentModel !== entry.group) this.currentModel.removeFromParent();
     this.currentModel = entry.group;
     this.root.add(entry.group);
-    this.currentTriangles = entry.stats.triangles;
+    this.syncArms(entry.group);
     this.clearError();
   }
 
   private detach(): void {
     if (this.currentModel) this.currentModel.removeFromParent();
+    if (this.currentArms) this.currentArms.removeFromParent();
     this.currentModel = null;
+    this.currentArms = null;
     this.currentTriangles = 0;
   }
 
@@ -389,6 +527,11 @@ export class ViewModel {
   update(dtSeconds: number, self: PlayerState, lookDelta: LookDelta, speed: number, onGround: boolean): void {
     if (this.disposed) return;
     this.selfId = self.id;
+    if (self.team !== this.armTeam) {
+      this.armTeam = self.team;
+      if (this.currentModel) this.syncArms(this.currentModel);
+      else void this.loadArms(self.team);
+    }
     const dt = clamp(dtSeconds, 0, MAX_DELTA_S);
     stepViewModelAnim(this.anim, dt, speed, onGround, lookDelta);
 
@@ -432,8 +575,12 @@ export class ViewModel {
     this.disposed = true;
     this.detach();
     for (const entry of this.models.values()) disposeObject(entry.group);
+    for (const entry of this.armModels.values()) disposeObject(entry.group);
     this.models.clear();
     this.loading.clear();
+    this.armModels.clear();
+    this.armLoading.clear();
+    this.currentArms = null;
     this.root.removeFromParent();
     this.muzzle.removeFromParent();
     (this.muzzle.material as THREE.SpriteMaterial).dispose();

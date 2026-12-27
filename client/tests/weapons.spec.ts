@@ -158,52 +158,66 @@ async function runWeaponsTest(a: Page, b: Page, baseURL: string, testInfo: TestI
   const iconSrc = await a.locator('#hud-weapon').getAttribute('src');
   expect(iconSrc).toBe('/assets/local/icons/sparrow.webp');
 
-  // Let the viewmodel settle, then prove the gun draws pixels in the lower-right
-  // quadrant by pixel-diffing against a frame with the viewmodel pass disabled.
+  // Let the viewmodel settle, then prove the gun and the team arms draw pixels by
+  // pixel-diffing against a frame with the viewmodel pass disabled. The arms
+  // region sits left of the gun (support forearm/hand), so the gun alone cannot fill it.
   await a.waitForTimeout(600);
   const diff = await a.evaluate(async () => {
     const canvas = document.querySelector<HTMLCanvasElement>('#match-placeholder canvas');
-    if (!canvas) return { quadrant: 0, total: 0 };
+    if (!canvas) return { quadrant: 0, total: 0, arms: 0 };
     const w = 320;
     const h = 180;
     const off = document.createElement('canvas');
     off.width = w;
     off.height = h;
     const ctx = off.getContext('2d');
-    if (!ctx) return { quadrant: 0, total: 0 };
+    if (!ctx) return { quadrant: 0, total: 0, arms: 0 };
     const nextFrame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
     const sample = (): Uint8ClampedArray => {
       ctx.drawImage(canvas, 0, 0, w, h);
       return ctx.getImageData(0, 0, w, h).data;
     };
-    const withGun = sample();
-    window.__debug!.setViewModelVisible(false);
-    await nextFrame();
-    await nextFrame();
-    const withoutGun = sample();
-    window.__debug!.setViewModelVisible(true);
-    await nextFrame();
-    await nextFrame();
-    let quadrant = 0;
-    let total = 0;
-    const quadPixels = (w / 2) * (h / 2);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4;
-        const d =
-          Math.abs(withGun[i]! - withoutGun[i]!) +
-          Math.abs(withGun[i + 1]! - withoutGun[i + 1]!) +
-          Math.abs(withGun[i + 2]! - withoutGun[i + 2]!);
-        if (d > 30) {
-          total++;
-          if (x >= w / 2 && y >= h / 2) quadrant++;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const withGun = sample();
+      window.__debug!.setViewModelVisible(false);
+      await nextFrame();
+      await nextFrame();
+      const withoutGun = sample();
+      window.__debug!.setViewModelVisible(true);
+      await nextFrame();
+      await nextFrame();
+      let quadrant = 0;
+      let total = 0;
+      let arms = 0;
+      const quadPixels = (w / 2) * (h / 2);
+      // Region left of the pistol silhouette where the support arm/sleeve sits.
+      const armX0 = Math.floor(w * 0.4);
+      const armX1 = Math.floor(w * 0.63);
+      const armY0 = Math.floor(h * 0.55);
+      const armPixels = (armX1 - armX0) * (h - armY0);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          const d =
+            Math.abs(withGun[i]! - withoutGun[i]!) +
+            Math.abs(withGun[i + 1]! - withoutGun[i + 1]!) +
+            Math.abs(withGun[i + 2]! - withoutGun[i + 2]!);
+          if (d > 30) {
+            total++;
+            if (x >= w / 2 && y >= h / 2) quadrant++;
+            if (x >= armX0 && x < armX1 && y >= armY0) arms++;
+          }
         }
       }
+      const result = { quadrant: quadrant / quadPixels, total: total / (w * h), arms: arms / armPixels };
+      if (result.arms > 0.05) return result;
+      await new Promise((r) => setTimeout(r, 250));
     }
-    return { quadrant: quadrant / quadPixels, total: total / (w * h) };
+    return { quadrant: 0, total: 0, arms: 0 };
   });
   expect(diff.quadrant, `viewmodel pixel diff lower-right ${JSON.stringify(diff)}`).toBeGreaterThan(0.01);
   expect(diff.total, `viewmodel pixel diff total ${JSON.stringify(diff)}`).toBeGreaterThan(0.005);
+  expect(diff.arms, `arms pixel diff left of gun ${JSON.stringify(diff)}`).toBeGreaterThan(0.05);
 
   await a.screenshot({ path: testInfo.outputPath('weapons-raider.png') });
 

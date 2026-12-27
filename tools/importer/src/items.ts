@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseKeyValues, type KVObject, type KVValue } from './keyvalues';
 import {
+  ARMS,
   GEAR_IDS,
   GRENADE_IDS,
   KNIFE_IDS,
@@ -158,6 +159,8 @@ export interface GameData {
   grenades: Record<string, GrenadeData>;
   economy: Economy;
   knives: KnifeData[];
+  /** First-person arm model URL base per team, bone-merged onto every weapon viewmodel. */
+  arms: { raiders: string; wardens: string };
 }
 
 function isObject(value: KVValue | undefined): value is KVObject {
@@ -594,7 +597,14 @@ export function buildGameDataFromItems(itemsGame: KVObject, tuning: Tuning): Gam
       model: { view: entry.model.view },
     };
   });
-  return { weapons, gear, grenades, economy, knives };
+  return {
+    weapons,
+    gear,
+    grenades,
+    economy,
+    knives,
+    arms: { raiders: ARMS.arms_raiders.model.view, wardens: ARMS.arms_wardens.model.view },
+  };
 }
 
 export function buildGameData(sourceDir: string, tuning: Tuning): GameData {
