@@ -97,7 +97,7 @@ export class InputController {
       }
       return;
     }
-    if (ev.code === 'KeyF') {
+    if (ev.code === 'KeyF' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       if (!ev.repeat) this.onInspect?.();
       ev.preventDefault();
       return;

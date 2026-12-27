@@ -510,7 +510,10 @@ function startApp(root: HTMLElement): void {
           const syncUi = (): void => {
             const open = Boolean(buyRef?.isOpen || pauseRef?.isOpen);
             input?.setUiOpen(open);
-            if (open) scoreboardUi.show(false);
+            if (open) {
+              scoreboardUi.show(false);
+              match?.scene.cancelInspect();
+            }
           };
           const pauseUi = new PauseMenu(hudRoot, settings, {
             onChange(updated) {
