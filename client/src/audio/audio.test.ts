@@ -19,11 +19,14 @@ class FakeParam {
 
 class FakeNode {
   connected: unknown[] = [];
+  disconnected = false;
   connect(dest: unknown): unknown {
     this.connected.push(dest);
     return dest;
   }
-  disconnect(): void {}
+  disconnect(): void {
+    this.disconnected = true;
+  }
 }
 
 class FakeGain extends FakeNode {
@@ -35,11 +38,18 @@ class FakeSource extends FakeNode {
   loop = false;
   started = 0;
   stopped = false;
+  stoppedAt = -1;
+  onended: (() => void) | null = null;
   start(): void {
     this.started++;
   }
-  stop(): void {
+  stop(when = 0): void {
     this.stopped = true;
+    this.stoppedAt = when;
+  }
+  fireEnded(): void {
+    const cb = this.onended;
+    if (cb) cb();
   }
 }
 
@@ -137,6 +147,12 @@ const manifest = (sfx: Record<string, string> = {}): Manifest =>
       impact_wood: '/assets/local/sfx/impact_wood.wav',
       impact_flesh: '/assets/local/sfx/impact_flesh.wav',
       click: '/assets/local/sfx/click.wav',
+      buy: '/assets/local/sfx/buy.wav',
+      round_start: '/assets/local/sfx/round_start.wav',
+      round_win: '/assets/local/sfx/round_win.wav',
+      round_lose: '/assets/local/sfx/round_lose.wav',
+      charge_beep: '/assets/local/sfx/charge_beep.wav',
+      fire_loop: '/assets/local/sfx/fire_loop.wav',
       ...sfx,
     },
     radar: { iconUrl: '' },
@@ -199,6 +215,14 @@ function makeEvent(patch: Partial<Event>): Event {
     radius: 0,
     ...patch,
   };
+}
+
+function snapWith(patch: Partial<Snapshot>): Snapshot {
+  return { ...makeSnapshot(), ...patch };
+}
+
+function fetchedUrls(): string[] {
+  return fetchMock.mock.calls.map((c) => String(c[0]));
 }
 
 async function flush(): Promise<void> {
@@ -356,6 +380,227 @@ describe('AudioSystem', () => {
     // yaw 90 deg: forward = (-sin90, 0, -cos90) = (-1, 0, 0)
     expect(ctx.listener.forwardX.value).toBeCloseTo(-1);
     expect(ctx.listener.forwardZ.value).toBeCloseTo(0);
+    audio.dispose();
+  });
+
+  it('disconnects one-shot source, gain and panner on ended', async () => {
+    const audio = new AudioSystem(manifest(), weapons);
+    await audio.unlock();
+    const ctx = FakeAudioContext.instances[0]!;
+    // Positional remote shot: source -> gain -> panner.
+    audio.playEvent(makeEvent({ type: 'shot', actor: 2, pos: { x: 300, y: 64, z: -200 } }), makeSnapshot(), 1);
+    await flush();
+    const src = ctx.sources[0]!;
+    const gain = ctx.gains[3]!;
+    const panner = ctx.panners[0]!;
+    expect(src.onended).toBeTypeOf('function');
+    expect(src.disconnected).toBe(false);
+    src.fireEnded();
+    expect(src.disconnected).toBe(true);
+    expect(gain.disconnected).toBe(true);
+    expect(panner.disconnected).toBe(true);
+    expect(src.onended).toBeNull();
+
+    // 2D self shot: source -> gain (no panner).
+    audio.playEvent(makeEvent({ type: 'shot', actor: 1 }), makeSnapshot(), 1);
+    await flush();
+    const src2 = ctx.sources[1]!;
+    const gain2 = ctx.gains[4]!;
+    expect(src2.disconnected).toBe(false);
+    src2.fireEnded();
+    expect(src2.disconnected).toBe(true);
+    expect(gain2.disconnected).toBe(true);
+    expect(audio.debugCounters.sources).toBe(2);
+    expect(audio.debugCounters.failedLoads).toBe(0);
+    audio.dispose();
+  });
+
+  it('emits phase cues once per transition and uses EvRoundEnd winner', async () => {
+    const audio = new AudioSystem(manifest(), weapons);
+    await audio.unlock();
+    const cam = { x: 0, y: 64, z: 0 };
+    audio.sync(snapWith({ phase: 'freeze' }), 1, cam, 0);
+    await flush();
+    expect(audio.debugCounters.sources).toBe(1);
+    expect(fetchedUrls()).toContain('/assets/local/sfx/round_start.wav');
+
+    // Repeated frames in the same phase must not replay the cue.
+    audio.sync(snapWith({ phase: 'freeze' }), 1, cam, 0);
+    await flush();
+    expect(audio.debugCounters.sources).toBe(1);
+
+    audio.sync(snapWith({ phase: 'live' }), 1, cam, 0);
+    await flush();
+    expect(audio.debugCounters.sources).toBe(1);
+
+    const roundEnd = snapWith({
+      phase: 'round-end',
+      scoreRaiders: 1,
+      events: [makeEvent({ type: 'round-end', value: 1 })],
+    });
+    audio.playEvent(roundEnd.events[0]!, roundEnd, 1);
+    audio.sync(roundEnd, 1, cam, 0);
+    await flush();
+    expect(audio.debugCounters.sources).toBe(2);
+    expect(fetchedUrls()).toContain('/assets/local/sfx/round_win.wav');
+    expect(fetchedUrls()).not.toContain('/assets/local/sfx/round_lose.wav');
+
+    audio.sync(roundEnd, 1, cam, 0);
+    await flush();
+    expect(audio.debugCounters.sources).toBe(2);
+    audio.dispose();
+  });
+
+  it('plays halftime win/lose using EvRoundEnd winner and pre-swap local team', async () => {
+    const audio = new AudioSystem(manifest(), weapons);
+    await audio.unlock();
+    const cam = { x: 0, y: 64, z: 0 };
+    const raiderLocal = [
+      { id: 1, team: 'raiders', pos: { x: 0, y: 0, z: 0 } },
+      { id: 2, team: 'wardens', pos: { x: 200, y: 0, z: 100 } },
+    ] as Snapshot['players'];
+    const swappedPlayers = [
+      { id: 1, team: 'wardens', pos: { x: 0, y: 0, z: 0 } },
+      { id: 2, team: 'raiders', pos: { x: 200, y: 0, z: 100 } },
+    ] as Snapshot['players'];
+
+    // Round that triggers halftime: local player is a raider and raiders win.
+    audio.sync(snapWith({ phase: 'live', players: raiderLocal }), 1, cam, 0);
+    await flush();
+    const halftime = snapWith({
+      phase: 'halftime',
+      scoreRaiders: 0,
+      scoreWardens: 1,
+      players: swappedPlayers,
+      events: [makeEvent({ type: 'round-end', value: 1 })],
+    });
+    audio.playEvent(halftime.events[0]!, halftime, 1);
+    audio.sync(halftime, 1, cam, 0);
+    await flush();
+    expect(fetchedUrls()).toContain('/assets/local/sfx/round_win.wav');
+    expect(fetchedUrls()).not.toContain('/assets/local/sfx/round_lose.wav');
+    expect(audio.debugCounters.sources).toBe(1);
+
+    // Repeated halftime frames dedupe; then the swapped round starts.
+    audio.sync(halftime, 1, cam, 0);
+    await flush();
+    expect(audio.debugCounters.sources).toBe(1);
+    audio.sync(snapWith({ phase: 'freeze', players: swappedPlayers }), 1, cam, 0);
+    await flush();
+    expect(audio.debugCounters.sources).toBe(2);
+    audio.sync(snapWith({ phase: 'live', players: swappedPlayers }), 1, cam, 0);
+    await flush();
+
+    // After the swap local player is a warden and loses to raiders (EvRoundEnd value 1).
+    const loseEnd = snapWith({
+      phase: 'round-end',
+      scoreRaiders: 1,
+      scoreWardens: 1,
+      players: swappedPlayers,
+      events: [makeEvent({ type: 'round-end', value: 1 })],
+    });
+    audio.sync(loseEnd, 1, cam, 0);
+    await flush();
+    expect(audio.debugCounters.sources).toBe(3);
+    expect(fetchedUrls()).toContain('/assets/local/sfx/round_lose.wav');
+    expect(fetchedUrls().filter((u) => u === '/assets/local/sfx/round_win.wav').length).toBe(1);
+    audio.dispose();
+  });
+
+  it('starts a positional fire loop, fades and disconnects it when the fire ends', async () => {
+    const audio = new AudioSystem(manifest(), weapons);
+    await audio.unlock();
+    const ctx = FakeAudioContext.instances[0]!;
+    const cam = { x: 0, y: 64, z: 0 };
+    const fire = {
+      id: 7,
+      kind: 'firebomb',
+      pos: { x: 100, y: 0, z: 200 },
+      radius: 150,
+      owner: 1,
+      startTick: 0,
+      endTick: 640,
+      nextDamageTick: 0,
+    };
+    audio.sync(snapWith({ fires: [fire] }), 1, cam, 0);
+    await flush();
+    expect(ctx.sources.length).toBe(1);
+    const src = ctx.sources[0]!;
+    const gain = ctx.gains[3]!;
+    const panner = ctx.panners[0]!;
+    expect(src.loop).toBe(true);
+    expect(src.started).toBe(1);
+    expect(panner.panningModel).toBe('HRTF');
+    expect(panner.positionX.value).toBe(100);
+    expect(panner.positionZ.value).toBe(200);
+    expect(gain.gain.value).toBe(0.85);
+    expect(gain.connected).toContain(panner);
+    expect(panner.connected).toContain(ctx.gains[1]);
+    expect(audio.debugCounters.sources).toBe(1);
+
+    // Moving fire updates the existing panner without starting another source.
+    audio.sync(snapWith({ fires: [{ ...fire, pos: { x: 500, y: 0, z: -300 } }] }), 1, cam, 0);
+    await flush();
+    expect(ctx.sources.length).toBe(1);
+    expect(panner.positionX.value).toBe(500);
+    expect(panner.positionZ.value).toBe(-300);
+
+    // Fire gone: fade ramp + scheduled stop, then onended disconnects the graph.
+    ctx.currentTime = 5;
+    audio.sync(makeSnapshot(), 1, cam, 0);
+    await flush();
+    expect(src.stopped).toBe(true);
+    expect(src.stoppedAt).toBeCloseTo(5.22, 5);
+    expect(gain.gain.value).toBeCloseTo(0.0001, 6);
+    expect(src.disconnected).toBe(false);
+    src.fireEnded();
+    expect(src.disconnected).toBe(true);
+    expect(gain.disconnected).toBe(true);
+    expect(panner.disconnected).toBe(true);
+    expect(audio.debugCounters.failedLoads).toBe(0);
+    audio.dispose();
+  });
+
+  it('schedules charge beeps with the interval ramping from 1.0s toward 0.12s', async () => {
+    const audio = new AudioSystem(manifest(), weapons);
+    await audio.unlock();
+    const ctx = FakeAudioContext.instances[0]!;
+    const cam = { x: 0, y: 64, z: 0 };
+    const base = makeSnapshot();
+    base.bomb = {
+      ...base.bomb,
+      planted: true,
+      pos: { x: 10, y: 0, z: 20 },
+      plantTick: base.tick,
+      explodeTick: base.tick + 40 * 64,
+    };
+    const times: number[] = [];
+    let seenSources = 0;
+    for (let i = 0; i <= 2050; i++) {
+      const t = i / 50; // 20 ms steps over 41 s
+      ctx.currentTime = t;
+      audio.sync(base, 1, cam, 0);
+      await flush();
+      while (seenSources < ctx.sources.length) {
+        seenSources++;
+        times.push(t);
+      }
+    }
+    expect(times.length).toBeGreaterThan(50);
+    expect(times[0]).toBeGreaterThanOrEqual(1.0);
+    expect(times[0]).toBeLessThanOrEqual(1.05);
+    const gaps = times.slice(1).map((v, i) => v - times[i]!);
+    expect(gaps[0]).toBeGreaterThan(0.9);
+    const lastGap = gaps[gaps.length - 1]!;
+    expect(lastGap).toBeLessThanOrEqual(0.2);
+    expect(lastGap).toBeGreaterThanOrEqual(0.1);
+    for (let i = 1; i < gaps.length; i++) {
+      // 20 ms sampling jitter: gaps must trend down, not up.
+      expect(gaps[i]!).toBeLessThanOrEqual(gaps[i - 1]! + 0.021);
+    }
+    expect(fetchedUrls().filter((u) => u === '/assets/local/sfx/charge_beep.wav').length).toBe(1);
+    expect(audio.debugCounters.sources).toBe(times.length);
+    expect(audio.debugCounters.failedLoads).toBe(0);
     audio.dispose();
   });
 });

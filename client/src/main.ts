@@ -579,9 +579,11 @@ function startApp(root: HTMLElement): void {
           pauseMenu = pauseUi;
           const buyUi = new BuyMenu(hudRoot, boot.weapons, boot.map, {
             sendBuy(id) {
+              audio?.playUi('click');
               activeConn.sendBuy(id);
             },
             sendSell(id) {
+              audio?.playUi('click');
               activeConn.sendSell(id);
             },
             onOpenChange() {

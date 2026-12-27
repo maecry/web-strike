@@ -6,7 +6,7 @@
 //   EvImpact flags bits 0-1 = surface class: 0 concrete/other, 1 metal, 2 wood, 3 flesh
 // A silenced shot reuses the weapon's reference fire WAV at lower gain and
 // shorter panner range (manifest.sfx has no separate silenced clip).
-import type { Event, Phase, Snapshot } from '../net/protocol';
+import type { Event, Phase, Snapshot, Team } from '../net/protocol';
 import type { Manifest } from '../render/mapMesh';
 import type { GameData } from '../render/scene';
 
@@ -55,6 +55,36 @@ function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
+function teamFromEventValue(v: number): Team | null {
+  if (v === 1) return 'raiders';
+  if (v === 2) return 'wardens';
+  return null;
+}
+
+/** Release a finished source's node graph so one-shots don't accumulate. */
+function cleanupOnEnded(src: AudioBufferSourceNode, nodes: (AudioNode | null)[]): void {
+  try {
+    src.onended = () => {
+      try {
+        src.disconnect();
+      } catch {
+        // already disconnected
+      }
+      for (const n of nodes) {
+        if (!n) continue;
+        try {
+          n.disconnect();
+        } catch {
+          // already disconnected
+        }
+      }
+      src.onended = null;
+    };
+  } catch {
+    // ignore implementations that reject onended assignment
+  }
+}
+
 function setPannerPos(p: PannerNode, pos: Vec3Like): void {
   try {
     const anyP = p as unknown as {
@@ -93,8 +123,8 @@ export class AudioSystem {
 
   private readonly loops = new Map<number, LoopFx>();
   private lastPhase: Phase | null = null;
-  private prevRaiders = 0;
-  private prevWardens = 0;
+  private localTeam: Team | null = null;
+  private roundWinner: Team | null = null;
   private planted = false;
   private plantedAt = 0;
   private explodeAtAbs = 0;
@@ -221,8 +251,9 @@ export class AudioSystem {
       gain.gain.value = opts.gain ?? 1;
       src.connect(gain);
       const dest = opts.target === 'ui' ? this.uiGain : this.sfxGain;
+      let panner: PannerNode | null = null;
       if (opts.pos) {
-        const panner = ctx.createPanner();
+        panner = ctx.createPanner();
         panner.panningModel = 'HRTF';
         panner.distanceModel = 'inverse';
         panner.refDistance = opts.refDistance ?? 200;
@@ -234,6 +265,7 @@ export class AudioSystem {
       } else {
         gain.connect(dest ?? ctx.destination);
       }
+      cleanupOnEnded(src, [gain, panner]);
       src.start();
       this.debugCounters.sources++;
     } catch {
@@ -391,6 +423,11 @@ export class AudioSystem {
         // Handled by sync() phase transition so initial freeze and later rounds match.
         break;
       }
+      case 'round-end': {
+        // Captured here and also scanned in syncPhase; the cue waits for syncPhase.
+        this.roundWinner = teamFromEventValue(e.value);
+        break;
+      }
       default:
         break;
     }
@@ -423,8 +460,9 @@ export class AudioSystem {
         gain.gain.value = 0.25;
       }
       src.connect(gain);
+      let panner: PannerNode | null = null;
       if (typeof ctx.createPanner === 'function') {
-        const panner = ctx.createPanner();
+        panner = ctx.createPanner();
         panner.panningModel = 'HRTF';
         panner.distanceModel = 'inverse';
         panner.refDistance = 180;
@@ -436,6 +474,7 @@ export class AudioSystem {
       } else {
         gain.connect(this.sfxGain ?? ctx.destination);
       }
+      cleanupOnEnded(src, [gain, panner]);
       src.start();
       this.debugCounters.sources++;
     } catch {
@@ -499,22 +538,28 @@ export class AudioSystem {
   private syncPhase(snapshot: Snapshot, localId: number): void {
     const phase = snapshot.phase;
     const prev = this.lastPhase;
+    const local = snapshot.players.find((p) => p.id === localId);
+    const currentTeam = local?.team ?? null;
     if (phase !== prev) {
-      if (phase === 'freeze') {
-        this.playUi('roundStart');
-      } else if (phase === 'round-end' && prev === 'live') {
-        const local = snapshot.players.find((p) => p.id === localId);
-        const raidersScored = snapshot.scoreRaiders > this.prevRaiders;
-        const wardensScored = snapshot.scoreWardens > this.prevWardens;
-        if (local && (raidersScored || wardensScored)) {
-          const winner = raidersScored ? 'raiders' : 'wardens';
-          this.playUi(winner === local.team ? 'roundWin' : 'roundLose');
+      if (phase === 'round-end' || phase === 'halftime' || phase === 'match-end') {
+        for (const e of snapshot.events) {
+          if (e.type === 'round-end') this.roundWinner = teamFromEventValue(e.value);
         }
       }
+      if (phase === 'freeze') {
+        this.playUi('roundStart');
+      } else if (prev === 'live' && (phase === 'round-end' || phase === 'halftime' || phase === 'match-end')) {
+        // EvRoundEnd.Value is the winning side before any halftime swap; compare
+        // against the local player's team from the round that just ended.
+        const winner = this.roundWinner;
+        const myTeam = this.localTeam ?? currentTeam;
+        if (winner && myTeam) this.playUi(winner === myTeam ? 'roundWin' : 'roundLose');
+        this.roundWinner = null;
+      }
+      if (phase === 'freeze' || phase === 'live') this.roundWinner = null;
       this.lastPhase = phase;
     }
-    this.prevRaiders = snapshot.scoreRaiders;
-    this.prevWardens = snapshot.scoreWardens;
+    this.localTeam = currentTeam;
   }
 
   private syncChargeBeep(snapshot: Snapshot): void {
@@ -589,6 +634,7 @@ export class AudioSystem {
               } else {
                 gain.connect(this.sfxGain ?? c.destination);
               }
+              cleanupOnEnded(src, [gain, panner]);
               src.start();
               const t = c.currentTime;
               try {

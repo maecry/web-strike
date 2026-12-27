@@ -16,7 +16,7 @@ function freePort(): Promise<number> {
   });
 }
 
-async function startIsolatedServer(): Promise<{ url: string; stop: () => void }> {
+async function startIsolatedServer(): Promise<{ url: string; stop: () => Promise<void> }> {
   const root = basename(process.cwd()) === 'client' ? resolve(process.cwd(), '..') : process.cwd();
   const port = await freePort();
   const child: ChildProcess = spawn('go', ['run', './cmd/server', '-addr', `127.0.0.1:${port}`], {
@@ -28,11 +28,23 @@ async function startIsolatedServer(): Promise<{ url: string; stop: () => void }>
   child.once('exit', () => {
     exited = true;
   });
-  const stop = (): void => {
-    if (process.platform === 'win32' && child.pid) {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  const stop = async (): Promise<void> => {
+    if (exited || !child.pid) return;
+    if (process.platform === 'win32') {
+      await new Promise<void>((resolveStop) => {
+        const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+        const timer = setTimeout(resolveStop, 5000);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        const done = (): void => {
+          clearTimeout(timer);
+          resolveStop();
+        };
+        killer.once('exit', done);
+        killer.once('error', done);
+      });
     } else {
       child.kill();
+      await new Promise<void>((resolveStop) => child.once('exit', () => resolveStop()));
     }
   };
   const deadline = Date.now() + 50_000;
@@ -46,7 +58,7 @@ async function startIsolatedServer(): Promise<{ url: string; stop: () => void }>
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  stop();
+  await stop();
   throw new Error('isolated server did not become healthy');
 }
 
@@ -129,7 +141,7 @@ test('utility + audio: smoke throw blooms, hides fog outside, and Sparrow shot p
   } finally {
     await ctxA.close().catch(() => {});
     await ctxB.close().catch(() => {});
-    server.stop();
+    await server.stop();
   }
 });
 
@@ -194,13 +206,15 @@ async function runUtilityAudioTest(a: Page, b: Page, baseURL: string, testInfo: 
   expect(changed, 'smoke bloom changes the rendered frame').toBeGreaterThan(0.02);
   await a.screenshot({ path: testInfo.outputPath('utility-smoke-bloom.png') });
 
-  // Draw the Sparrow again and fire once; reference audio should decode and start.
+  // Draw the Sparrow again and fire once; sample counters after the draw sound
+  // settles so only the shot itself can raise the count (smoke hiss already played).
   await a.keyboard.press('2');
   await a.waitForTimeout(600);
+  const beforeShot = await a.evaluate(() => window.__debug!.audioCounters());
   await canvas.click({ position: { x: 640, y: 360 } });
   await expect
     .poll(async () => a.evaluate(() => window.__debug?.audioCounters().sources ?? 0), { timeout: 10_000 })
-    .toBeGreaterThan(0);
+    .toBeGreaterThan(beforeShot.sources);
   const counters = await a.evaluate(() => window.__debug!.audioCounters());
   expect(counters.failedLoads).toBe(0);
   await a.waitForTimeout(300);

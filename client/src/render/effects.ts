@@ -39,6 +39,7 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
+const smokeScratch: SmokeSphere[] = [];
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -141,6 +142,9 @@ export class Effects {
   private readonly smokes = new Map<number, SmokeFx>();
   private readonly fires = new Map<number, FireFx>();
   private readonly projectiles = new Map<number, ProjectileFx>();
+  private readonly seenSmokes = new Set<number>();
+  private readonly seenFires = new Set<number>();
+  private readonly seenProjectiles = new Set<number>();
 
   private readonly bombGroup: THREE.Group;
   private readonly bombBox: THREE.Mesh;
@@ -365,8 +369,19 @@ export class Effects {
   /** True when smoke blocks the segment from local eye to an enemy chest. */
   static smokeBlocksEnemy(snapshot: Snapshot | null, eye: { x: number; y: number; z: number }, enemyPos: { x: number; y: number; z: number }): boolean {
     if (!snapshot || snapshot.smokes.length === 0) return false;
+    smokeScratch.length = snapshot.smokes.length;
+    for (let i = 0; i < snapshot.smokes.length; i++) {
+      const s = snapshot.smokes[i]!;
+      const e = smokeScratch[i];
+      if (e) {
+        e.pos = s.pos;
+        e.radius = s.radius;
+      } else {
+        smokeScratch[i] = { pos: s.pos, radius: s.radius };
+      }
+    }
     return smokeBlocksSegment(
-      Effects.smokeSpheres(snapshot),
+      smokeScratch,
       eye,
       { x: enemyPos.x, y: enemyPos.y + 48, z: enemyPos.z },
     );
@@ -544,47 +559,19 @@ export class Effects {
   }
 
   private syncSmokes(smokes: SmokeState[], tick: number): void {
-    const seen = new Set<number>();
+    const seen = this.seenSmokes;
+    seen.clear();
     for (const sm of smokes) {
       seen.add(sm.id);
       let fx = this.smokes.get(sm.id);
       if (!fx) {
-        if (this.freeBillboards() < SMOKE_BILLBOARDS) {
-          // Pool exhausted: drop this smoke's visuals, keep record for fog logic.
-          fx = {
-            id: sm.id,
-            pos: new THREE.Vector3(sm.pos.x, sm.pos.y, sm.pos.z),
-            radius: sm.radius || 144,
-            startTick: sm.startTick,
-            endTick: sm.endTick,
-            slots: [],
-          };
-          this.smokes.set(sm.id, fx);
-          continue;
-        }
-        const rng = mulberry32(sm.id * 2654435761 + 17);
-        const slots: BillboardSlot[] = [];
-        for (let i = 0; i < SMOKE_BILLBOARDS; i++) {
-          const b = this.acquireBillboard('smoke');
-          if (!b) break;
-          // Point in a flattened sphere; deterministic from smoke ID.
-          const u = rng() * 2 - 1;
-          const th = rng() * Math.PI * 2;
-          const rr = Math.sqrt(1 - u * u) * (0.35 + 0.35 * rng());
-          b.off.set(Math.cos(th) * rr, u * 0.28, Math.sin(th) * rr);
-          b.scale = 0.95 + rng() * 0.45;
-          b.rot = rng() * Math.PI * 2;
-          b.phase = rng() * Math.PI * 2;
-          b.smokeMat.color.setHex(0xd0d0cc);
-          slots.push(b);
-        }
         fx = {
           id: sm.id,
           pos: new THREE.Vector3(sm.pos.x, sm.pos.y, sm.pos.z),
           radius: sm.radius || 144,
           startTick: sm.startTick,
           endTick: sm.endTick,
-          slots,
+          slots: [],
         };
         this.smokes.set(sm.id, fx);
       } else {
@@ -592,6 +579,9 @@ export class Effects {
         fx.radius = sm.radius || 144;
         fx.endTick = sm.endTick;
       }
+      // Pool exhausted: keep the smoke record for fog logic and retry when slots free up.
+      if (fx.slots.length === 0) this.claimSmokeSlots(sm, fx);
+      if (fx.slots.length === 0) continue;
       const age = Math.max(0, (tick - fx.startTick) / TICK_RATE);
       const expand = clamp01(age / 1.0);
       const grow = 0.28 + 0.72 * expand;
@@ -611,13 +601,31 @@ export class Effects {
         b.sprite.scale.set(sc, sc, 1);
         b.smokeMat.opacity = clamp01(baseOpacity * (0.88 + 0.12 * Math.sin(this.time * 0.9 + b.phase)));
         b.smokeMat.rotation = b.rot + this.time * 0.05 * (i % 2 === 0 ? 1 : -1);
-        b.sprite.material = b.smokeMat;
       }
     }
     for (const [id, fx] of this.smokes) {
       if (seen.has(id)) continue;
       for (const b of fx.slots) this.releaseBillboard(b);
       this.smokes.delete(id);
+    }
+  }
+
+  private claimSmokeSlots(sm: SmokeState, fx: SmokeFx): void {
+    if (this.freeBillboards() < SMOKE_BILLBOARDS) return;
+    const rng = mulberry32(sm.id * 2654435761 + 17);
+    for (let i = 0; i < SMOKE_BILLBOARDS; i++) {
+      const b = this.acquireBillboard('smoke');
+      if (!b) break;
+      // Point in a flattened sphere; deterministic from smoke ID.
+      const u = rng() * 2 - 1;
+      const th = rng() * Math.PI * 2;
+      const rr = Math.sqrt(1 - u * u) * (0.35 + 0.35 * rng());
+      b.off.set(Math.cos(th) * rr, u * 0.28, Math.sin(th) * rr);
+      b.scale = 0.95 + rng() * 0.45;
+      b.rot = rng() * Math.PI * 2;
+      b.phase = rng() * Math.PI * 2;
+      b.smokeMat.color.setHex(0xd0d0cc);
+      fx.slots.push(b);
     }
   }
 
@@ -632,7 +640,8 @@ export class Effects {
   }
 
   private syncFires(fires: FireState[], tick: number, dt: number): void {
-    const seen = new Set<number>();
+    const seen = this.seenFires;
+    seen.clear();
     for (const f of fires) {
       seen.add(f.id);
       let fx = this.fires.get(f.id);
@@ -710,7 +719,6 @@ export class Effects {
       );
       b.sprite.scale.set(sc, sc * 1.3, 1);
       b.fireMat.opacity = 0.92 * fade * flick;
-      b.sprite.material = b.fireMat;
     }
     if (fx.disc && fx.discMat) {
       fx.disc.position.set(fx.pos.x, fx.pos.y + 1.5, fx.pos.z);
@@ -722,7 +730,8 @@ export class Effects {
   }
 
   private syncProjectiles(list: ProjectileState[]): void {
-    const seen = new Set<number>();
+    const seen = this.seenProjectiles;
+    seen.clear();
     for (const p of list) {
       seen.add(p.id);
       let fx = this.projectiles.get(p.id);
@@ -882,10 +891,13 @@ export class Effects {
     }
     if (!slot) return; // drop extras
     const map = this.tex(key);
+    const changed = slot.map !== map || slot.additive !== additive;
     slot.map = map;
     slot.mat.map = map;
-    slot.mat.blending = additive ? THREE.AdditiveBlending : THREE.NormalBlending;
-    slot.mat.needsUpdate = true;
+    if (changed) {
+      slot.mat.blending = additive ? THREE.AdditiveBlending : THREE.NormalBlending;
+      slot.mat.needsUpdate = true;
+    }
     slot.mat.color.setHex(color);
     slot.mat.opacity = o0;
     slot.mat.rotation = 0;
