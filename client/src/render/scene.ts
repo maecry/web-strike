@@ -1,11 +1,13 @@
 // Three.js match view: textured map, sky dome, sun/hemisphere light, camera and
 // remote players. Units are Source/Hammer units (1 unit = 1 Three.js unit).
 import * as THREE from 'three';
-import type { Snapshot } from '../net/protocol';
+import { loadCrosshairSettings } from '../hud/crosshair';
+import type { Event, PlayerState, Snapshot } from '../net/protocol';
 import type { Vec3 } from '../sim/vec3';
 import { buildMapMesh, type Manifest, type RenderMapData } from './mapMesh';
 import { RemotePlayers } from './remotePlayers';
 import { buildSkyDome, SKY_HORIZON } from './sky';
+import { ViewModel, type LookDelta } from './viewmodel';
 
 export interface WeaponZoom {
   fov: number;
@@ -14,13 +16,59 @@ export interface WeaponZoom {
 
 export interface WeaponData {
   id?: string;
+  name?: string;
+  slot?: string;
   maxSpeed?: number;
+  fireModes?: string[];
+  magSize?: number;
+  reserveMax?: number;
+  reloadTime?: number;
+  drawTime?: number;
+  cycleTime?: number;
   model?: { view?: string; world?: string; icon?: string };
   zoom?: WeaponZoom[];
 }
 
+export interface ItemData {
+  id?: string;
+  name?: string;
+  icon?: string;
+  model?: string;
+}
+
 export interface GameData {
   weapons: Record<string, WeaponData>;
+  grenades?: Record<string, ItemData>;
+  gear?: Record<string, ItemData>;
+}
+
+function pixelRatioForDisplay(): number {
+  const scale = loadCrosshairSettings().resolutionScale;
+  // Software WebGL (headless SwiftShader) renders at half resolution so frame
+  // pacing and input/timer cadence stay responsive; real GPUs keep full DPR.
+  const base = isSoftwareGl() ? 0.35 : Math.min(window.devicePixelRatio || 1, 1.5);
+  return Math.min(2, Math.max(0.5, base * scale));
+}
+
+let softwareGl: boolean | null = null;
+
+/** Software WebGL (headless SwiftShader) cannot afford MSAA at playable frame rates. */
+function isSoftwareGl(): boolean {
+  if (softwareGl !== null) return softwareGl;
+  softwareGl = false;
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2') ?? probe.getContext('webgl');
+    if (gl) {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+      softwareGl = /swiftshader|llvmpipe|software/i.test(name);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch {
+    softwareGl = false;
+  }
+  return softwareGl;
 }
 
 const DEG = Math.PI / 180;
@@ -39,6 +87,7 @@ export class SceneView {
   private readonly mapGroup: THREE.Group;
   private readonly labelsRoot: HTMLDivElement;
   private readonly remote: RemotePlayers;
+  private readonly viewModel: ViewModel;
   private readonly canvas: HTMLCanvasElement;
   private viewportW = 1;
   private viewportH = 1;
@@ -52,8 +101,8 @@ export class SceneView {
     private readonly weapons: GameData,
   ) {
     this.canvas = canvas;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !isSoftwareGl(), preserveDrawingBuffer: true });
+    this.renderer.setPixelRatio(pixelRatioForDisplay());
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = false;
     this.renderer.setClearColor(SKY_HORIZON, 1);
@@ -90,6 +139,7 @@ export class SceneView {
     (canvas.parentElement ?? document.body).appendChild(this.labelsRoot);
 
     this.remote = new RemotePlayers(this.scene, manifest, this.labelsRoot);
+    this.viewModel = new ViewModel(this.camera, weapons, this.renderer);
     window.addEventListener('resize', this.onResize);
     this.resize();
   }
@@ -104,7 +154,7 @@ export class SceneView {
     const h = Math.max(1, window.innerHeight);
     this.viewportW = w;
     this.viewportH = h;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(pixelRatioForDisplay());
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.lastFov = 0;
@@ -127,6 +177,30 @@ export class SceneView {
     return this.weapons.weapons?.[weaponId]?.model?.view ?? '';
   }
 
+  setViewModelWeapon(weaponId: string | null): Promise<void> {
+    return this.viewModel.setWeapon(weaponId);
+  }
+
+  viewmodelCurrentId(): string {
+    return this.viewModel.currentId ?? '';
+  }
+
+  viewmodelTriangles(): number {
+    return this.viewModel.triangles;
+  }
+
+  setViewModelVisible(visible: boolean): void {
+    this.viewModel.debugVisible = visible;
+  }
+
+  updateViewModel(dtSeconds: number, self: PlayerState, lookDelta: LookDelta, speed: number, onGround: boolean): void {
+    this.viewModel.update(dtSeconds, self, lookDelta, speed, onGround);
+  }
+
+  onViewModelEvent(e: Event): void {
+    this.viewModel.onEvent(e);
+  }
+
   /** Renders one frame; localPos is the camera eye position (feet + eyeHeight). */
   renderFrame(localPos: Vec3, yawDeg: number, pitchDeg: number, zoomFov: number | null): void {
     if (this.disposed || document.hidden) return;
@@ -140,13 +214,18 @@ export class SceneView {
     }
     this.sky.position.copy(this.camera.position);
     this.remote.update(this.camera, this.viewportW, this.viewportH);
+    this.renderer.autoClear = false;
+    this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
+    this.viewModel.render(this.camera.aspect);
+    this.renderer.autoClear = true;
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     window.removeEventListener('resize', this.onResize);
+    this.viewModel.dispose();
     this.remote.dispose();
     this.labelsRoot.remove();
     const geometries = new Set<THREE.BufferGeometry>();

@@ -1,5 +1,8 @@
 import './styles.css';
 import { startModelViewer } from './debug/modelViewer';
+import { Crosshair, loadCrosshairSettings, type CrosshairSettings } from './hud/crosshair';
+import { Hud } from './hud/hud';
+import { buildHudModel, type HudModel } from './hud/hudModel';
 import { InputController, type InputDebugState } from './input/input';
 import { Connection, defaultWsUrl } from './net/connection';
 import {
@@ -24,6 +27,8 @@ export interface DebugApi {
   phase: () => string;
   mapSolidCount: () => number;
   viewmodelId: () => string;
+  viewmodelTriangles: () => number;
+  setViewModelVisible: (visible: boolean) => void;
   remotePlayerCount: () => number;
   input: () => InputDebugState;
   buy: (id: string) => void;
@@ -56,6 +61,13 @@ interface MatchRuntime {
   frame: InputFrame;
   outbox: InputFrame[];
   eye: { x: number; y: number; z: number };
+  hudModel: HudModel;
+  hud: Hud;
+  crosshair: Crosshair;
+  settings: CrosshairSettings;
+  viewmodelWeaponId: string | null;
+  lastYaw: number;
+  lastPitch: number;
 }
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -135,6 +147,7 @@ function startApp(root: HTMLElement): void {
     playerNames.clear();
     for (const p of lobby.players) playerNames.set(p.id, p.name);
     match?.scene.setPlayerNames(playerNames);
+    match?.hudModel.setNames(playerNames);
   }
 
   function destroyMatch(m: MatchRuntime): void {
@@ -142,6 +155,8 @@ function startApp(root: HTMLElement): void {
     cancelAnimationFrame(m.raf);
     window.clearTimeout(m.pumpTimer);
     m.input.dispose();
+    m.hud.dispose();
+    m.crosshair.dispose();
     m.scene.dispose();
     m.canvas.remove();
     root.querySelector('#match-placeholder')?.classList.remove('is-live');
@@ -153,8 +168,7 @@ function startApp(root: HTMLElement): void {
     const c = m.input.consume();
     const snap = m.lastSnapshot;
     const local = m.local;
-    const live =
-      snap !== null && snap.phase === 'live' && local !== null && (local.flags & PLAYER_FLAG_ALIVE) !== 0;
+    const live = snap !== null && snap.phase === 'live' && local !== null && (local.flags & PLAYER_FLAG_ALIVE) !== 0;
     const f = m.frame;
     f.seq = ++inputSeq;
     f.tick = snap ? snap.tick : 0;
@@ -166,9 +180,21 @@ function startApp(root: HTMLElement): void {
     f.side = live ? c.side : 0;
     f.slot = c.slot;
     m.predictor.predict(f, m.localWeapon?.maxSpeed || RUN_SPEED);
-    // Queue instead of sending a burst at once: the server only keeps the latest
-    // pending input per tick, so a slow render frame must not collapse 4 inputs into 1.
-    m.outbox.push({ ...f });
+    m.input.markSent();
+    // Queue instead of sending a burst at once: the server keeps only one
+    // pending input per tick, so a slow render frame must not collapse 4 into 1.
+    if (f.buttons !== 0 || f.slot !== 0) {
+      // One-shot/held action frames jump the queue so the send pipeline can
+      // deliver them alone and never let a following zero frame overwrite them.
+      for (let i = m.outbox.length - 1; i >= 0; i--) {
+        const queued = m.outbox[i];
+        if (queued.buttons !== 0 || queued.slot !== 0) m.outbox.splice(i, 1);
+      }
+      m.outbox.unshift({ ...f });
+    } else {
+      m.outbox.push({ ...f });
+      if (m.outbox.length > 512) m.outbox.shift();
+    }
   }
 
   function startPump(m: MatchRuntime): void {
@@ -182,19 +208,41 @@ function startApp(root: HTMLElement): void {
         m.pumpTimer = window.setTimeout(pump, period);
         return;
       }
-      let sent = 0;
-      while (m.outbox.length > 0 && now >= next - 1 && sent < 4) {
+      // Drain up to four queued frames per wake; the server keeps only the
+      // latest pending input per tick, and one-shot latches stay set until acked.
+      // One frame per wake: frames are never coalesced into a single server tick,
+      // and local prediction stays ahead while the server acknowledges in order.
+      if (now >= next - 1) {
         const frame = m.outbox.shift();
         if (frame) m.conn.sendInput(frame);
-        next += period;
-        sent++;
+        next = now + period;
       }
       m.pumpTimer = window.setTimeout(pump, Math.max(1, next - performance.now()));
     };
     m.pumpTimer = window.setTimeout(pump, 8);
   }
 
-  function renderMatch(m: MatchRuntime): void {
+  function syncLocalWeapon(m: MatchRuntime): void {
+    const local = m.local;
+    const id = local?.weaponId ?? null;
+    if (id !== m.viewmodelWeaponId) {
+      m.viewmodelWeaponId = id;
+      void m.scene.setViewModelWeapon(id);
+    }
+    const modes = (id ? m.weapons.weapons[id]?.fireModes : undefined) ?? [];
+    m.input.setFullAuto(modes.includes('full-auto'));
+  }
+
+  function applySnapshotToUi(m: MatchRuntime, snap: Snapshot): void {
+    m.hudModel.applySnapshot(snap, m.localId);
+    for (const e of snap.events) {
+      m.hudModel.applyEvent(e);
+      m.scene.onViewModelEvent(e);
+    }
+    syncLocalWeapon(m);
+  }
+
+  function renderMatch(m: MatchRuntime, dt: number): void {
     const st = m.predictor.state;
     m.eye.x = st.pos.x;
     m.eye.y = st.pos.y + eyeHeight(st.duckFrac);
@@ -206,7 +254,25 @@ function startApp(root: HTMLElement): void {
       const z = m.localWeapon?.zoom?.[local.zoomLevel - 1];
       if (z && typeof z.fov === 'number') zoomFov = z.fov;
     }
+    let dx = c.yawDeg - m.lastYaw;
+    if (dx > 180) dx -= 360;
+    else if (dx < -180) dx += 360;
+    const dy = c.pitchDeg - m.lastPitch;
+    m.lastYaw = c.yawDeg;
+    m.lastPitch = c.pitchDeg;
+    if (local) {
+      const speed = Math.hypot(st.vel.x, st.vel.z);
+      m.scene.updateViewModel(dt, local, { dx, dy }, speed, st.onGround);
+    }
     m.scene.renderFrame(m.eye, c.yawDeg, c.pitchDeg, zoomFov);
+    m.hud.render(m.hudModel);
+    m.crosshair.update({
+      mode: m.settings.crosshairMode,
+      gap: m.settings.crosshairGap,
+      color: m.settings.crosshairColor,
+      scoped: m.hudModel.scope,
+      zoomLevel: local?.zoomLevel ?? 0,
+    });
   }
 
   function startLoop(m: MatchRuntime): void {
@@ -231,7 +297,7 @@ function startApp(root: HTMLElement): void {
         steps++;
       }
       if (steps === 4) m.acc = 0;
-      renderMatch(m);
+      renderMatch(m, dt);
     };
     m.raf = requestAnimationFrame(step);
   }
@@ -255,13 +321,17 @@ function startApp(root: HTMLElement): void {
         placeholder?.appendChild(canvas);
         let scene: SceneView | null = null;
         let input: InputController | null = null;
+        let hud: Hud | null = null;
+        let crosshair: Crosshair | null = null;
         try {
           const activeConn = conn;
           if (!activeConn) throw new Error('connection closed before match start');
           const localId = selfId ?? lastSnapshot?.self ?? 1;
           const snap = lastSnapshot;
           const local0 = snap?.players.find((p) => p.id === localId) ?? null;
+          const settings = loadCrosshairSettings();
           input = new InputController(canvas, local0?.yaw ?? 0);
+          input.setSensitivity(settings.sensitivity);
           if (local0) input.setView(local0.yaw, local0.pitch);
           scene = new SceneView(canvas, boot.map, boot.manifest, boot.weapons);
           const world = new ClientWorld(boot.map);
@@ -269,6 +339,11 @@ function startApp(root: HTMLElement): void {
           if (snap) predictor.reconcile(snap);
           scene.setPlayerNames(playerNames);
           if (snap) scene.syncPlayers(snap, localId, performance.now());
+          const hudRoot = placeholder ?? root;
+          const hudModel = buildHudModel();
+          hudModel.setNames(playerNames);
+          hud = new Hud(hudRoot, boot.weapons);
+          crosshair = new Crosshair(hudRoot);
           const m: MatchRuntime = {
             localId,
             map: boot.map,
@@ -289,6 +364,13 @@ function startApp(root: HTMLElement): void {
             frame: { seq: 0, tick: 0, buttons: 0, yaw: 0, pitch: 0, forward: 0, side: 0, slot: 0 },
             outbox: [],
             eye: { x: 0, y: 0, z: 0 },
+            hudModel,
+            hud,
+            crosshair,
+            settings,
+            viewmodelWeaponId: null,
+            lastYaw: local0?.yaw ?? 0,
+            lastPitch: local0?.pitch ?? 0,
           };
           match = m;
           placeholder?.classList.add('is-live');
@@ -296,7 +378,9 @@ function startApp(root: HTMLElement): void {
             localPos: () => ({ x: predictor.state.pos.x, y: predictor.state.pos.y, z: predictor.state.pos.z }),
             phase: () => lastSnapshot?.phase ?? 'lobby',
             mapSolidCount: () => m.map.solids.length,
-            viewmodelId: () => (m.local ? m.scene.viewmodelId(m.local.weaponId) : ''),
+            viewmodelId: () => m.scene.viewmodelCurrentId(),
+            viewmodelTriangles: () => m.scene.viewmodelTriangles(),
+            setViewModelVisible: (visible: boolean) => m.scene.setViewModelVisible(visible),
             remotePlayerCount: () => m.scene.remotePlayerCount(),
             input: () => m.input.inspect(),
             buy: (id: string) => {
@@ -306,11 +390,15 @@ function startApp(root: HTMLElement): void {
               conn?.sendSell(id);
             },
           };
+          if (snap) applySnapshotToUi(m, snap);
+          else syncLocalWeapon(m);
           startLoop(m);
           startPump(m);
           setState('match');
         } catch (err) {
           input?.dispose();
+          hud?.dispose();
+          crosshair?.dispose();
           scene?.dispose();
           canvas.remove();
           placeholder?.classList.remove('is-live');
@@ -350,6 +438,7 @@ function startApp(root: HTMLElement): void {
     m.predictor.reconcile(snap);
     m.local = snap.players.find((p) => p.id === m.localId) ?? null;
     m.localWeapon = m.local ? m.weapons.weapons[m.local.weaponId] : undefined;
+    applySnapshotToUi(m, snap);
     m.scene.syncPlayers(snap, m.localId, performance.now());
   }
 
@@ -387,7 +476,10 @@ function startApp(root: HTMLElement): void {
       updateNames(lobby);
     };
     c.onSnapshot = (snap: Snapshot) => onSnapshot(snap);
-    c.onNotice = (notice: Notice) => view.showNotice(notice);
+    c.onNotice = (notice: Notice) => {
+      if (match) match.hudModel.applyNotice(notice.message || notice.code);
+      else view.showNotice(notice);
+    };
     c.onClose = (reason: string) => onClosed(reason);
     c.connect(name);
   }
