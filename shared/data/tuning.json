@@ -1,0 +1,396 @@
+{
+  "economy": {
+    "startMoney": 800,
+    "maxMoney": 16000,
+    "winReward": 3250,
+    "plantBonus": 800,
+    "lossLadder": [1400, 1900, 2400, 2900, 3400],
+    "buyTimeSeconds": 20
+  },
+  "weapons": {
+    "blade": {
+      "reloadTime": 0,
+      "drawTime": 0.5,
+      "killReward": 1500,
+      "fireModes": ["melee"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/knife/knife_slash1.wav",
+        "reload": "",
+        "draw": "sound/weapons/knife/knife_deploy1.wav",
+        "clipout": "",
+        "clipin": "",
+        "bolt": "",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": ""
+      }
+    },
+    "sparrow": {
+      "reloadTime": 2.2,
+      "drawTime": 1.0,
+      "killReward": 300,
+      "fireModes": ["semi-auto", "burst"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/glock18/glock_01.wav",
+        "reload": "sound/weapons/glock18/glock_clipout.wav",
+        "draw": "sound/weapons/glock18/glock_draw.wav",
+        "clipout": "sound/weapons/glock18/glock_clipout.wav",
+        "clipin": "sound/weapons/glock18/glock_clipin.wav",
+        "bolt": "sound/weapons/glock18/glock_slideback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_pistol.wav"
+      }
+    },
+    "hush": {
+      "reloadTime": 2.2,
+      "drawTime": 1.0,
+      "killReward": 300,
+      "fireModes": ["semi-auto"],
+      "zoom": [],
+      "silencer": true,
+      "sounds": {
+        "fire": "sound/weapons/usp/usp_01.wav",
+        "reload": "sound/weapons/usp/usp_clipout.wav",
+        "draw": "sound/weapons/usp/usp_draw.wav",
+        "clipout": "sound/weapons/usp/usp_clipout.wav",
+        "clipin": "sound/weapons/usp/usp_clipin.wav",
+        "bolt": "sound/weapons/usp/usp_slideback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_pistol.wav"
+      }
+    },
+    "rook": {
+      "reloadTime": 2.2,
+      "drawTime": 1.0,
+      "killReward": 300,
+      "fireModes": ["semi-auto"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/p250/p250_01.wav",
+        "reload": "sound/weapons/p250/p250_clipout.wav",
+        "draw": "sound/weapons/p250/p250_draw.wav",
+        "clipout": "sound/weapons/p250/p250_clipout.wav",
+        "clipin": "sound/weapons/p250/p250_clipin.wav",
+        "bolt": "sound/weapons/p250/p250_slideback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_pistol.wav"
+      }
+    },
+    "hammer": {
+      "reloadTime": 2.2,
+      "drawTime": 1.0,
+      "killReward": 300,
+      "fireModes": ["semi-auto"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/deagle/deagle_01.wav",
+        "reload": "sound/weapons/deagle/de_clipout.wav",
+        "draw": "sound/weapons/deagle/de_draw.wav",
+        "clipout": "sound/weapons/deagle/de_clipout.wav",
+        "clipin": "sound/weapons/deagle/de_clipin.wav",
+        "bolt": "sound/weapons/deagle/de_slideback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_pistol.wav"
+      }
+    },
+    "wasp": {
+      "reloadTime": 3.15,
+      "drawTime": 1.0,
+      "killReward": 600,
+      "fireModes": ["full-auto"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/mac10/mac10_01.wav",
+        "reload": "sound/weapons/mac10/mac10_clipout.wav",
+        "draw": "sound/weapons/mac10/mac10_draw.wav",
+        "clipout": "sound/weapons/mac10/mac10_clipout.wav",
+        "clipin": "sound/weapons/mac10/mac10_clipin.wav",
+        "bolt": "sound/weapons/mac10/mac10_boltback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_rifle.wav"
+      }
+    },
+    "veil": {
+      "reloadTime": 2.1,
+      "drawTime": 1.0,
+      "killReward": 600,
+      "fireModes": ["full-auto"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/mp9/mp9_01.wav",
+        "reload": "sound/weapons/mp9/mp9_clipout.wav",
+        "draw": "sound/weapons/mp9/mp9_draw.wav",
+        "clipout": "sound/weapons/mp9/mp9_clipout.wav",
+        "clipin": "sound/weapons/mp9/mp9_clipin.wav",
+        "bolt": "sound/weapons/mp9/mp9_boltback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_rifle.wav"
+      }
+    },
+    "jackal": {
+      "reloadTime": 3.0,
+      "drawTime": 1.0,
+      "killReward": 300,
+      "fireModes": ["full-auto"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/galilar/galil_01.wav",
+        "reload": "sound/weapons/galilar/galil_clipout.wav",
+        "draw": "sound/weapons/galilar/galil_draw.wav",
+        "clipout": "sound/weapons/galilar/galil_clipout.wav",
+        "clipin": "sound/weapons/galilar/galil_clipin.wav",
+        "bolt": "sound/weapons/galilar/galil_boltback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_rifle.wav"
+      }
+    },
+    "lynx": {
+      "reloadTime": 3.3,
+      "drawTime": 1.0,
+      "killReward": 300,
+      "fireModes": ["full-auto", "burst"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/famas/famas_01.wav",
+        "reload": "sound/weapons/famas/famas_clipout.wav",
+        "draw": "sound/weapons/famas/famas_draw.wav",
+        "clipout": "sound/weapons/famas/famas_clipout.wav",
+        "clipin": "sound/weapons/famas/famas_clipin.wav",
+        "bolt": "sound/weapons/famas/famas_boltback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_rifle.wav"
+      }
+    },
+    "marauder": {
+      "reloadTime": 2.5,
+      "drawTime": 1.0,
+      "killReward": 300,
+      "fireModes": ["full-auto"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/ak47/ak47_01.wav",
+        "reload": "sound/weapons/ak47/ak47_clipout.wav",
+        "draw": "sound/weapons/ak47/ak47_draw.wav",
+        "clipout": "sound/weapons/ak47/ak47_clipout.wav",
+        "clipin": "sound/weapons/ak47/ak47_clipin.wav",
+        "bolt": "sound/weapons/ak47/ak47_boltpull.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_rifle.wav"
+      }
+    },
+    "sentinel": {
+      "reloadTime": 3.1,
+      "drawTime": 1.0,
+      "killReward": 300,
+      "fireModes": ["full-auto"],
+      "zoom": [],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/m4a1/m4a1_01.wav",
+        "reload": "sound/weapons/m4a1/m4a1_clipout.wav",
+        "draw": "sound/weapons/m4a1/m4a1_draw.wav",
+        "clipout": "sound/weapons/m4a1/m4a1_clipout.wav",
+        "clipin": "sound/weapons/m4a1/m4a1_clipin.wav",
+        "bolt": "sound/weapons/m4a1/m4a1_boltback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_rifle.wav"
+      }
+    },
+    "wraith": {
+      "reloadTime": 3.1,
+      "drawTime": 1.0,
+      "killReward": 300,
+      "fireModes": ["full-auto"],
+      "zoom": [],
+      "silencer": true,
+      "sounds": {
+        "fire": "sound/weapons/m4a1/m4a1_silencer_01.wav",
+        "reload": "sound/weapons/m4a1/m4a1_clipout.wav",
+        "draw": "sound/weapons/m4a1/m4a1_draw.wav",
+        "clipout": "sound/weapons/m4a1/m4a1_clipout.wav",
+        "clipin": "sound/weapons/m4a1/m4a1_clipin.wav",
+        "bolt": "sound/weapons/m4a1/m4a1_silencer_boltback.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "sound/weapons/clipempty_rifle.wav"
+      }
+    },
+    "kestrel": {
+      "reloadTime": 3.7,
+      "drawTime": 1.25,
+      "killReward": 300,
+      "fireModes": ["bolt-action"],
+      "zoom": [
+        { "fov": 40, "time": 0.05 },
+        { "fov": 15, "time": 0.05 }
+      ],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/ssg08/ssg08_01.wav",
+        "reload": "sound/weapons/ssg08/ssg08_clipout.wav",
+        "draw": "sound/weapons/ssg08/ssg08_draw.wav",
+        "clipout": "sound/weapons/ssg08/ssg08_clipout.wav",
+        "clipin": "sound/weapons/ssg08/ssg08_clipin.wav",
+        "bolt": "sound/weapons/ssg08/ssg08_boltback.wav",
+        "zoomIn": "sound/weapons/ssg08/zoom.wav",
+        "zoomOut": "sound/weapons/ssg08/zoom.wav",
+        "empty": "sound/weapons/clipempty_rifle.wav"
+      }
+    },
+    "titan": {
+      "reloadTime": 3.7,
+      "drawTime": 1.25,
+      "killReward": 100,
+      "fireModes": ["bolt-action"],
+      "zoom": [
+        { "fov": 40, "time": 0.05 },
+        { "fov": 10, "time": 0.05 }
+      ],
+      "silencer": false,
+      "sounds": {
+        "fire": "sound/weapons/awp/awp_01.wav",
+        "reload": "sound/weapons/awp/awp_clipout.wav",
+        "draw": "sound/weapons/awp/awp_draw.wav",
+        "clipout": "sound/weapons/awp/awp_clipout.wav",
+        "clipin": "sound/weapons/awp/awp_clipin.wav",
+        "bolt": "sound/weapons/awp/awp_boltback.wav",
+        "zoomIn": "sound/weapons/awp/zoom.wav",
+        "zoomOut": "sound/weapons/awp/zoom.wav",
+        "empty": "sound/weapons/clipempty_rifle.wav"
+      }
+    }
+  },
+  "grenades": {
+    "frag": {
+      "killReward": 300,
+      "spec": {
+        "fuseSeconds": 1.5,
+        "radius": 350,
+        "durationSeconds": 0,
+        "maxDamage": 98,
+        "dps": 0,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    },
+    "flashbang": {
+      "killReward": 300,
+      "spec": {
+        "fuseSeconds": 1.5,
+        "radius": 1024,
+        "durationSeconds": 0,
+        "maxDamage": 0,
+        "dps": 0,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 5,
+        "flashMinDot": 0.5
+      }
+    },
+    "smoke": {
+      "killReward": 300,
+      "spec": {
+        "fuseSeconds": 1.5,
+        "radius": 144,
+        "durationSeconds": 18,
+        "maxDamage": 0,
+        "dps": 0,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    },
+    "firebomb": {
+      "killReward": 300,
+      "spec": {
+        "fuseSeconds": 0,
+        "radius": 150,
+        "durationSeconds": 7,
+        "maxDamage": 0,
+        "dps": 40,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    },
+    "incendiary": {
+      "killReward": 300,
+      "spec": {
+        "fuseSeconds": 0,
+        "radius": 150,
+        "durationSeconds": 7,
+        "maxDamage": 0,
+        "dps": 40,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    },
+    "charge": {
+      "killReward": 0,
+      "spec": {
+        "fuseSeconds": 0,
+        "radius": 0,
+        "durationSeconds": 0,
+        "maxDamage": 0,
+        "dps": 0,
+        "throwSpeed": 0,
+        "underhandSpeed": 0,
+        "restitution": 0,
+        "friction": 0,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    }
+  },
+  "mapMaterials": {
+    "sand_floor": "materials/anubis/sand_ground01.vmt",
+    "cobble_floor": "materials/cobblestone/hr_c/inferno/cobblestone_a.vmt",
+    "sand_wall": "materials/anubis/sandstone_wall01.vmt",
+    "plaster_wall": "materials/anubis/plaster_wall01_bot.vmt",
+    "stone_wall": "materials/anubis/sandstone_wall03.vmt",
+    "terracotta": "materials/de_cbble/rooftile_a_01.vmt",
+    "wood_door": "materials/de_cbble/door_wood_exterior_01.vmt",
+    "wood_crate": "materials/de_cbble/cratesm01.vmt",
+    "metal": "materials/metal/door01.vmt",
+    "shutter": "materials/metal/hr_metal/hr_metal_shutters_02.vmt",
+    "dark_stone": "materials/cobblestone/hr_c/inferno/cobblestone_b.vmt",
+    "awning": "materials/models/props/de_dust/hr_dust/dust_awnings/dust_awning_fabric_01.vmt"
+  }
+}
