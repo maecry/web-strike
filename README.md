@@ -371,11 +371,13 @@ embed.go               //go:embed generated/{webroot,assets,data} + ValidateGene
 
 ## Map rotation & vote
 
-Web-Strike ships three maps: `siesta`, `medina` and `zoco`. After a match the lobby moves to map
-voting: players pick one of the three maps with `1`–`3` at match end; if nobody votes, the server
-picks at random and never repeats the map that was just played. Until the vote change is merged
-into the build, a finished match simply returns to the lobby and the next match is played on the
-current map.
+Web-Strike ships three maps: `siesta`, `medina` and `zoco`. When a match ends the server opens a
+vote window (15 s, or closed early once every connected player has voted). Players pick one of the
+three maps with `1`–`3` or the on-screen cards; the most-voted map wins, ties are broken at random,
+and if nobody votes the server picks at random **never repeating the map that was just played**.
+Explicit votes for the last map are still honoured. Once the result is known the server rotates the
+map and returns everyone to the lobby with teams, names, knives and host preserved, ready for the
+next match on the new map without reloading the page.
 
 ---
 
@@ -512,15 +514,17 @@ software WebGL unless noted). Re-measure with `scripts\sizes.mjs` and the tests 
 
 | Item | Raw | Gzip (per-file, level 6) |
 |---|---:|---:|
-| `generated\webroot` (3 files: HTML, CSS, JS) | 0.7 MB | 0.2 MB |
-| `generated\assets` (321 files) | 168.3 MB | 97.2 MB |
-| **Served total** (324 files) | **169.1 MB** (177,274,031 bytes) | **97.4 MB** (102,135,422 bytes) |
-| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 175.5 MB (183,995,392 bytes) | — |
+| `generated\webroot` (6 files incl. built HTML/CSS/JS) | 2.2 MB | 0.6 MB |
+| `generated\assets` (321 files: compressed model textures, materials, sounds, icons) | 39.8 MB | 23.9 MB |
+| **Served total** (326 files) | **41.9 MB** (43,982,886 bytes) | **24.5 MB** (25,645,994 bytes) |
+| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 48.5 MB (50,860,032 bytes) | — |
 
-> **Asset size note:** the numbers above are the current snapshot **before the pending
-> asset-compression pass** is merged. The project's download budget target is **≤ 40 MB compressed
-> initial download**; the compression pass (reducing map texture/icon dimensions and the sound set)
-> is tracked separately and this table will be updated after it lands.
+Model textures are converted by the importer from the local reference VTFs to opaque WebP (max
+1024 px, quality 82) and the client's VMT loader remaps `.vtf` to `.webp`; geometry and audio are
+kept as imported (16 extracted WAV SFX plus weapon/UI sounds). Served total is **24.5 MB gzip /
+41.9 MB raw**, inside the **≤ 40 MB compressed initial download** budget; the executable is ~48.5 MB
+because it embeds the compressed asset snapshot. Re-measure with `node scripts/asset-size.mjs` or
+`powershell -File scripts/build.ps1 -SkipImport -SkipTests`.
 
 ### Server and renderer
 
