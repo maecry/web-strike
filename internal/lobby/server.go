@@ -67,6 +67,22 @@ type Config struct {
 	Rand func(n int) int
 	// TestHooks enables testFinishMatch for the e2e fast-forward; off in prod.
 	TestHooks bool
+	// Harness is an optional override block for the automated playtest; nil
+	// keeps production timings, vote window, tick pacing and rate limit.
+	Harness *HarnessConfig
+}
+
+// HarnessConfig overrides server pacing for the automated playtest harness.
+type HarnessConfig struct {
+	// Match replaces the simulation timing config (zero fields fall back to
+	// game defaults inside game.NewSim).
+	Match game.MatchConfig
+	// VoteDuration is the post-match vote window (0 = 15 s).
+	VoteDuration time.Duration
+	// TickInterval is the tick loop period (0 = 1/64 s).
+	TickInterval time.Duration
+	// RateLimit is the per-client messages/s cap (0 = 128).
+	RateLimit int
 }
 
 type mapEntry struct {
@@ -98,6 +114,9 @@ type Server struct {
 	tick       uint32
 	vote       *voteState
 	randIntn   func(int) int
+	voteTicks  int
+	tickEvery  time.Duration
+	rateLimit  int
 
 	mu      sync.Mutex
 	clients map[game.PlayerID]*client
@@ -222,8 +241,14 @@ func NewServer(cfg Config) (*Server, error) {
 		byID[src.ID] = e
 	}
 	mcfg := game.DefaultMatchConfig()
+	if cfg.Harness != nil {
+		mcfg = cfg.Harness.Match
+	}
 	if cfg.FirstTo == 5 || cfg.FirstTo == 8 || cfg.FirstTo == 13 {
 		mcfg.FirstTo = cfg.FirstTo
+	}
+	if mcfg.FirstTo != 5 && mcfg.FirstTo != 8 && mcfg.FirstTo != 13 {
+		mcfg.FirstTo = game.DefaultMatchConfig().FirstTo
 	}
 	mcfg.Seed = cfg.Seed
 
@@ -238,6 +263,18 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.Rand != nil {
 		randIntn = cfg.Rand
 	}
+	voteTicks, tickEvery, rateLimit := voteDurationTicks, time.Second/game.TickRate, maxMessagesPerSecond
+	if h := cfg.Harness; h != nil {
+		if h.VoteDuration > 0 {
+			voteTicks = int(math.Ceil(h.VoteDuration.Seconds() * game.TickRate))
+		}
+		if h.TickInterval > 0 {
+			tickEvery = h.TickInterval
+		}
+		if h.RateLimit > 0 {
+			rateLimit = h.RateLimit
+		}
+	}
 	srv := &Server{
 		cfg:        cfg,
 		sim:        sim,
@@ -245,6 +282,9 @@ func NewServer(cfg Config) (*Server, error) {
 		byID:       byID,
 		currentMap: maps[0].id,
 		randIntn:   randIntn,
+		voteTicks:  voteTicks,
+		tickEvery:  tickEvery,
+		rateLimit:  rateLimit,
 		logf:       log.Printf,
 		clients:    map[game.PlayerID]*client{},
 		all:        map[*client]struct{}{},
@@ -404,13 +444,13 @@ type client struct {
 	rateCount int
 }
 
-func (c *client) allow(now time.Time) bool {
+func (c *client) allow(now time.Time, limit int) bool {
 	if c.rateStart.IsZero() || now.Sub(c.rateStart) >= time.Second {
 		c.rateStart = now
 		c.rateCount = 0
 	}
 	c.rateCount++
-	return c.rateCount <= maxMessagesPerSecond
+	return c.rateCount <= limit
 }
 
 func jsonFrame(v any) outFrame {
@@ -479,8 +519,8 @@ func (srv *Server) readLoop(c *client) {
 		if err != nil {
 			return
 		}
-		if !c.allow(time.Now()) {
-			continue // over 128 messages/s: drop the frame
+		if !c.allow(time.Now(), srv.rateLimit) {
+			continue // over rateLimit messages/s: drop the frame
 		}
 		switch typ {
 		case websocket.MessageText:
@@ -652,7 +692,7 @@ func (srv *Server) openVoteLocked() {
 		open:     true,
 		lastMap:  srv.currentMap,
 		votes:    map[game.PlayerID]string{},
-		deadline: srv.tick + voteDurationTicks,
+		deadline: srv.tick + uint32(srv.voteTicks),
 	}
 	srv.broadcastVoteLocked()
 }
@@ -1133,7 +1173,7 @@ func (srv *Server) stepOnce() {
 // Run drives the 64 Hz tick loop until ctx is cancelled, then closes every
 // connection and returns nil. Errors are logged only.
 func (srv *Server) Run(ctx context.Context) error {
-	ticker := time.NewTicker(time.Second / game.TickRate)
+	ticker := time.NewTicker(srv.tickEvery)
 	defer ticker.Stop()
 	for {
 		select {

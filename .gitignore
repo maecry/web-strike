@@ -13,3 +13,4 @@
 /test-results/
 *.exe
 .env
+/tools/playtest/out/
