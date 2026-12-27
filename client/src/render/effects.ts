@@ -534,6 +534,13 @@ export class Effects {
     return n;
   }
 
+  /** Active transient sprites (sparks, blood, muzzle flash, explosion, smoke puff); cap 32. */
+  transientSpriteCount(): number {
+    let n = 0;
+    for (const s of this.sprites) if (s.active) n++;
+    return n;
+  }
+
   private acquireBillboard(kind: 'smoke' | 'fire'): BillboardSlot | null {
     for (const b of this.billboards) {
       if (b.kind !== 'none') continue;

@@ -67,6 +67,77 @@ export interface DebugApi {
   lastVoteResult: () => { winner: string; maps: MapOption[] } | null;
   /** Only exposed when the server announced test hooks (WEBSTRIKE_TEST_FAST_MATCH=1). */
   testFinishMatch?: (winner?: 'raiders' | 'wardens') => void;
+  perf: () => PerfSnapshot;
+}
+
+/** Last completed 5 s perf window; zeros until the first window closes. */
+export interface PerfSnapshot {
+  avgFps: number;
+  p95FrameMs: number;
+  drawCalls: number;
+  triangles: number;
+  smokeAndFireSprites: number;
+  transientSprites: number;
+}
+
+const PERF_WINDOW_MS = 5000;
+const PERF_MAX_SAMPLES = 2048;
+
+interface PerfWindow {
+  windowMs: number;
+  frames: number;
+  samples: Float32Array;
+  sampleCount: number;
+  drawCalls: number;
+  triangles: number;
+  smokeFire: number;
+  transient: number;
+  snapshot: PerfSnapshot;
+}
+
+function createPerfWindow(): PerfWindow {
+  return {
+    windowMs: 0,
+    frames: 0,
+    samples: new Float32Array(PERF_MAX_SAMPLES),
+    sampleCount: 0,
+    drawCalls: 0,
+    triangles: 0,
+    smokeFire: 0,
+    transient: 0,
+    snapshot: { avgFps: 0, p95FrameMs: 0, drawCalls: 0, triangles: 0, smokeAndFireSprites: 0, transientSprites: 0 },
+  };
+}
+
+// Fixed-window accumulator: one sample per rendered frame, one small snapshot
+// per 5 s; per-frame work only writes into preallocated fields and the ring.
+function samplePerf(p: PerfWindow, frameMs: number, scene: SceneView, effects: Effects): void {
+  p.windowMs += frameMs;
+  p.frames++;
+  if (p.sampleCount < p.samples.length) p.samples[p.sampleCount++] = frameMs;
+  const stats = scene.renderStats();
+  p.drawCalls += stats.drawCalls;
+  p.triangles += stats.triangles;
+  p.smokeFire += effects.billboardCount();
+  p.transient += effects.transientSpriteCount();
+  if (p.windowMs < PERF_WINDOW_MS || p.frames === 0) return;
+  const sorted = Array.from(p.samples.subarray(0, p.sampleCount)).sort((a, b) => a - b);
+  const p95 = sorted.length > 0 ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]! : 0;
+  p.snapshot = {
+    avgFps: p.frames / (p.windowMs / 1000),
+    p95FrameMs: p95,
+    drawCalls: Math.round(p.drawCalls / p.frames),
+    triangles: Math.round(p.triangles / p.frames),
+    smokeAndFireSprites: Math.round(p.smokeFire / p.frames),
+    transientSprites: Math.round(p.transient / p.frames),
+  };
+  p.windowMs = 0;
+  p.frames = 0;
+  p.sampleCount = 0;
+  p.drawCalls = 0;
+  p.triangles = 0;
+  p.smokeFire = 0;
+  p.transient = 0;
 }
 
 declare global {
@@ -117,6 +188,7 @@ interface MatchRuntime {
   lastRadarAt: number;
   effects: Effects;
   audio: AudioSystem;
+  perf: PerfWindow;
   unlockAudio: () => void;
   onKeyDown: (ev: KeyboardEvent) => void;
   onKeyUp: (ev: KeyboardEvent) => void;
@@ -504,6 +576,7 @@ function startApp(root: HTMLElement): void {
         return;
       }
       let dt = (now - m.lastFrame) / 1000;
+      const frameMs = Math.max(0, now - m.lastFrame);
       m.lastFrame = now;
       if (dt < 0) dt = 0;
       if (dt > 0.25) dt = 0.25;
@@ -516,6 +589,7 @@ function startApp(root: HTMLElement): void {
       }
       if (steps === 4) m.acc = 0;
       renderMatch(m, dt);
+      samplePerf(m.perf, frameMs, m.scene, m.effects);
     };
     m.raf = requestAnimationFrame(step);
   }
@@ -696,6 +770,7 @@ function startApp(root: HTMLElement): void {
             lastRadarAt: 0,
             effects,
             audio,
+            perf: createPerfWindow(),
             unlockAudio,
             onKeyDown: () => {},
             onKeyUp: () => {},
@@ -796,6 +871,7 @@ function startApp(root: HTMLElement): void {
             testFinishMatch: testHooks
               ? (winner: 'raiders' | 'wardens' = 'raiders') => activeConn.sendTestFinishMatch(winner)
               : undefined,
+            perf: () => ({ ...m.perf.snapshot }),
           };
           input.onInspect = () => {
             const phase = lastSnapshot?.phase;

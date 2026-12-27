@@ -5,6 +5,7 @@
 // survive frame coalescing when the page renders slowly.
 import {
   BTN_ALT,
+  BTN_CYCLE_GRENADE,
   BTN_DUCK,
   BTN_FIRE,
   BTN_JUMP,
@@ -152,6 +153,13 @@ export class InputController {
     this.requestPointerLock();
   };
 
+  // Wheel cycles owned grenade types while slot 4 is active (server ignores it otherwise).
+  private readonly onWheel = (ev: WheelEvent) => {
+    if (this.uiOpen || ev.target !== this.canvas) return;
+    ev.preventDefault();
+    this.tapBits |= BTN_CYCLE_GRENADE;
+  };
+
   private readonly onBlur = () => {
     // Held movement/aim clears on blur; one-shot presses already latched stay
     // deliverable (a click that also grabs pointer lock must still fire).
@@ -170,6 +178,7 @@ export class InputController {
     document.addEventListener('mouseup', this.onMouseUp);
     canvas.addEventListener('contextmenu', this.onContextMenu);
     canvas.addEventListener('click', this.onCanvasClick);
+    window.addEventListener('wheel', this.onWheel, { passive: false });
   }
 
   requestPointerLock(): void {
@@ -265,6 +274,7 @@ export class InputController {
     document.removeEventListener('mouseup', this.onMouseUp);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     this.canvas.removeEventListener('click', this.onCanvasClick);
+    window.removeEventListener('wheel', this.onWheel);
     this.pressed.clear();
     this.mouseButtons = 0;
     this.fireLatch = false;

@@ -1,0 +1,72 @@
+{
+  "version": "2.0.0",
+  "inputs": [
+    {
+      "id": "sourceDir",
+      "type": "promptString",
+      "description": "Path to your local reference-game csgo folder (contains pak01_dir.vpk and scripts/items/items_game.txt)"
+    }
+  ],
+  "tasks": [
+    {
+      "label": "Prepare Assets",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare.ps1 -SourceDir \"${input:sourceDir}\"",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build Client",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"npm --prefix client run build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not (Test-Path generated\\webroot)) { New-Item -ItemType Directory -Path generated\\webroot | Out-Null }; Get-ChildItem generated\\webroot -Force | Where-Object { $_.Name -ne '.keep' } | Remove-Item -Recurse -Force; Copy-Item client\\dist\\* generated\\webroot -Recurse -Force\"",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build Exe",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"if (-not (Test-Path dist)) { New-Item -ItemType Directory -Path dist | Out-Null }; go build -trimpath -ldflags '-s -w' -o dist/webstrike.exe ./cmd/server\"",
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "Run Server",
+      "type": "shell",
+      "command": "go run ./cmd/server -addr :8080",
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Run Unit Tests (Go)",
+      "type": "shell",
+      "command": "go test ./...",
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "test",
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "Run Unit Tests (Client)",
+      "type": "shell",
+      "command": "npm --prefix client test -- --run",
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Run Unit Tests",
+      "dependsOn": ["Run Unit Tests (Go)", "Run Unit Tests (Client)"],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    },
+    {
+      "label": "Run E2E Tests",
+      "type": "shell",
+      "command": "npm --prefix client run test:e2e -- --workers=1",
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "test",
+      "problemMatcher": []
+    }
+  ]
+}

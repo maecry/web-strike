@@ -1,0 +1,38 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run Server",
+      "type": "go",
+      "request": "launch",
+      "mode": "auto",
+      "program": "${workspaceFolder}/cmd/server",
+      "args": ["-addr", ":8080"],
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Open Game (Chrome)",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://localhost:8080",
+      "webRoot": "${workspaceFolder}/client"
+    },
+    {
+      "name": "Open Game (Edge)",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://localhost:8080",
+      "webRoot": "${workspaceFolder}/client"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Server + Chrome",
+      "configurations": ["Run Server", "Open Game (Chrome)"]
+    },
+    {
+      "name": "Server + Edge",
+      "configurations": ["Run Server", "Open Game (Edge)"]
+    }
+  ]
+}

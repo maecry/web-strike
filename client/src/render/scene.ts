@@ -122,6 +122,8 @@ export class SceneView {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = false;
     this.renderer.setClearColor(SKY_HORIZON, 1);
+    // Stats span the whole frame (world + viewmodel passes); renderFrame resets them.
+    this.renderer.info.autoReset = false;
 
     this.scene = new THREE.Scene();
     this.scene.name = 'siesta';
@@ -276,11 +278,17 @@ export class SceneView {
     }
     this.sky.position.copy(this.camera.position);
     this.remote.update(this.camera, this.viewportW, this.viewportH);
+    this.renderer.info.reset();
     this.renderer.autoClear = false;
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
     this.viewModel.render(this.camera.aspect);
     this.renderer.autoClear = true;
+  }
+
+  /** WebGL draw calls and triangles for the last rendered frame (world + viewmodel). */
+  renderStats(): { drawCalls: number; triangles: number } {
+    return { drawCalls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles };
   }
 
   dispose(): void {
