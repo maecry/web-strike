@@ -576,6 +576,9 @@ $env:SOURCE_GAME_DIR='G:\SteamLibrary\steamapps\common\csgo legacy\csgo'
 npm --prefix tools/importer test -- --run
 npm --prefix tools/importer run typecheck
 
+# Persona 5v5 playtest harness (10 bots play all 3 maps, vote/rotation and zero-vote fallback)
+go run ./tools/playtest -seed 1 -timeout 240s
+
 # Maps (deterministic regeneration)
 node tools/mapgen/build_all.mjs
 
@@ -595,6 +598,10 @@ Test suites:
   buys, movement, plant + defuse, plant + explosion, round-time expiry, halftime swap after 4
   rounds, match end at 5 and return to lobby, monotonic snapshots for every client) and
   `TestTenClientTickBudget`.
+- **Persona playtest (`tools/playtest`)** — ten WebSocket bots (Entry, Anchor, Support, Lurker,
+  IGL per team) play full first-to-5 matches across `siesta`, `medina` and `zoco`, vote and rotate
+  maps, and run a zero-vote fallback scenario, checking void/out-of-bounds/clipping/teleport/
+  stuck/buy/vote/rotation invariants and writing JSON/Markdown reports (`-quick` for a short run).
 - **Client unit (Vitest)** — HUD model, radar, buy catalog/menu, prediction, protocol, audio, map
   and utilities helpers.
 - **Client e2e (Playwright, serial)** — lobby, match scene/movement, weapons, knives/inspect,
