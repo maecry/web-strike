@@ -652,7 +652,8 @@ a preallocated sample ring; sorting happens once per 5 s window.
 - **Second physical PC on the LAN was not verified here.** Binding on all interfaces was verified
   on the host by requesting the game through its own LAN IP; a separate physical machine and the
   Windows Firewall prompt flow still need a real two-machine test.
-- **No bots, no voice chat, no full arsenal.** The game ships 13 weapons (blade + 12 guns), 5
+- **No in-game bots, no voice chat, no full arsenal.** (The test-only persona harness lives in
+  `tools/playtest` and is not part of the game.) The game ships 13 weapons (blade + 12 guns), 5
   utility items (including the Charge) and 3 gear items, with 12 cosmetic knife variants. Training
   bots, voice/text chat and the full reference arsenal are out of scope.
 - **Real-hardware frame rate not measured.** The 60 fps at 1080p integrated-graphics target is a
