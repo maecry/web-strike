@@ -640,7 +640,9 @@ func (s *Sim) Step(inputs map[PlayerID]Input) []Event {
 			s.returnToLobby()
 		}
 	}
-	s.ComputeSpotted()
+	if s.phase == PhaseLive {
+		s.ComputeSpotted()
+	}
 	s.RecordHistory(s.tick)
 	return evs
 }

@@ -10,8 +10,12 @@ import (
 const (
 	GrenadeRadius       = 4.0
 	projectileSubsteps  = 4
-	bounceEventMinSpeed = 10.0 // |normal speed| above this emits EvGrenadeBounce
+	bounceEventMinSpeed = 10.0  // wall/ceiling |normal speed| above this emits EvGrenadeBounce
+	groundSettleSpeed   = 200.0 // floor impact speed at/below which the sphere settles and rolls
 	grenadeRestSpeed    = 6.0
+	// groundProbeTolerance is how far a grounded sphere may drift above its
+	// supporting floor before the probe snaps it back to contact.
+	groundProbeTolerance = 0.75
 	// fireAirFuseSeconds is the safety air burst for firebomb/incendiary
 	// (their data fuse is 0 because they ignite on ground contact).
 	fireAirFuseSeconds = 3.0
@@ -277,10 +281,14 @@ func rollingFriction(v Vec3, friction float64) Vec3 {
 	return Vec3{X: v.X * factor, Y: v.Y, Z: v.Z * factor}
 }
 
-// advanceProjectile integrates one tick of sphere physics: gravity, swept
-// World.Raycast collision (so thin walls never tunnel), restitution bounce
-// with EvGrenadeBounce, and floor friction until the sphere rests. Fire
-// grenades ignite on their first ground contact (ignited=true).
+// advanceProjectile integrates one tick of sphere physics in two independent
+// passes per substep: a vertical support probe (floor, box tops, ramps) that
+// snaps a grounded sphere to exactly Radius from the surface, and a swept
+// horizontal ray against walls (so thin walls never tunnel). Floor impacts
+// above groundSettleSpeed bounce once with restitution and emit
+// EvGrenadeBounce; softer landings and rolling stay grounded without further
+// bounce events, slow via rolling friction and come to rest. Fire grenades
+// ignite on first ground contact (ignited=true).
 func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, bool) {
 	if pr.Resting {
 		return pr, nil, false
@@ -297,32 +305,76 @@ func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, b
 
 	for sub := 0; sub < projectileSubsteps; sub++ {
 		pr.Vel.Y -= Gravity * dtSub
-		disp := pr.Vel.Mul(dtSub)
-		dist := disp.Len()
+
+		// Vertical support: probe downward far enough to reach the floor even
+		// after this substep's fall. Grounded spheres also snap across the
+		// tolerance band so sliding keeps them on the surface.
+		if s.world != nil {
+			drop := 0.0
+			if pr.Vel.Y < 0 {
+				drop = -pr.Vel.Y * dtSub
+			}
+			tol := 0.0
+			if pr.Grounded {
+				tol = groundProbeTolerance
+			}
+			if hit, ok := s.world.Raycast(pr.Pos, Vec3{Y: -1}, pr.Radius*2+groundProbeTolerance+drop); ok && hit.Normal.Y > 0.5 {
+				n := hit.Normal
+				required := pr.Radius / n.Y
+				if hit.T <= required+drop+tol+1e-9 {
+					pr.Pos.Y += required - hit.T
+					if fireKind {
+						return pr, append(evs, s.igniteFire(hit.Point, pr.Kind, pr.Owner)...), true
+					}
+					if vn := pr.Vel.Dot(n); vn < 0 {
+						if -vn > groundSettleSpeed {
+							// Hard floor impact: one restitution bounce.
+							pr.Vel = pr.Vel.Sub(n.Mul((1 + restitution) * vn))
+							pr.Vel = groundBounceFriction(pr.Vel, n, friction)
+							pr.Grounded = false
+							evs = append(evs, Event{
+								Type: EvGrenadeBounce, Actor: pr.Owner, Pos: pr.Pos, Pos2: n,
+								Dir: pr.Vel, Weapon: pr.Kind, Value: int32(pr.ID),
+							})
+						} else {
+							// Soft landing or rolling: cancel inward normal
+							// velocity silently and stay on the surface.
+							pr.Vel = pr.Vel.Sub(n.Mul(vn))
+							pr.Grounded = true
+						}
+					} else {
+						pr.Grounded = true
+					}
+				}
+			}
+		}
+		pr.Pos.Y += pr.Vel.Y * dtSub
+
+		// Horizontal sweep against walls and other non-floor solids.
+		disp := Vec3{X: pr.Vel.X * dtSub, Z: pr.Vel.Z * dtSub}
+		dist := disp.Len2D()
 		if dist <= 1e-12 {
 			continue
 		}
-		dir := disp.Mul(1 / dist)
-		hitGround := false
+		dir := Vec3{X: disp.X / dist, Z: disp.Z / dist}
+		moved := false
 		if s.world != nil {
-			if hit, ok := s.world.Raycast(pr.Pos, dir, dist+pr.Radius); ok {
-				contact := hit.T - pr.Radius
+			if hit, ok := s.world.Raycast(pr.Pos, dir, dist+pr.Radius); ok && hit.Normal.Y <= 0.5 {
+				n := hit.Normal
+				cos := math.Abs(dir.Dot(n))
+				if cos < 0.2 {
+					cos = 0.2
+				}
+				contact := hit.T - pr.Radius/cos
 				if contact < 0 {
 					contact = 0
 				}
 				if contact <= dist+1e-9 {
 					pr.Pos = pr.Pos.Add(dir.Mul(contact))
-					n := hit.Normal
-					if n.Len() == 0 {
-						n = dir.Mul(-1)
-					}
-					vn := pr.Vel.Dot(n)
-					if vn < 0 {
+					moved = true
+					if vn := pr.Vel.Dot(n); vn < 0 {
 						if -vn > bounceEventMinSpeed {
 							pr.Vel = pr.Vel.Sub(n.Mul((1 + restitution) * vn))
-							if n.Y > 0.5 {
-								pr.Vel = groundBounceFriction(pr.Vel, n, friction)
-							}
 							evs = append(evs, Event{
 								Type: EvGrenadeBounce, Actor: pr.Owner, Pos: pr.Pos, Pos2: n,
 								Dir: pr.Vel, Weapon: pr.Kind, Value: int32(pr.ID),
@@ -331,17 +383,12 @@ func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, b
 							pr.Vel = pr.Vel.Sub(n.Mul(vn))
 						}
 					}
-					hitGround = n.Y > 0.5
-					pr.Grounded = hitGround
-					if fireKind && hitGround {
-						return pr, append(evs, s.igniteFire(hit.Point, pr.Kind, pr.Owner)...), true
-					}
-					continue
 				}
 			}
 		}
-		pr.Pos = pr.Pos.Add(disp)
-		pr.Grounded = false
+		if !moved {
+			pr.Pos = pr.Pos.Add(disp)
+		}
 	}
 
 	if pr.Grounded {

@@ -364,8 +364,12 @@ func (s *Sim) selectSlot(p *Player, slot uint8) []Event {
 		return nil
 	}
 	if slot == SlotGrenade {
-		// Entering slot 4 picks the first owned grenade; pressing 4 again cycles.
-		return s.selectGrenadeSlot(p, p.ActiveSlot == SlotGrenade)
+		// Slot re-selection is idempotent; only entering from another slot
+		// picks a grenade, and BtnCycleGrenade is the cycle control.
+		if slot == p.ActiveSlot {
+			return nil
+		}
+		return s.selectGrenadeSlot(p, false)
 	}
 	if slot == p.ActiveSlot {
 		return nil

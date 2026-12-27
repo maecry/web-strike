@@ -129,6 +129,84 @@ func TestThrowModesAndBounce(t *testing.T) {
 	}
 }
 
+func TestGrenadeRollsOnFloor(t *testing.T) {
+	s, _ := newArenaSim(t, nil)
+	r, _ := startLive(t, s, 1, 1)
+	d := s.data.Grenades["smoke"]
+	d.Spec.FuseSeconds = 20
+	s.data.Grenades["smoke"] = d
+	p := s.Player(r[0])
+	p.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
+	p.Yaw = 0 // north (-Z): clear floor, no walls in the path
+	p.Pitch = 0
+	p.Loadout.Grenades = map[string]int{"smoke": 1}
+	s.Step(map[PlayerID]Input{p.ID: {Yaw: 0, Slot: SlotGrenade}})
+	s.Step(map[PlayerID]Input{p.ID: {Yaw: 0, Buttons: BtnFire}})
+	projs := s.Projectiles()
+	if len(projs) != 1 {
+		t.Fatalf("projectiles = %d, want 1", len(projs))
+	}
+	id := projs[0].ID
+	const floorTop = 0.0
+	const restY = floorTop + GrenadeRadius
+
+	floorBounces := 0
+	rollingTicks := 0
+	rested := false
+	prevH := 0.0
+	for i := 0; i < 400; i++ {
+		evs := s.Step(nil)
+		for _, e := range evs {
+			if e.Type == EvGrenadeBounce && e.Value == int32(id) && e.Pos2.Y > 0.5 {
+				floorBounces++
+			}
+		}
+		var pr *ProjectileState
+		for _, q := range s.Projectiles() {
+			if q.ID == id {
+				cp := q
+				pr = &cp
+			}
+		}
+		if pr == nil {
+			t.Fatalf("tick %d: projectile vanished before its fuse", i)
+		}
+		if pr.Pos.Y < restY-1e-6 {
+			t.Fatalf("tick %d: projectile sank into the floor: y=%v < %v", i, pr.Pos.Y, restY)
+		}
+		if (pr.Grounded || pr.Resting) && math.Abs(pr.Pos.Y-restY) > 0.05 {
+			t.Fatalf("tick %d: grounded projectile y=%v, want %v", i, pr.Pos.Y, restY)
+		}
+		h := pr.Vel.Len2D()
+		if i > 0 && h > prevH+1e-9 {
+			t.Fatalf("tick %d: horizontal speed increased %v -> %v", i, prevH, h)
+		}
+		if pr.Grounded && !pr.Resting && h > 0 {
+			rollingTicks++
+			if rollingTicks > 1 && h >= prevH {
+				t.Fatalf("tick %d: rolling friction did not decrease speed (%v -> %v)", i, prevH, h)
+			}
+		}
+		prevH = h
+		if pr.Resting {
+			rested = true
+			if pr.Pos.Distance(Vec3{X: pr.Pos.X, Y: restY, Z: pr.Pos.Z}) > 1e-9 {
+				t.Errorf("resting position y = %v, want %v", pr.Pos.Y, restY)
+			}
+			break
+		}
+	}
+	if !rested {
+		t.Fatalf("projectile did not come to rest within 400 ticks")
+	}
+	if floorBounces != 1 {
+		t.Errorf("floor bounce events = %d, want exactly 1", floorBounces)
+	}
+	if rollingTicks < 5 {
+		t.Errorf("rolling ticks = %d, want >= 5 (rolling friction engaged)", rollingTicks)
+	}
+}
+
 func TestGrenadeInventoryAndCap(t *testing.T) {
 	s, _ := newArenaSim(t, nil)
 	r, _ := startLive(t, s, 1, 1)
@@ -143,6 +221,17 @@ func TestGrenadeInventoryAndCap(t *testing.T) {
 	}
 	if sw, ok := findEvent(evs, EvSwitch); !ok || sw.Weapon != "flashbang" {
 		t.Errorf("slot 4 EvSwitch = %+v/%v, want flashbang", sw, ok)
+	}
+
+	// Re-sending Slot=SlotGrenade is idempotent: it never cycles grenade types.
+	for i := 0; i < 3; i++ {
+		evs = s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Slot: SlotGrenade}})
+		if p.ActiveGrenade != "flashbang" {
+			t.Fatalf("repeated slot 4 #%d: grenade=%q, want flashbang", i, p.ActiveGrenade)
+		}
+		if hasEvent(evs, EvSwitch) {
+			t.Errorf("repeated slot 4 #%d emitted EvSwitch", i)
+		}
 	}
 
 	// BtnCycleGrenade cycles through owned types in sorted order and wraps.
