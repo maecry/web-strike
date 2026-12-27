@@ -374,6 +374,19 @@ func TestHeadlessFullMatchWithTenClients(t *testing.T) {
 		for _, c := range cs {
 			c.sendInputSeq(game.Input{Forward: 1})
 		}
+		// Wait until every client's tick input has been latched so one slow
+		// read loop cannot skew the movement assertion under CPU load.
+		waitFor(t, "pending inputs for all clients", func() bool {
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
+			for _, c := range cs {
+				cl := srv.clients[c.id]
+				if cl == nil || cl.pending == nil {
+					return false
+				}
+			}
+			return true
+		})
 		stepPaced(t, srv)
 	}
 	for _, c := range cs {
