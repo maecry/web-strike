@@ -329,6 +329,17 @@ describe('HUD event reducer', () => {
     expect(m.deathWeapon).toBe('');
   });
 
+  it('labels buy/sell notices with display names and falls back to the id', () => {
+    const m = buildHudModel();
+    m.setWeaponNames(new Map([['rook', 'Rook'], ['frag', 'Frag Grenade']]));
+    m.applySnapshot(snapshot(), 1);
+    m.applyEvent(event({ type: 'buy', actor: 1, weapon: 'rook' }), 1000);
+    expect(m.notice).toBe('Bought Rook');
+    m.applyEvent(event({ type: 'sell', actor: 1, weapon: 'frag' }), 1100);
+    expect(m.notice).toBe('Sold Frag Grenade');
+    expect(m.weaponLabel('unknown')).toBe('unknown');
+  });
+
   it('shows a live-round banner when the freeze phase transitions to live', () => {
     const m = buildHudModel();
     m.applySnapshot(snapshot({ phase: 'freeze', tick: 10, phaseEndsAt: 5 }), 1);

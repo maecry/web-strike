@@ -84,6 +84,7 @@ export class InputController {
   private slotRequest = 0;
   private fullAuto = false;
   private uiOpen = false;
+  private hadPointerLock = false;
   private sensitivity = DEFAULT_SENSITIVITY;
   private yawDeg: number;
   private pitchDeg = 0;
@@ -130,6 +131,12 @@ export class InputController {
   private readonly onMouseDown = (ev: MouseEvent) => {
     // Only the game canvas may fire; lobby buttons, HUD overlays and form controls never do.
     if (ev.target !== this.canvas || this.uiOpen) return;
+    // Re-acquiring pointer lock after a menu or Esc must not also fire a shot
+    // (headless browsers never lock, so their first canvas click still fires).
+    if (this.hadPointerLock && document.pointerLockElement !== this.canvas) {
+      this.requestPointerLock();
+      return;
+    }
     if (ev.button === 0) {
       this.mouseButtons |= BTN_FIRE;
       this.fireLatch = true;
@@ -146,6 +153,10 @@ export class InputController {
 
   private readonly onContextMenu = (ev: Event) => {
     if (ev.target === this.canvas) ev.preventDefault();
+  };
+
+  private readonly onPointerLockChange = () => {
+    if (document.pointerLockElement === this.canvas) this.hadPointerLock = true;
   };
 
   private readonly onCanvasClick = () => {
@@ -176,6 +187,7 @@ export class InputController {
     document.addEventListener('mousemove', this.onMouseMove);
     document.addEventListener('mousedown', this.onMouseDown);
     document.addEventListener('mouseup', this.onMouseUp);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
     canvas.addEventListener('contextmenu', this.onContextMenu);
     canvas.addEventListener('click', this.onCanvasClick);
     window.addEventListener('wheel', this.onWheel, { passive: false });
@@ -272,6 +284,7 @@ export class InputController {
     document.removeEventListener('mousemove', this.onMouseMove);
     document.removeEventListener('mousedown', this.onMouseDown);
     document.removeEventListener('mouseup', this.onMouseUp);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     this.canvas.removeEventListener('click', this.onCanvasClick);
     window.removeEventListener('wheel', this.onWheel);

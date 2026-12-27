@@ -61,7 +61,7 @@ function saveKnife(knife: string): void {
 }
 
 function defaultKnifeLabel(id: string): string {
-  if (id === DEFAULT_KNIFE) return 'Standard Blade';
+  if (id === DEFAULT_KNIFE) return 'Ranger Blade';
   return id.replace(/^blade_/, '').replace(/^\w/, (c) => c.toUpperCase()) + ' Blade';
 }
 

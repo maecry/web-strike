@@ -231,9 +231,9 @@ export class Hud {
     if (deathOn) {
       let killLine = '';
       if (model.deathKiller > 0) {
-        killLine = `Killed by ${this.nameOf(model, model.deathKiller)} · ${model.deathWeapon || 'unknown'}`;
+        killLine = `Killed by ${this.nameOf(model, model.deathKiller)} · ${model.weaponLabel(model.deathWeapon) || 'unknown'}`;
       } else if (model.deathWeapon) {
-        killLine = `Killed by ${model.deathWeapon}`;
+        killLine = `Killed by ${model.weaponLabel(model.deathWeapon)}`;
       }
       if (killLine !== this.lastKillLine) {
         this.lastKillLine = killLine;
@@ -316,7 +316,8 @@ export class Hud {
       actor.textContent = this.nameOf(model, entry.actor);
       const weapon = document.createElement('span');
       weapon.className = 'kf-weapon';
-      weapon.textContent = entry.headshot ? `${entry.weapon} · HS` : entry.weapon;
+      const label = model.weaponLabel(entry.weapon);
+      weapon.textContent = entry.headshot ? `${label} · HS` : label;
       const target = document.createElement('span');
       target.className = 'kf-target';
       target.textContent = this.nameOf(model, entry.target);

@@ -58,10 +58,13 @@ export interface HudModel {
   deathWeapon: string;
   spectateName: string;
   names: Map<number, string>;
+  weaponNames: Map<string, string>;
   applySnapshot(s: Snapshot, localId: number, now?: number): void;
   applyEvent(e: Event, now?: number): void;
   applyNotice(message: string, now?: number): void;
   setNames(names: Map<number, string>): void;
+  setWeaponNames(names: Map<string, string>): void;
+  weaponLabel(id: string): string;
 }
 
 export function formatMoney(money: number): string {
@@ -118,10 +121,13 @@ export function buildHudModel(): HudModel {
     deathWeapon: '',
     spectateName: '',
     names: new Map(),
+    weaponNames: new Map(),
     applySnapshot,
     applyEvent,
     applyNotice,
     setNames,
+    setWeaponNames,
+    weaponLabel,
   };
 
   let localId = 0;
@@ -136,6 +142,15 @@ export function buildHudModel(): HudModel {
   function setNames(names: Map<number, string>): void {
     model.names.clear();
     for (const [id, name] of names) model.names.set(id, name);
+  }
+
+  function setWeaponNames(names: Map<string, string>): void {
+    model.weaponNames.clear();
+    for (const [id, name] of names) model.weaponNames.set(id, name);
+  }
+
+  function weaponLabel(id: string): string {
+    return model.weaponNames.get(id) ?? id;
   }
 
   function roundReason(): string {
@@ -242,13 +257,13 @@ export function buildHudModel(): HudModel {
         break;
       case 'buy':
         if (e.actor === localId) {
-          model.notice = `Bought ${e.weapon}`;
+          model.notice = `Bought ${weaponLabel(e.weapon)}`;
           noticeUntil = now + NOTICE_MS;
         }
         break;
       case 'sell':
         if (e.actor === localId) {
-          model.notice = `Sold ${e.weapon}`;
+          model.notice = `Sold ${weaponLabel(e.weapon)}`;
           noticeUntil = now + NOTICE_MS;
         }
         break;

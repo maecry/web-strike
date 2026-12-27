@@ -192,7 +192,11 @@ body,
 
 @media (min-width: 1280px) {
   .lobby-main {
-    grid-template-columns: minmax(250px, 310px) minmax(0, 1fr) minmax(230px, 290px);
+    grid-template-columns: minmax(250px, 310px) minmax(0, 1fr) minmax(300px, 360px);
+  }
+
+  .keybinds div {
+    padding: 3px 0;
   }
 
   .keybinds-panel {

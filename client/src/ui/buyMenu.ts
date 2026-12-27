@@ -421,7 +421,6 @@ export class BuyMenu {
       const enabled = reason === '';
       item.root.className = `buy-item${enabled ? '' : ' is-disabled'}${entry.owned ? ' is-owned' : ''}`;
       item.root.dataset.enabled = enabled ? 'true' : 'false';
-      item.root.setAttribute('aria-disabled', enabled ? 'false' : 'true');
       let stateText = '';
       if (entry.owned) {
         if (entry.kind === 'grenade') {
@@ -455,7 +454,9 @@ export class BuyMenu {
     if (existing) return existing;
     const root = document.createElement('div');
     root.dataset.itemId = entry.id;
-    root.setAttribute('role', 'button');
+    // Items are clickable groups (hotkeys/click), not nested buttons, so the
+    // Sell button inside stays a real enabled control for assistive tech.
+    root.setAttribute('role', 'group');
     const key = document.createElement('span');
     key.className = 'buy-hotkey';
     key.textContent = index < 9 ? String(index + 1) : '';

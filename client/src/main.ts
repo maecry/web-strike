@@ -223,6 +223,7 @@ function startApp(root: HTMLElement): void {
   let weaponsPromise: Promise<void> | null = null;
   let bootWeapons: GameData | null = null;
   let bootManifest: Manifest | null = null;
+  const weaponNames = new Map<string, string>();
   const mapCache = new Map<string, RenderMapData>();
   let currentMapId = '';
   let currentMaps: MapOption[] = [];
@@ -281,6 +282,14 @@ function startApp(root: HTMLElement): void {
         .then(([weapons, manifest]) => {
           bootWeapons = weapons as GameData;
           bootManifest = manifest as Manifest;
+          const data = weapons as GameData;
+          weaponNames.clear();
+          for (const group of [data.weapons, data.grenades, data.gear] as Record<string, { name?: string }>[]) {
+            for (const [id, item] of Object.entries(group ?? {})) {
+              if (item?.name) weaponNames.set(id, item.name);
+            }
+          }
+          for (const k of data.knives ?? []) if (k.id && k.name) weaponNames.set(k.id, k.name);
           view.setKnives(((bootWeapons.knives ?? []).flatMap((k) => (k.id ? [{ id: k.id, name: k.name ?? k.id }] : []))));
         })
         .catch((err: unknown) => {
@@ -495,7 +504,12 @@ function startApp(root: HTMLElement): void {
     const now = performance.now();
     if (now - m.lastRadarAt >= 50) {
       m.lastRadarAt = now;
-      m.radar.render(snap, m.localId);
+      // Use the live view yaw (updates during freeze too) or the spectated
+      // teammate's yaw so the player-up radar rotates immediately.
+      const specTarget = isSpectating(m) && m.spectateTarget !== null
+        ? snap.players.find((p) => p.id === m.spectateTarget) ?? null
+        : null;
+      m.radar.render(snap, m.localId, specTarget ? specTarget.yaw : m.lastYaw);
     }
     m.pauseMenu.setNotice(m.hudModel.notice);
   }
@@ -660,6 +674,7 @@ function startApp(root: HTMLElement): void {
           const hudRoot = placeholder ?? root;
           const hudModel = buildHudModel();
           hudModel.setNames(playerNames);
+          hudModel.setWeaponNames(weaponNames);
           hud = new Hud(hudRoot, boot.weapons);
           crosshair = new Crosshair(hudRoot);
           const scoreboardUi = new Scoreboard(hudRoot);
@@ -671,13 +686,20 @@ function startApp(root: HTMLElement): void {
           let pauseRef: PauseMenu | null = null;
           let buyRef: BuyMenu | null = null;
           let voteUi: VoteMenu | null = null;
+          let prevUiOpen = false;
           const syncUi = (): void => {
             const open = Boolean(buyRef?.isOpen || pauseRef?.isOpen || voteUi?.isOpen());
             input?.setUiOpen(open);
             if (open) {
               scoreboardUi.show(false);
               match?.scene.cancelInspect();
+            } else if (prevUiOpen) {
+              // Closing buy/pause with a key may still be a user gesture; if
+              // the browser refuses the lock, the next canvas click re-locks
+              // without firing a shot.
+              input?.requestPointerLock();
             }
+            prevUiOpen = open;
           };
           const pauseUi = new PauseMenu(hudRoot, settings, {
             onChange(updated) {
@@ -779,6 +801,11 @@ function startApp(root: HTMLElement): void {
           const onKeyDown = (ev: KeyboardEvent): void => {
             if (!m.running) return;
             if (m.voteMenu.handleKey(ev)) return;
+            // The match-end vote overlay is modal: no pause/buy/scoreboard under it.
+            if (m.voteMenu.isOpen()) {
+              if (ev.code === 'Escape' || ev.code === 'KeyB') ev.preventDefault();
+              return;
+            }
             if (m.buyMenu.isOpen && m.buyMenu.handleKey(ev)) return;
             const t = ev.target as HTMLElement | null;
             const tag = t && typeof t.tagName === 'string' ? t.tagName.toUpperCase() : '';
@@ -803,15 +830,17 @@ function startApp(root: HTMLElement): void {
               return;
             }
             if (ev.code === 'Tab') {
+              // Menus own the keyboard so Tab can move focus between controls.
+              if (m.buyMenu.isOpen || m.pauseMenu.isOpen) return;
               ev.preventDefault();
               if (ev.repeat) return;
-              if (!m.buyMenu.isOpen && !m.pauseMenu.isOpen) m.scoreboard.show(true);
-              else m.scoreboard.show(false);
+              if (!m.voteMenu.isOpen()) m.scoreboard.show(true);
+              m.scene.cancelInspect();
             }
           };
           const onKeyUp = (ev: KeyboardEvent): void => {
             if (ev.code === 'Tab') {
-              ev.preventDefault();
+              if (!m.buyMenu.isOpen && !m.pauseMenu.isOpen) ev.preventDefault();
               m.scoreboard.show(false);
             }
           };

@@ -160,7 +160,7 @@ export class Radar {
     }
   }
 
-  render(snapshot: Snapshot, localId: number): void {
+  render(snapshot: Snapshot, localId: number, viewYawDeg?: number): void {
     const ctx = this.ctx;
     if (!ctx) return;
     const m = radarMarkers(snapshot, localId);
@@ -173,7 +173,8 @@ export class Radar {
     const anchor = m.self ?? m.teammates[0] ?? null;
     const px = anchor?.x ?? this.center.x;
     const pz = anchor?.z ?? this.center.z;
-    const yaw = m.self?.yaw ?? 0;
+    const label = m.self?.yaw ?? 0;
+    const yaw = viewYawDeg !== undefined && Number.isFinite(viewYawDeg) ? viewYawDeg : label;
     const yawRad = (yaw * Math.PI) / 180;
     const scale = R / this.halfExtent;
     const cos = Math.cos(yawRad);
