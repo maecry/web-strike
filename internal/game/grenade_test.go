@@ -207,6 +207,118 @@ func TestGrenadeRollsOnFloor(t *testing.T) {
 	}
 }
 
+func TestGrenadeBouncesOffCeiling(t *testing.T) {
+	ceiling := Solid{ID: "ceiling", Kind: "box", Min: Vec3{X: -300, Y: 200, Z: -300}, Max: Vec3{X: 300, Y: 240, Z: 300}, Material: "concrete"}
+	s, _ := newArenaSimWorld(t, arenaWorld(ceiling), nil)
+	r, _ := startLive(t, s, 1, 1)
+	d := s.data.Grenades["smoke"]
+	d.Spec.FuseSeconds = 20
+	s.data.Grenades["smoke"] = d
+	p := s.Player(r[0])
+	p.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
+	p.Loadout.Grenades = map[string]int{"smoke": 1}
+	s.Step(map[PlayerID]Input{p.ID: {Yaw: 0, Pitch: 85, Slot: SlotGrenade}})
+	evs := s.Step(map[PlayerID]Input{p.ID: {Yaw: 0, Pitch: 85, Buttons: BtnFire}})
+	if _, ok := findEvent(evs, EvGrenadeThrown); !ok {
+		t.Fatalf("no EvGrenadeThrown")
+	}
+	projs := s.Projectiles()
+	if len(projs) != 1 {
+		t.Fatalf("projectiles = %d, want 1", len(projs))
+	}
+	id := projs[0].ID
+	const centerMaxY = 200.0 - GrenadeRadius // ceiling underside 200 minus sphere radius
+	var ceilingBounce Event
+	bounced := false
+	maxY := projs[0].Pos.Y
+	for i := 0; i < 120; i++ {
+		evs = s.Step(nil)
+		for _, e := range evs {
+			if e.Type == EvGrenadeBounce && e.Value == int32(id) && e.Pos2.Y < -0.5 {
+				ceilingBounce = e
+				bounced = true
+			}
+		}
+		projs = s.Projectiles()
+		if len(projs) != 1 {
+			t.Fatalf("tick %d: projectile vanished before fuse", i)
+		}
+		pr := projs[0]
+		if pr.Pos.Y > maxY {
+			maxY = pr.Pos.Y
+		}
+		if pr.Pos.Y > centerMaxY+0.05 {
+			t.Fatalf("tick %d: projectile tunneled into ceiling: y=%v > %v", i, pr.Pos.Y, centerMaxY)
+		}
+		if bounced && pr.Pos.Y < centerMaxY-30 {
+			break
+		}
+	}
+	if !bounced {
+		t.Fatalf("no ceiling EvGrenadeBounce with downward normal")
+	}
+	if math.Abs(ceilingBounce.Pos.Y-centerMaxY) > 0.05 {
+		t.Errorf("ceiling bounce y = %v, want ~%v", ceilingBounce.Pos.Y, centerMaxY)
+	}
+	if ceilingBounce.Dir.Y >= 0 {
+		t.Errorf("post-bounce vy = %v, want downward", ceilingBounce.Dir.Y)
+	}
+	// Post-tick positions already include the downward motion after the bounce
+	// inside the same tick; the exact contact point is checked on the event.
+	if maxY < centerMaxY-2.0 {
+		t.Errorf("projectile never reached the ceiling: max y = %v, want near %v", maxY, centerMaxY)
+	}
+}
+
+func TestGrenadeFallsOffLedge(t *testing.T) {
+	ledge := Solid{ID: "ledge", Kind: "box", Min: Vec3{X: 200, Y: 0, Z: -100}, Max: Vec3{X: 600, Y: 100, Z: 100}, Material: "concrete"}
+	s, _ := newArenaSimWorld(t, arenaWorld(ledge), nil)
+	startLive(t, s, 1, 1)
+	spawnTestProjectile(s, "smoke", Vec3{X: 598, Y: 100 + GrenadeRadius, Z: 0}, Vec3{X: 100}, 0, s.tick+uint32(ticksFor(20)))
+	groundedOnce := false
+	fell := false
+	for i := 0; i < 60; i++ {
+		stepTicks(s, 1, nil)
+		projs := s.Projectiles()
+		if len(projs) != 1 {
+			t.Fatalf("tick %d: projectile vanished", i)
+		}
+		pr := projs[0]
+		if pr.Grounded {
+			groundedOnce = true
+			if math.Abs(pr.Pos.Y-(100+GrenadeRadius)) > 0.05 {
+				t.Errorf("tick %d: grounded on ledge y=%v, want %v", i, pr.Pos.Y, 100+GrenadeRadius)
+			}
+			continue
+		}
+		if !groundedOnce || pr.Pos.X <= 600 {
+			continue
+		}
+		// Rolled off the ledge: must be falling with no rolling friction.
+		if pr.Pos.Y >= 100+GrenadeRadius {
+			t.Errorf("tick %d: off-ledge projectile not falling: y=%v", i, pr.Pos.Y)
+		}
+		h0 := pr.Vel.Len2D()
+		y0 := pr.Pos.Y
+		stepTicks(s, 1, nil)
+		pr = s.Projectiles()[0]
+		if pr.Grounded {
+			t.Fatalf("tick %d: off-ledge projectile re-grounded mid-air", i)
+		}
+		if pr.Pos.Y >= y0 {
+			t.Errorf("off-ledge projectile did not fall: y %v -> %v", y0, pr.Pos.Y)
+		}
+		if math.Abs(pr.Vel.Len2D()-h0) > 1e-9 {
+			t.Errorf("rolling friction applied mid-air: horizontal speed %v -> %v", h0, pr.Vel.Len2D())
+		}
+		fell = true
+		break
+	}
+	if !fell {
+		t.Fatalf("projectile never rolled off the ledge into free fall")
+	}
+}
+
 func TestGrenadeInventoryAndCap(t *testing.T) {
 	s, _ := newArenaSim(t, nil)
 	r, _ := startLive(t, s, 1, 1)

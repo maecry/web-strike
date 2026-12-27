@@ -282,13 +282,14 @@ func rollingFriction(v Vec3, friction float64) Vec3 {
 }
 
 // advanceProjectile integrates one tick of sphere physics in two independent
-// passes per substep: a vertical support probe (floor, box tops, ramps) that
-// snaps a grounded sphere to exactly Radius from the surface, and a swept
-// horizontal ray against walls (so thin walls never tunnel). Floor impacts
-// above groundSettleSpeed bounce once with restitution and emit
-// EvGrenadeBounce; softer landings and rolling stay grounded without further
-// bounce events, slow via rolling friction and come to rest. Fire grenades
-// ignite on first ground contact (ignited=true).
+// passes per substep: vertical probes (downward floor support and upward
+// ceiling/overhang support) that snap a sphere to exactly Radius from the
+// surface, and a swept horizontal ray against walls (so thin walls never
+// tunnel). Floor impacts above groundSettleSpeed bounce once with restitution
+// and emit EvGrenadeBounce; softer landings and rolling stay grounded without
+// further bounce events, slow via rolling friction and come to rest. Ceiling
+// hits reflect/bounce downward. Fire grenades ignite on first ground contact
+// (ignited=true).
 func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, bool) {
 	if pr.Resting {
 		return pr, nil, false
@@ -308,7 +309,9 @@ func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, b
 
 		// Vertical support: probe downward far enough to reach the floor even
 		// after this substep's fall. Grounded spheres also snap across the
-		// tolerance band so sliding keeps them on the surface.
+		// tolerance band so sliding keeps them on the surface. A miss clears
+		// Grounded so a sphere rolling off a ledge falls without rolling
+		// friction.
 		if s.world != nil {
 			drop := 0.0
 			if pr.Vel.Y < 0 {
@@ -318,10 +321,12 @@ func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, b
 			if pr.Grounded {
 				tol = groundProbeTolerance
 			}
+			supported := false
 			if hit, ok := s.world.Raycast(pr.Pos, Vec3{Y: -1}, pr.Radius*2+groundProbeTolerance+drop); ok && hit.Normal.Y > 0.5 {
 				n := hit.Normal
 				required := pr.Radius / n.Y
 				if hit.T <= required+drop+tol+1e-9 {
+					supported = true
 					pr.Pos.Y += required - hit.T
 					if fireKind {
 						return pr, append(evs, s.igniteFire(hit.Point, pr.Kind, pr.Owner)...), true
@@ -344,6 +349,35 @@ func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, b
 						}
 					} else {
 						pr.Grounded = true
+					}
+				}
+			}
+			if !supported {
+				pr.Grounded = false
+			}
+		}
+
+		// Ceiling support: symmetric upward probe for overhang/ceiling
+		// undersides. The reflected normal points down, so the sphere bounces
+		// or stops below the surface instead of tunneling through.
+		if s.world != nil && pr.Vel.Y > 0 {
+			rise := pr.Vel.Y * dtSub
+			if hit, ok := s.world.Raycast(pr.Pos, Vec3{Y: 1}, pr.Radius*2+groundProbeTolerance+rise); ok && hit.Normal.Y < -0.5 {
+				n := hit.Normal
+				required := pr.Radius / (-n.Y)
+				if hit.T <= required+rise+1e-9 {
+					pr.Pos.Y -= required - hit.T
+					pr.Grounded = false
+					if vn := pr.Vel.Dot(n); vn < 0 {
+						if -vn > bounceEventMinSpeed {
+							pr.Vel = pr.Vel.Sub(n.Mul((1 + restitution) * vn))
+							evs = append(evs, Event{
+								Type: EvGrenadeBounce, Actor: pr.Owner, Pos: pr.Pos, Pos2: n,
+								Dir: pr.Vel, Weapon: pr.Kind, Value: int32(pr.ID),
+							})
+						} else {
+							pr.Vel = pr.Vel.Sub(n.Mul(vn))
+						}
 					}
 				}
 			}
