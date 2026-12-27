@@ -1,0 +1,15 @@
+/generated/assets/*
+!/generated/assets/.keep
+/generated/data/*
+!/generated/data/.keep
+/generated/webroot/*
+!/generated/webroot/.keep
+/generated/import-report.json
+/client/dist/
+/dist/
+**/node_modules/
+/coverage/
+/playwright-report/
+/test-results/
+*.exe
+.env
