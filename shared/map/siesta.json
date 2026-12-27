@@ -141,7 +141,7 @@
 {"kind":"arch","name":"Bazaar Arch Decoration One","min":[-1450,220,540],"max":[-1150,260,580],"material":"terracotta"},
 {"kind":"arch","name":"Bazaar Arch Decoration Two","min":[-1540,220,-260],"max":[-1220,260,-220],"material":"terracotta"}
 ],
-"spawns":{"raiders":[{"pos":{"x":-300,"y":0,"z":1330},"yaw":0},{"pos":{"x":-160,"y":0,"z":1380},"yaw":0},{"pos":{"x":0,"y":0,"z":1420},"yaw":0},{"pos":{"x":160,"y":0,"z":1380},"yaw":0},{"pos":{"x":300,"y":0,"z":1330},"yaw":0}],"wardens":[{"pos":{"x":-240,"y":0,"z":-1600},"yaw":3.141593},{"pos":{"x":-120,"y":0,"z":-1640},"yaw":3.141593},{"pos":{"x":0,"y":0,"z":-1660},"yaw":3.141593},{"pos":{"x":120,"y":0,"z":-1640},"yaw":3.141593},{"pos":{"x":240,"y":0,"z":-1600},"yaw":3.141593}]},
+"spawns":{"raiders":[{"pos":{"x":-300,"y":0,"z":1330},"yaw":0},{"pos":{"x":-160,"y":0,"z":1380},"yaw":0},{"pos":{"x":0,"y":0,"z":1420},"yaw":0},{"pos":{"x":160,"y":0,"z":1380},"yaw":0},{"pos":{"x":300,"y":0,"z":1330},"yaw":0}],"wardens":[{"pos":{"x":-240,"y":0,"z":-1600},"yaw":180},{"pos":{"x":-120,"y":0,"z":-1640},"yaw":180},{"pos":{"x":0,"y":0,"z":-1660},"yaw":180},{"pos":{"x":120,"y":0,"z":-1640},"yaw":180},{"pos":{"x":240,"y":0,"z":-1600},"yaw":180}]},
 "bombsites":{"a":{"minx":900,"maxx":1400,"minz":-1400,"maxz":-800},"b":{"minx":-1500,"maxx":-900,"minz":-1400,"maxz":-800}},
 "buyzones":{"raiders":{"minx":-450,"maxx":450,"minz":1300,"maxz":1900},"wardens":{"minx":-500,"maxx":500,"minz":-1800,"maxz":-1250}},
 "callouts":[

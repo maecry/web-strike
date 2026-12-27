@@ -16,7 +16,7 @@ Coordinates are Source/Hammer units (1 u = 0.0254 m): **x** east, **y** up,
 | `name` | `siesta`. |
 | `solids` | Collidable geometry (see below). |
 | `props` | Client-only decorative items `{kind, name, min:[x,y,z], max:[x,y,z], material}`; never collide. |
-| `spawns.raiders`, `spawns.wardens` | 5 entries each: `{pos:{x,y,z}, yaw}`. Yaw 0 faces north (-Z); `π` faces south (+Z). |
+| `spawns.raiders`, `spawns.wardens` | 5 entries each: `{pos:{x,y,z}, yaw}` in degrees. Yaw 0 faces north (-Z); 180 faces south (+Z). |
 | `bombsites.a`, `bombsites.b` | Plant rectangles `{minx, maxx, minz, maxz}`. |
 | `buyzones.raiders`, `buyzones.wardens` | Buy rectangles; spawn rooms only. |
 | `callouts` | `{name, rect:{minx, maxx, minz, maxz}}` for HUD location text and radar/grenade callouts. Specific callouts are listed first (`Center Crates`, `Long Doors`, `Window`, `Ticket`, `Market`) so first-match lookup resolves overlapping rectangles; the base callouts follow. |
