@@ -1,0 +1,2332 @@
+# Review package: a9e980a..e8be989
+
+## Commits
+commit e8be98919ea59ff91fd2343ab6ce19e5a6712986
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 21:33:44 2026 +0700
+
+    feat: add grenades utility effects and spotted radar logic
+
+## Files changed
+ internal/game/grenade.go      | 355 +++++++++++++++++++++++++++++
+ internal/game/grenade_test.go | 231 +++++++++++++++++++
+ internal/game/round.go        |   6 +
+ internal/game/sim.go          | 103 +++++----
+ internal/game/spotted.go      | 120 ++++++++++
+ internal/game/spotted_test.go | 170 ++++++++++++++
+ internal/game/utility.go      | 409 ++++++++++++++++++++++++++++++++++
+ internal/game/utility_test.go | 507 ++++++++++++++++++++++++++++++++++++++++++
+ internal/game/weapon.go       |  28 ++-
+ 9 files changed, 1877 insertions(+), 52 deletions(-)
+
+## Diff
+diff --git a/internal/game/grenade.go b/internal/game/grenade.go
+new file mode 100644
+index 0000000..54bb758
+--- /dev/null
++++ b/internal/game/grenade.go
+@@ -0,0 +1,355 @@
++package game
++
++import (
++	"math"
++	"sort"
++)
++
++// Grenade physics constants. A thrown grenade is a 4 u sphere integrated in
++// deterministic substeps at 64 Hz.
++const (
++	GrenadeRadius       = 4.0
++	projectileSubsteps  = 4
++	bounceEventMinSpeed = 10.0 // |normal speed| above this emits EvGrenadeBounce
++	grenadeRestSpeed    = 6.0
++	// fireAirFuseSeconds is the safety air burst for firebomb/incendiary
++	// (their data fuse is 0 because they ignite on ground contact).
++	fireAirFuseSeconds = 3.0
++	// defaultThrowSpeed / defaultUnderhandSpeed are fallbacks if data is empty.
++	defaultThrowSpeed     = 750.0
++	defaultUnderhandSpeed = 450.0
++)
++
++// ProjectileState is one live thrown grenade. Exported for snapshots (Task 10).
++// StartTick/EndTick fence the fuse; EndTick is 0 only for a projectile with no
++// fuse at all (never produced by throw: fire grenades use an air-burst tick).
++type ProjectileState struct {
++	ID        uint32
++	Kind      string // grenade id: frag, flashbang, smoke, firebomb, incendiary
++	Pos       Vec3
++	Vel       Vec3
++	Owner     PlayerID
++	StartTick uint32
++	EndTick   uint32
++	Radius    float64
++	Grounded  bool
++	Resting   bool
++}
++
++// Projectiles returns a copy of the live projectiles in ID order.
++func (s *Sim) Projectiles() []ProjectileState {
++	if len(s.projectiles) == 0 {
++		return nil
++	}
++	out := make([]ProjectileState, len(s.projectiles))
++	copy(out, s.projectiles)
++	return out
++}
++
++// ownedGrenadeIDs returns the player's owned grenade ids sorted
++// deterministically (the "charge" pseudo-entry is never throwable).
++func (s *Sim) ownedGrenadeIDs(p *Player) []string {
++	if p == nil || len(p.Loadout.Grenades) == 0 {
++		return nil
++	}
++	ids := make([]string, 0, len(p.Loadout.Grenades))
++	for id, n := range p.Loadout.Grenades {
++		if n <= 0 || id == "charge" {
++			continue
++		}
++		if s.data != nil {
++			if _, ok := s.data.Grenades[id]; !ok {
++				continue
++			}
++		}
++		ids = append(ids, id)
++	}
++	sort.Strings(ids)
++	return ids
++}
++
++// slotAvailable reports whether the player has anything in the given slot.
++func (s *Sim) slotAvailable(p *Player, slot uint8) bool {
++	switch slot {
++	case SlotPrimary:
++		return p.Loadout.Primary != ""
++	case SlotSecondary:
++		return p.Loadout.Secondary != ""
++	case SlotBlade:
++		return p.Loadout.HasBlade
++	case SlotGrenade:
++		return len(s.ownedGrenadeIDs(p)) > 0
++	case SlotCharge:
++		return p.Loadout.HasBomb
++	}
++	return false
++}
++
++// cancelWeaponState clears transient firing state when a weapon is holstered.
++func cancelWeaponState(w *WeaponInstance) {
++	if w == nil {
++		return
++	}
++	w.Reloading = false
++	w.ReloadEndTick = 0
++	w.Scoped = false
++	w.ZoomLevel = 0
++	w.ZoomEndTick = 0
++	w.BurstLeft = 0
++}
++
++// selectGrenadeSlot enters slot 4 (picking the first owned grenade type) or,
++// when cycle is true and the slot is already active, cycles to the next owned
++// type in sorted order and wraps.
++func (s *Sim) selectGrenadeSlot(p *Player, cycle bool) []Event {
++	ids := s.ownedGrenadeIDs(p)
++	if len(ids) == 0 {
++		return nil
++	}
++	if p.ActiveSlot != SlotGrenade {
++		cancelWeaponState(s.ActiveWeapon(p))
++		p.PrevSlot = p.ActiveSlot
++		p.ActiveSlot = SlotGrenade
++		p.ActiveGrenade = ids[0]
++		return []Event{{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: ids[0]}}
++	}
++	if !cycle {
++		return nil
++	}
++	idx := -1
++	for i, id := range ids {
++		if id == p.ActiveGrenade {
++			idx = i
++			break
++		}
++	}
++	if idx < 0 {
++		p.ActiveGrenade = ids[0]
++		return []Event{{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: ids[0]}}
++	}
++	next := ids[(idx+1)%len(ids)]
++	if next == p.ActiveGrenade {
++		return nil
++	}
++	p.ActiveGrenade = next
++	return []Event{{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: next}}
++}
++
++// restoreAfterGrenade clears the active grenade and selects the slot held
++// before slot 4, falling back to pistol, blade, primary, then Charge.
++func (s *Sim) restoreAfterGrenade(p *Player) []Event {
++	prev := p.PrevSlot
++	p.PrevSlot = 0
++	p.ActiveGrenade = ""
++	for _, slot := range []uint8{prev, SlotSecondary, SlotBlade, SlotPrimary, SlotCharge} {
++		if slot < SlotPrimary || slot > SlotCharge || slot == SlotGrenade {
++			continue
++		}
++		if !s.slotAvailable(p, slot) {
++			continue
++		}
++		if evs := s.selectSlot(p, slot); len(evs) > 0 {
++			return evs
++		}
++	}
++	p.ActiveSlot = 0
++	return nil
++}
++
++// handleGrenadeInput runs slot 4 controls: BtnCycleGrenade cycles owned types
++// and edge-triggered BtnFire (full) / BtnAlt (underhand) throws the active one.
++func (s *Sim) handleGrenadeInput(p *Player, in Input) []Event {
++	if p.ActiveGrenade == "" || p.Loadout.Grenades[p.ActiveGrenade] <= 0 {
++		return s.restoreAfterGrenade(p)
++	}
++	var evs []Event
++	if in.Buttons&BtnCycleGrenade != 0 && p.prevButtons&BtnCycleGrenade == 0 {
++		evs = append(evs, s.selectGrenadeSlot(p, true)...)
++	}
++	fire := in.Buttons&BtnFire != 0 && p.prevButtons&BtnFire == 0
++	alt := in.Buttons&BtnAlt != 0 && p.prevButtons&BtnAlt == 0
++	switch {
++	case fire:
++		evs = append(evs, s.throwGrenade(p, false)...)
++	case alt:
++		evs = append(evs, s.throwGrenade(p, true)...)
++	}
++	return evs
++}
++
++// throwGrenade spawns a projectile at the eye with a small forward offset.
++// Its velocity is the aim direction times the data throw speed plus 50% of the
++// player's velocity. Throwing consumes one grenade and holsters back to the
++// previous weapon.
++func (s *Sim) throwGrenade(p *Player, underhand bool) []Event {
++	kind := p.ActiveGrenade
++	if s.data == nil || kind == "" {
++		return nil
++	}
++	count := p.Loadout.Grenades[kind]
++	if count <= 0 {
++		return nil
++	}
++	def, ok := s.data.Grenades[kind]
++	if !ok {
++		return nil
++	}
++	speed := def.Spec.ThrowSpeed
++	var flags uint8
++	if underhand {
++		speed = def.Spec.UnderhandSpeed
++		flags = FlagUnderhand
++	}
++	if speed <= 0 {
++		if underhand {
++			speed = defaultUnderhandSpeed
++		} else {
++			speed = defaultThrowSpeed
++		}
++	}
++	dir := dirFromAngles(p.Yaw, clampF(p.Pitch, -89, 89))
++	origin := p.Move.Pos.Add(Vec3{Y: EyeHeight(p.Move.DuckFrac)}).Add(dir.Mul(8))
++	vel := dir.Mul(speed).Add(p.Move.Vel.Mul(0.5))
++	fuse := def.Spec.FuseSeconds
++	if fuse <= 0 {
++		fuse = fireAirFuseSeconds
++	}
++	s.nextProjectileID++
++	id := s.nextProjectileID
++	s.projectiles = append(s.projectiles, ProjectileState{
++		ID: id, Kind: kind, Pos: origin, Vel: vel, Owner: p.ID,
++		StartTick: s.tick, EndTick: s.tick + uint32(ticksFor(fuse)), Radius: GrenadeRadius,
++	})
++	p.Loadout.Grenades[kind] = count - 1
++	if p.Loadout.Grenades[kind] <= 0 {
++		delete(p.Loadout.Grenades, kind)
++	}
++	evs := []Event{{
++		Type: EvGrenadeThrown, Actor: p.ID, Pos: origin, Dir: dir,
++		Weapon: kind, Value: int32(id), Flags: flags,
++	}}
++	return append(evs, s.restoreAfterGrenade(p)...)
++}
++
++// stepProjectiles advances all live projectiles and detonates expired fuses.
++func (s *Sim) stepProjectiles() []Event {
++	var evs []Event
++	kept := s.projectiles[:0]
++	for i := range s.projectiles {
++		pr := s.projectiles[i]
++		var pevs []Event
++		var ignited bool
++		pr, pevs, ignited = s.advanceProjectile(pr)
++		evs = append(evs, pevs...)
++		if ignited {
++			continue
++		}
++		if pr.EndTick != 0 && s.tick >= pr.EndTick {
++			evs = append(evs, s.detonateProjectile(pr)...)
++			continue
++		}
++		kept = append(kept, pr)
++	}
++	for i := len(kept); i < len(s.projectiles); i++ {
++		s.projectiles[i] = ProjectileState{}
++	}
++	s.projectiles = kept
++	return evs
++}
++
++// groundBounceFriction scales the tangential velocity of a bouncing sphere
++// by (1 - friction) for a floor contact.
++func groundBounceFriction(v, n Vec3, friction float64) Vec3 {
++	if friction <= 0 {
++		return v
++	}
++	vn := v.Dot(n)
++	tangent := v.Sub(n.Mul(vn))
++	return n.Mul(vn).Add(tangent.Mul(clampF(1-friction, 0, 1)))
++}
++
++// rollingFriction bleeds horizontal speed while the sphere rolls on the ground.
++func rollingFriction(v Vec3, friction float64) Vec3 {
++	if friction <= 0 {
++		return v
++	}
++	factor := math.Pow(clampF(1-friction, 1e-4, 1), 4*TickDT)
++	return Vec3{X: v.X * factor, Y: v.Y, Z: v.Z * factor}
++}
++
++// advanceProjectile integrates one tick of sphere physics: gravity, swept
++// World.Raycast collision (so thin walls never tunnel), restitution bounce
++// with EvGrenadeBounce, and floor friction until the sphere rests. Fire
++// grenades ignite on their first ground contact (ignited=true).
++func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, bool) {
++	if pr.Resting {
++		return pr, nil, false
++	}
++	spec := s.grenadeSpec(pr.Kind)
++	restitution := spec.Restitution
++	if restitution < 0 {
++		restitution = 0
++	}
++	friction := spec.Friction
++	dtSub := TickDT / projectileSubsteps
++	var evs []Event
++	fireKind := pr.Kind == "firebomb" || pr.Kind == "incendiary"
++
++	for sub := 0; sub < projectileSubsteps; sub++ {
++		pr.Vel.Y -= Gravity * dtSub
++		disp := pr.Vel.Mul(dtSub)
++		dist := disp.Len()
++		if dist <= 1e-12 {
++			continue
++		}
++		dir := disp.Mul(1 / dist)
++		hitGround := false
++		if s.world != nil {
++			if hit, ok := s.world.Raycast(pr.Pos, dir, dist+pr.Radius); ok {
++				contact := hit.T - pr.Radius
++				if contact < 0 {
++					contact = 0
++				}
++				if contact <= dist+1e-9 {
++					pr.Pos = pr.Pos.Add(dir.Mul(contact))
++					n := hit.Normal
++					if n.Len() == 0 {
++						n = dir.Mul(-1)
++					}
++					vn := pr.Vel.Dot(n)
++					if vn < 0 {
++						if -vn > bounceEventMinSpeed {
++							pr.Vel = pr.Vel.Sub(n.Mul((1 + restitution) * vn))
++							if n.Y > 0.5 {
++								pr.Vel = groundBounceFriction(pr.Vel, n, friction)
++							}
++							evs = append(evs, Event{
++								Type: EvGrenadeBounce, Actor: pr.Owner, Pos: pr.Pos, Pos2: n,
++								Dir: pr.Vel, Weapon: pr.Kind, Value: int32(pr.ID),
++							})
++						} else {
++							pr.Vel = pr.Vel.Sub(n.Mul(vn))
++						}
++					}
++					hitGround = n.Y > 0.5
++					pr.Grounded = hitGround
++					if fireKind && hitGround {
++						return pr, append(evs, s.igniteFire(hit.Point, pr.Kind, pr.Owner)...), true
++					}
++					continue
++				}
++			}
++		}
++		pr.Pos = pr.Pos.Add(disp)
++		pr.Grounded = false
++	}
++
++	if pr.Grounded {
++		pr.Vel = rollingFriction(pr.Vel, friction)
++		if pr.Vel.Len2D() <= grenadeRestSpeed && math.Abs(pr.Vel.Y) <= grenadeRestSpeed {
++			pr.Vel = Vec3{}
++			pr.Resting = true
++		}
++	}
++	return pr, evs, false
++}
+diff --git a/internal/game/grenade_test.go b/internal/game/grenade_test.go
+new file mode 100644
+index 0000000..525a44a
+--- /dev/null
++++ b/internal/game/grenade_test.go
+@@ -0,0 +1,231 @@
++package game
++
++import (
++	"errors"
++	"math"
++	"testing"
++)
++
++func TestThrowModesAndBounce(t *testing.T) {
++	// Thin 8 u wall ahead of the thrower at x=1000: a fast grenade must not
++	// tunnel through it.
++	thin := Solid{ID: "thin", Kind: "box", Min: Vec3{X: 1000, Y: 0, Z: -100}, Max: Vec3{X: 1008, Y: 400, Z: 100}, Material: "concrete", Thickness: 8}
++	s, _ := newArenaSimWorld(t, arenaWorld(thin), nil)
++	r, _ := startLive(t, s, 1, 1)
++	// Long fuse so the projectile can bounce and settle before detonating.
++	d := s.data.Grenades["smoke"]
++	d.Spec.FuseSeconds = 20
++	s.data.Grenades["smoke"] = d
++	p := s.Player(r[0])
++	p.Move.Pos = Vec3{X: 900, Y: 0, Z: 0}
++	p.Yaw = 270 // faces +X
++	p.Pitch = 0
++	p.Loadout.Grenades = map[string]int{"smoke": 2}
++
++	// Full throw (BtnFire) inherits 50% of the thrower's velocity.
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: 270, Slot: SlotGrenade}})
++	p.Move.Vel = Vec3{X: 100}
++	evs := s.Step(map[PlayerID]Input{p.ID: {Yaw: 270, Buttons: BtnFire}})
++	thrown, ok := findEvent(evs, EvGrenadeThrown)
++	if !ok {
++		t.Fatalf("full throw: no EvGrenadeThrown")
++	}
++	if thrown.Flags&FlagUnderhand != 0 {
++		t.Errorf("full throw set FlagUnderhand")
++	}
++	if p.ActiveSlot != SlotSecondary || p.ActiveGrenade != "" {
++		t.Errorf("after throw slot=%d grenade=%q, want secondary and empty", p.ActiveSlot, p.ActiveGrenade)
++	}
++	projs := s.Projectiles()
++	if len(projs) != 1 || projs[0].Kind != "smoke" {
++		t.Fatalf("projectiles = %+v, want one smoke", projs)
++	}
++	full := projs[0]
++	wantFullVX := 750.0 + 50.0
++	if math.Abs(full.Vel.X-wantFullVX) > 1e-6 {
++		t.Errorf("full throw vx = %v, want %v (throwSpeed + 50%% player vel)", full.Vel.X, wantFullVX)
++	}
++	if full.Vel.Y > 0 {
++		t.Errorf("full throw vy = %v, want <= 0 for level pitch after gravity", full.Vel.Y)
++	}
++
++	// Underhand throw (BtnAlt) uses underhandSpeed and sets FlagUnderhand.
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: 270, Slot: SlotGrenade}})
++	p.Move.Vel = Vec3{X: 100}
++	evs = s.Step(map[PlayerID]Input{p.ID: {Yaw: 270, Buttons: BtnAlt}})
++	thrown, ok = findEvent(evs, EvGrenadeThrown)
++	if !ok {
++		t.Fatalf("underhand throw: no EvGrenadeThrown")
++	}
++	if thrown.Flags&FlagUnderhand == 0 {
++		t.Errorf("underhand throw missing FlagUnderhand")
++	}
++	projs = s.Projectiles()
++	if len(projs) != 2 {
++		t.Fatalf("projectiles = %d, want 2", len(projs))
++	}
++	under := projs[1]
++	wantUnderVX := 450.0 + 50.0
++	if math.Abs(under.Vel.X-wantUnderVX) > 1e-6 {
++		t.Errorf("underhand vx = %v, want %v", under.Vel.X, wantUnderVX)
++	}
++	if full.Vel.X <= under.Vel.X {
++		t.Errorf("full throw speed %v not > underhand %v", full.Vel.X, under.Vel.X)
++	}
++	if p.ActiveSlot != SlotSecondary || p.ActiveGrenade != "" {
++		t.Errorf("after underhand throw slot=%d grenade=%q, want secondary and empty", p.ActiveSlot, p.ActiveGrenade)
++	}
++
++	// Watch the full-throw projectile bounce off the thin wall and settle.
++	const rest = 4.0
++	bound := 1000.0 - rest + 0.5
++	var bounce Event
++	bounced := false
++	rested := false
++	for i := 0; i < 500; i++ {
++		evs = s.Step(nil)
++		for _, e := range evs {
++			if e.Type == EvGrenadeBounce && e.Value == int32(full.ID) && !bounced {
++				bounce, bounced = e, true
++			}
++		}
++		var target *ProjectileState
++		for _, pr := range s.Projectiles() {
++			if pr.ID == full.ID {
++				cp := pr
++				target = &cp
++			}
++		}
++		if target == nil {
++			t.Fatalf("tick %d: full-throw projectile vanished before fuse", i)
++		}
++		if target.Pos.X > bound {
++			t.Fatalf("tick %d: projectile tunneled to x=%v (wall face at 1000, radius 4)", i, target.Pos.X)
++		}
++		if target.Resting {
++			rested = true
++			if target.Vel.Len() > 1e-6 {
++				t.Errorf("resting projectile still has velocity %+v", target.Vel)
++			}
++			break
++		}
++	}
++	if !bounced {
++		t.Fatalf("no EvGrenadeBounce for projectile %d", full.ID)
++	}
++	if math.Abs(bounce.Pos.X-(1000-rest)) > 1.0 {
++		t.Errorf("bounce point x = %v, want ~%v", bounce.Pos.X, 1000-rest)
++	}
++	restitution := 0.55
++	wantAfter := -wantFullVX * restitution
++	if math.Abs(bounce.Dir.X-wantAfter) > 1.0 {
++		t.Errorf("post-bounce vx = %v, want %v (restitution %v)", bounce.Dir.X, wantAfter, restitution)
++	}
++	if bounce.Pos2.X > -0.9 {
++		t.Errorf("bounce normal = %+v, want -X wall normal", bounce.Pos2)
++	}
++	if !rested {
++		t.Errorf("projectile did not come to rest within 500 ticks")
++	}
++}
++
++func TestGrenadeInventoryAndCap(t *testing.T) {
++	s, _ := newArenaSim(t, nil)
++	r, _ := startLive(t, s, 1, 1)
++	p := s.Player(r[0])
++	p.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++	p.Loadout.Grenades = map[string]int{"frag": 2, "smoke": 1, "flashbang": 1}
++
++	// Slot 4 selects the first owned grenade type (sorted: flashbang).
++	evs := s.Step(map[PlayerID]Input{p.ID: {Slot: SlotGrenade}})
++	if p.ActiveSlot != SlotGrenade || p.ActiveGrenade != "flashbang" {
++		t.Fatalf("slot 4: slot=%d grenade=%q, want grenade flashbang", p.ActiveSlot, p.ActiveGrenade)
++	}
++	if sw, ok := findEvent(evs, EvSwitch); !ok || sw.Weapon != "flashbang" {
++		t.Errorf("slot 4 EvSwitch = %+v/%v, want flashbang", sw, ok)
++	}
++
++	// BtnCycleGrenade cycles through owned types in sorted order and wraps.
++	wantOrder := []string{"frag", "smoke", "flashbang"}
++	for _, want := range wantOrder {
++		s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw)}})
++		evs = s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Buttons: BtnCycleGrenade}})
++		if p.ActiveGrenade != want {
++			t.Fatalf("cycle: grenade=%q, want %q", p.ActiveGrenade, want)
++		}
++		if sw, ok := findEvent(evs, EvSwitch); !ok || sw.Weapon != want {
++			t.Errorf("cycle EvSwitch = %+v/%v, want %s", sw, ok, want)
++		}
++	}
++
++	// Throw the active flashbang: count 1 -> removed, back to previous slot.
++	evs = s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Buttons: BtnFire}})
++	if _, ok := findEvent(evs, EvGrenadeThrown); !ok {
++		t.Fatalf("throw: no EvGrenadeThrown")
++	}
++	if _, ok := p.Loadout.Grenades["flashbang"]; ok {
++		t.Errorf("flashbang count should be removed at zero, got %v", p.Loadout.Grenades)
++	}
++	if p.ActiveSlot != SlotSecondary || p.ActiveGrenade != "" {
++		t.Errorf("after throw slot=%d grenade=%q, want secondary/empty", p.ActiveSlot, p.ActiveGrenade)
++	}
++
++	// Select slot 4 again -> frag (first sorted), throw one of two -> count 1.
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Slot: SlotGrenade}})
++	if p.ActiveGrenade != "frag" {
++		t.Fatalf("reselect: grenade=%q, want frag", p.ActiveGrenade)
++	}
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw)}})
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Buttons: BtnFire}})
++	if p.Loadout.Grenades["frag"] != 1 {
++		t.Errorf("frag count = %d, want 1", p.Loadout.Grenades["frag"])
++	}
++	if p.ActiveSlot != SlotSecondary || p.ActiveGrenade != "" {
++		t.Errorf("after frag throw slot=%d grenade=%q, want secondary/empty", p.ActiveSlot, p.ActiveGrenade)
++	}
++	// Second frag throw removes the type.
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Slot: SlotGrenade}})
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw)}})
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Buttons: BtnFire}})
++	if _, ok := p.Loadout.Grenades["frag"]; ok {
++		t.Errorf("frag should be removed after last throw, got %v", p.Loadout.Grenades)
++	}
++	// Slot 4 now picks smoke.
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Slot: SlotGrenade}})
++	if p.ActiveSlot != SlotGrenade || p.ActiveGrenade != "smoke" {
++		t.Errorf("reselect after frag exhausted: slot=%d grenade=%q, want smoke", p.ActiveSlot, p.ActiveGrenade)
++	}
++
++	// Cannot throw without a grenade: slot 4 is a no-op and BtnFire throws none.
++	p.Loadout.Grenades = map[string]int{}
++	p.ActiveGrenade = ""
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Slot: SlotSecondary}})
++	before := len(s.Projectiles())
++	evs = s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Slot: SlotGrenade, Buttons: BtnFire}})
++	if hasEvent(evs, EvGrenadeThrown) {
++		t.Errorf("threw a grenade with an empty inventory")
++	}
++	if len(s.Projectiles()) != before {
++		t.Errorf("projectiles changed from %d to %d with empty inventory", before, len(s.Projectiles()))
++	}
++	if p.ActiveSlot == SlotGrenade {
++		t.Errorf("empty inventory still selected grenade slot")
++	}
++
++	// Cart cap: max 4 grenades total, max 2 flashbangs (buy window, siesta).
++	bs, _ := newTestSim(t, nil)
++	br, _ := startFreeze(t, bs, 1, 1)
++	bp := bs.Player(br[0])
++	bp.Money = 16000
++	for _, item := range []string{"flashbang", "flashbang", "frag", "smoke"} {
++		if err := bs.Buy(br[0], item); err != nil {
++			t.Fatalf("Buy %s: %v", item, err)
++		}
++	}
++	if err := bs.Buy(br[0], "smoke"); !errors.Is(err, ErrGrenadeLimit) {
++		t.Errorf("5th grenade err = %v, want ErrGrenadeLimit", err)
++	}
++	if err := bs.Buy(br[0], "flashbang"); !errors.Is(err, ErrGrenadeLimit) {
++		t.Errorf("3rd flashbang err = %v, want ErrGrenadeLimit", err)
++	}
++}
+diff --git a/internal/game/round.go b/internal/game/round.go
+index d6a6eda..5808996 100644
+--- a/internal/game/round.go
++++ b/internal/game/round.go
+@@ -4,20 +4,21 @@ package game
+ func (s *Sim) startMatch() []Event {
+ 	s.scoreRaiders, s.scoreWardens = 0, 0
+ 	s.lossStreak = [3]int{}
+ 	s.roundsPlayed = 0
+ 	s.swapped = false
+ 	s.roundWinner = 0
+ 	s.bombPlanted = false
+ 	s.exploding = false
+ 	s.Bomb = BombInfo{}
+ 	s.Drops = nil
++	s.clearUtility()
+ 	for _, id := range s.sortedIDs() {
+ 		p := s.players[id]
+ 		s.resetPlayerFull(p)
+ 		p.Ready = false
+ 	}
+ 	s.assignCharge()
+ 	s.phase = PhaseFreeze
+ 	s.phaseTicks = 0
+ 	return []Event{{Type: EvRoundStart}}
+ }
+@@ -78,34 +79,37 @@ func (s *Sim) startNextRound() []Event {
+ // resetRound respawns everyone at their team spawn. Survivors keep their
+ // weapons, remaining armor, grenades, kit and Charge with full magazines and
+ // reserve; dead players fall back to the default pistol and blade. Ammo refill
+ // rebuilds every kept weapon runtime full.
+ func (s *Sim) resetRound() {
+ 	s.Bomb = BombInfo{}
+ 	s.bombPlanted = false
+ 	s.roundWinner = 0
+ 	s.exploding = false
+ 	s.Drops = nil
++	s.clearUtility()
+ 	for _, id := range s.sortedIDs() {
+ 		p := s.players[id]
+ 		if !p.Alive {
+ 			s.giveDefaultLoadout(p) // rebuilds fresh default weapons
+ 			p.Armor = 0
+ 			p.Helmet = false
+ 		} else {
+ 			s.rebuildWeapons(p) // survivors keep loadout, full mag/reserve
+ 		}
+ 		p.Alive = true
+ 		p.Health = 100
+ 		s.placeAtSpawn(p)
+ 		p.Pitch = 0
+ 		p.prevButtons = 0
++		p.ActiveGrenade = ""
++		p.PrevSlot = 0
+ 		switch {
+ 		case p.Loadout.Primary != "":
+ 			p.ActiveSlot = SlotPrimary
+ 		case p.Loadout.Secondary != "":
+ 			p.ActiveSlot = SlotSecondary
+ 		default:
+ 			p.ActiveSlot = SlotBlade
+ 		}
+ 	}
+ 	s.assignCharge()
+@@ -154,40 +158,42 @@ func (s *Sim) halftimeReset() {
+ 	}
+ 	s.scoreRaiders, s.scoreWardens = s.scoreWardens, s.scoreRaiders
+ 	s.lossStreak = [3]int{}
+ 	s.swapped = true
+ 	s.reindexTeams()
+ 	s.Bomb = BombInfo{}
+ 	s.bombPlanted = false
+ 	s.roundWinner = 0
+ 	s.exploding = false
+ 	s.Drops = nil
++	s.clearUtility()
+ 	for _, id := range s.sortedIDs() {
+ 		s.resetPlayerFull(s.players[id])
+ 	}
+ 	s.assignCharge()
+ }
+ 
+ // returnToLobby ends a finished match: teams are kept, scores and loadouts
+ // reset and everyone is unready so a rematch can start.
+ func (s *Sim) returnToLobby() {
+ 	s.phase = PhaseLobby
+ 	s.phaseTicks = 0
+ 	s.scoreRaiders, s.scoreWardens = 0, 0
+ 	s.lossStreak = [3]int{}
+ 	s.roundsPlayed = 0
+ 	s.swapped = false
+ 	s.roundWinner = 0
+ 	s.exploding = false
+ 	s.Bomb = BombInfo{}
+ 	s.bombPlanted = false
+ 	s.Drops = nil
++	s.clearUtility()
+ 	s.reindexTeams()
+ 	for _, id := range s.sortedIDs() {
+ 		p := s.players[id]
+ 		s.resetPlayerFull(p)
+ 		p.Ready = false
+ 	}
+ }
+ 
+ // checkElimination ends a live round when a team is wiped. All Raiders dead
+ // only loses the round when the Charge is not planted.
+diff --git a/internal/game/sim.go b/internal/game/sim.go
+index 0a4a721..dc53b92 100644
+--- a/internal/game/sim.go
++++ b/internal/game/sim.go
+@@ -92,39 +92,43 @@ type Loadout struct {
+ 	Primary   string
+ 	Secondary string
+ 	HasBlade  bool
+ 	DefuseKit bool
+ 	HasBomb   bool
+ 	Grenades  map[string]int
+ }
+ 
+ // Player is the authoritative per-player state.
+ type Player struct {
+-	ID          PlayerID
+-	Name        string
+-	Team        Team
+-	Slot        int
+-	Connected   bool
+-	Ready       bool
+-	Host        bool
+-	Alive       bool
+-	Move        MoveState
+-	Yaw         float64
+-	Pitch       float64
+-	Health      int
+-	Armor       int
+-	Helmet      bool
+-	Money       int
+-	Loadout     Loadout
+-	ActiveSlot  uint8
+-	Weapons     map[string]*WeaponInstance
+-	prevButtons uint32
++	ID         PlayerID
++	Name       string
++	Team       Team
++	Slot       int
++	Connected  bool
++	Ready      bool
++	Host       bool
++	Alive      bool
++	Move       MoveState
++	Yaw        float64
++	Pitch      float64
++	Health     int
++	Armor      int
++	Helmet     bool
++	Money      int
++	Loadout    Loadout
++	ActiveSlot uint8
++	// ActiveGrenade is the owned grenade id selected while ActiveSlot is
++	// SlotGrenade; PrevSlot is the weapon slot restored after a throw.
++	ActiveGrenade string
++	PrevSlot      uint8
++	Weapons       map[string]*WeaponInstance
++	prevButtons   uint32
+ }
+ 
+ type EventType uint8
+ 
+ const (
+ 	EvShot EventType = iota
+ 	EvImpact
+ 	EvDryFire
+ 	EvReloadStart
+ 	EvReloadEnd
+@@ -158,33 +162,37 @@ const (
+ 	EvPickup
+ 	EvDrop
+ )
+ 
+ // Event flags. Bit 0 = headshot (FlagHeadshot); bits 1 and 2 are FlagSilenced
+ // and FlagUnderhand in combat.go.
+ const FlagHeadshot uint8 = 1 << 0
+ 
+ // Event is one discrete simulation event. Value carries the team for
+ // round/match events, the money amount for buy/sell/kill, damage for hits,
+-// zoom level for EvZoom and 1/0 for the burst toggle on EvSwitch. Dir is the
+-// aim direction of EvShot; Group is the body region of a player hit.
++// zoom level for EvZoom, 1/0 for the burst toggle on EvSwitch, the projectile
++// / smoke / fire ID for utility events and blind ticks for EvFlash. Dir is the
++// aim/throw direction of EvShot/EvGrenadeThrown and the post-bounce velocity
++// on EvGrenadeBounce; Group is the body region of a player hit; Radius is the
++// effect radius on EvExplosion/EvFlash/EvSmoke*/EvFire* (0 elsewhere).
+ type Event struct {
+ 	Type   EventType
+ 	Actor  PlayerID
+ 	Target PlayerID
+ 	Pos    Vec3
+ 	Pos2   Vec3
+ 	Weapon string
+ 	Value  int32
+ 	Flags  uint8
+ 	Dir    Vec3
+ 	Group  HitGroup
++	Radius float64
+ }
+ 
+ var (
+ 	ErrNotEnoughMoney = errors.New("not enough money")
+ 	ErrBuyClosed      = errors.New("buy window closed")
+ 	ErrNotInBuyZone   = errors.New("not in own buy zone")
+ 	ErrNotAllowed     = errors.New("not allowed")
+ 	ErrAlreadyOwned   = errors.New("already owned")
+ 	ErrGrenadeLimit   = errors.New("grenade limit reached")
+ 	ErrNotOwned       = errors.New("not owned")
+@@ -232,40 +240,47 @@ type BombInfo struct {
+ 	Carrier     PlayerID
+ 	Planter     PlayerID
+ 	Defuser     PlayerID
+ 	TicksLeft   int
+ 	PlantTicks  int
+ 	DefuseTicks int
+ }
+ 
+ // Sim is the authoritative fixed-step game simulation.
+ type Sim struct {
+-	world        *World
+-	data         *GameData
+-	cfg          MatchConfig
+-	tick         uint32
+-	phase        Phase
+-	phaseTicks   int
+-	players      map[PlayerID]*Player
+-	nextID       PlayerID
+-	scoreRaiders int
+-	scoreWardens int
+-	lossStreak   [3]int
+-	roundsPlayed int
+-	swapped      bool
+-	roundWinner  Team
+-	exploding    bool
+-	Bomb         BombInfo
+-	bombPlanted  bool // Charge was planted during the current round
+-	pending      []Event
+-	Drops        []DroppedWeapon
+-	history      [HistoryTicks]historyFrame
++	world            *World
++	data             *GameData
++	cfg              MatchConfig
++	tick             uint32
++	phase            Phase
++	phaseTicks       int
++	players          map[PlayerID]*Player
++	nextID           PlayerID
++	scoreRaiders     int
++	scoreWardens     int
++	lossStreak       [3]int
++	roundsPlayed     int
++	swapped          bool
++	roundWinner      Team
++	exploding        bool
++	Bomb             BombInfo
++	bombPlanted      bool // Charge was planted during the current round
++	pending          []Event
++	Drops            []DroppedWeapon
++	history          [HistoryTicks]historyFrame
++	projectiles      []ProjectileState
++	smokes           []SmokeState
++	fires            []FireState
++	nextProjectileID uint32
++	nextSmokeID      uint32
++	nextFireID       uint32
++	spottedUntil     map[PlayerID]map[Team]uint32
+ }
+ 
+ func NewSim(w *World, data *GameData, cfg MatchConfig) *Sim {
+ 	def := DefaultMatchConfig()
+ 	if cfg.FirstTo != 5 && cfg.FirstTo != 8 && cfg.FirstTo != 13 {
+ 		cfg.FirstTo = def.FirstTo
+ 	}
+ 	for _, f := range []struct {
+ 		dst *float64
+ 		def float64
+@@ -407,20 +422,22 @@ func (s *Sim) placeAtSpawn(p *Player) {
+ // resetPlayerFull puts a player back to the fresh-match default loadout,
+ // start money, full health and team spawn.
+ func (s *Sim) resetPlayerFull(p *Player) {
+ 	s.giveDefaultLoadout(p)
+ 	p.Alive = true
+ 	p.Health = 100
+ 	p.Armor = 0
+ 	p.Helmet = false
+ 	p.Money = s.data.Economy.StartMoney
+ 	p.ActiveSlot = SlotSecondary
++	p.ActiveGrenade = ""
++	p.PrevSlot = 0
+ 	p.Pitch = 0
+ 	p.prevButtons = 0
+ 	s.placeAtSpawn(p)
+ }
+ 
+ // AddPlayer adds a player in the lobby, auto-balancing onto the smaller team.
+ // A valid team is honoured on ties or when that team is the smaller one; team
+ // 0 picks Raiders on a tie. Returns 0 when both teams are full (10 players).
+ func (s *Sim) AddPlayer(name string, team Team) PlayerID {
+ 	r, w := s.teamCounts()
+@@ -616,20 +633,21 @@ func (s *Sim) Step(inputs map[PlayerID]Input) []Event {
+ 		s.phaseTicks++
+ 		if s.phaseTicks >= ticksFor(s.cfg.RoundEndDelay) {
+ 			evs = append(evs, s.afterRoundEnd()...)
+ 		}
+ 	case PhaseMatchEnd:
+ 		s.phaseTicks++
+ 		if s.phaseTicks >= ticksFor(s.cfg.RoundEndDelay) {
+ 			s.returnToLobby()
+ 		}
+ 	}
++	s.ComputeSpotted()
+ 	s.RecordHistory(s.tick)
+ 	return evs
+ }
+ 
+ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
+ 	s.phaseTicks++
+ 	var evs []Event
+ 	ids := s.sortedIDs()
+ 	plantedThisTick := false
+ 
+@@ -727,20 +745,23 @@ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
+ 
+ 		if locked || defusing {
+ 			p.prevButtons = in.Buttons
+ 			continue
+ 		}
+ 		evs = append(evs, s.stepWeapon(p, in)...)
+ 		evs = append(evs, s.movePlayer(p, in)...)
+ 		p.prevButtons = in.Buttons
+ 	}
+ 
++	// Grenade projectiles, smokes and fire pools advance after player actions.
++	evs = append(evs, s.stepUtility()...)
++
+ 	// Planted Charge countdown and explosion.
+ 	if s.Bomb.Phase == BombPlanted && !plantedThisTick {
+ 		s.Bomb.TicksLeft--
+ 		if s.Bomb.TicksLeft <= 0 {
+ 			evs = append(evs, s.explodeBomb(ids)...)
+ 			return evs
+ 		}
+ 	}
+ 
+ 	evs = append(evs, s.checkElimination()...)
+diff --git a/internal/game/spotted.go b/internal/game/spotted.go
+new file mode 100644
+index 0000000..fbddb5f
+--- /dev/null
++++ b/internal/game/spotted.go
+@@ -0,0 +1,120 @@
++package game
++
++import (
++	"math"
++	"sort"
++)
++
++// Spotting constants.
++const (
++	// SpottedLingerTicks is how long a spotted enemy stays on radar after the
++	// last tick any living teammate had line of sight (1 s at 64 Hz).
++	SpottedLingerTicks = 64
++	// SpottedFOVDegrees is the observer's total horizontal field of view.
++	SpottedFOVDegrees = 100.0
++)
++
++var spottedHalfFOVCos = math.Cos(SpottedFOVDegrees * 0.5 * math.Pi / 180)
++
++// livingTeamCount returns the number of living, connected players on team.
++func (s *Sim) livingTeamCount(team Team) int {
++	n := 0
++	for _, p := range s.players {
++		if p != nil && p.Team == team && p.Alive && p.Connected {
++			n++
++		}
++	}
++	return n
++}
++
++// canSpot reports whether observer has unobstructed world+smoke line of sight
++// to target's eye within the 100 degree horizontal FOV.
++func (s *Sim) canSpot(observer, target *Player) bool {
++	obsEye := observer.Move.Pos.Add(Vec3{Y: EyeHeight(observer.Move.DuckFrac)})
++	tgtEye := target.Move.Pos.Add(Vec3{Y: EyeHeight(target.Move.DuckFrac)})
++	flat := Vec3{X: tgtEye.X - obsEye.X, Z: tgtEye.Z - obsEye.Z}
++	if flat.Len2D() > 1e-6 {
++		if ForwardFromYaw(observer.Yaw).Dot(flat.Normalize()) < spottedHalfFOVCos {
++			return false
++		}
++	}
++	if s.worldBlocked(obsEye, tgtEye) || s.SmokeBlocks(obsEye, tgtEye) {
++		return false
++	}
++	return true
++}
++
++// ComputeSpotted recomputes the per-team spotted enemy set for the current
++// tick. An enemy is spotted for a team while any living teammate other than
++// the enemy has LOS in FOV; spotted state lingers SpottedLingerTicks after
++// LOS is lost. A team with no living players spots nobody.
++func (s *Sim) ComputeSpotted() {
++	now := s.tick
++	next := map[PlayerID]map[Team]uint32{}
++	// Carry lingering entries while still valid and the team has a living player.
++	for id, byTeam := range s.spottedUntil {
++		target := s.players[id]
++		if target == nil || !target.Alive || !target.Connected {
++			continue
++		}
++		for team, exp := range byTeam {
++			if now > exp || target.Team == team || s.livingTeamCount(team) == 0 {
++				continue
++			}
++			if next[id] == nil {
++				next[id] = map[Team]uint32{}
++			}
++			next[id][team] = exp
++		}
++	}
++	// Fresh sightings, deterministic ID order.
++	ids := s.sortedIDs()
++	for _, tid := range ids {
++		target := s.players[tid]
++		if target == nil || !target.Alive || !target.Connected {
++			continue
++		}
++		for _, team := range []Team{TeamRaiders, TeamWardens} {
++			if target.Team == team || s.livingTeamCount(team) == 0 {
++				continue
++			}
++			for _, oid := range ids {
++				obs := s.players[oid]
++				if obs == nil || obs.ID == target.ID || obs.Team != team || !obs.Alive || !obs.Connected {
++					continue
++				}
++				if s.canSpot(obs, target) {
++					if next[tid] == nil {
++						next[tid] = map[Team]uint32{}
++					}
++					if exp := now + SpottedLingerTicks; exp > next[tid][team] {
++						next[tid][team] = exp
++					}
++					break
++				}
++			}
++		}
++	}
++	s.spottedUntil = next
++}
++
++// SpottedFor returns the spotted enemy player IDs for team, sorted ascending.
++// Own-team players are never included: teammate markers are always visible to
++// their own team and are not part of the spotted set.
++func (s *Sim) SpottedFor(team Team) []PlayerID {
++	if s.livingTeamCount(team) == 0 {
++		return nil
++	}
++	var out []PlayerID
++	for id, byTeam := range s.spottedUntil {
++		target := s.players[id]
++		if target == nil || !target.Alive || !target.Connected || target.Team == team {
++			continue
++		}
++		if exp, ok := byTeam[team]; ok && s.tick <= exp {
++			out = append(out, id)
++		}
++	}
++	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
++	return out
++}
+diff --git a/internal/game/spotted_test.go b/internal/game/spotted_test.go
+new file mode 100644
+index 0000000..cf21108
+--- /dev/null
++++ b/internal/game/spotted_test.go
+@@ -0,0 +1,170 @@
++package game
++
++import (
++	"math"
++	"testing"
++)
++
++func TestSpottedRule(t *testing.T) {
++	newCase := func(t *testing.T) (*Sim, []PlayerID, []PlayerID) {
++		t.Helper()
++		s, _ := newArenaSim(t, nil)
++		r, w := startLive(t, s, 2, 1)
++		// Drop any spotting computed while stacked at the spawnless arena origin.
++		s.spottedUntil = nil
++		return s, r, w
++	}
++
++	t.Run("teammate always visible not spotted", func(t *testing.T) {
++		s, r, w := newCase(t)
++		obs := s.Player(r[0])
++		obs.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++		obs.Yaw = 270 // +X
++		mate := s.Player(r[1])
++		mate.Move.Pos = Vec3{X: 100, Y: 0, Z: 0}
++		enemy := s.Player(w[0])
++		enemy.Move.Pos = Vec3{X: 300, Y: 0, Z: 0}
++		enemy.Yaw = 270 // also faces +X, away from raiders at lower x
++		stepTicks(s, 1, nil)
++		for _, id := range s.SpottedFor(TeamRaiders) {
++			if id == mate.ID || id == obs.ID {
++				t.Errorf("teammate/self %d appears in SpottedFor(raiders)", id)
++			}
++		}
++		// The warden is spotted by the raider, so it is not returned for its own team.
++		for _, id := range s.SpottedFor(TeamWardens) {
++			if id == enemy.ID {
++				t.Errorf("own-team player appears in SpottedFor(wardens)")
++			}
++		}
++	})
++
++	t.Run("fov 100 degrees and clear los", func(t *testing.T) {
++		s, r, w := newCase(t)
++		obs := s.Player(r[0])
++		obs.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++		obs.Yaw = 270                // +X
++		s.Player(r[1]).Alive = false // isolate one observer
++		enemy := s.Player(w[0])
++		enemy.Yaw = 90 // faces away (-X)
++
++		// 49 degrees off the forward axis: inside the 100 degree FOV.
++		a49 := 49 * math.Pi / 180
++		enemy.Move.Pos = Vec3{X: 300 * math.Cos(a49), Y: 0, Z: 300 * math.Sin(a49)}
++		stepTicks(s, 1, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 1 || got[0] != enemy.ID {
++			t.Fatalf("49 deg off-axis: spotted = %v, want [%d]", got, enemy.ID)
++		}
++		// 51 degrees off: outside the FOV; wait past linger -> unspotted.
++		a51 := 51 * math.Pi / 180
++		enemy.Move.Pos = Vec3{X: 300 * math.Cos(a51), Y: 0, Z: 300 * math.Sin(a51)}
++		stepTicks(s, 65, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 0 {
++			t.Fatalf("51 deg off-axis: spotted = %v, want none", got)
++		}
++		// Enemy behind the observer: not spotted.
++		enemy.Move.Pos = Vec3{X: -300, Y: 0, Z: 0}
++		stepTicks(s, 1, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 0 {
++			t.Fatalf("behind observer: spotted = %v, want none", got)
++		}
++		// Directly ahead with clear LOS: spotted.
++		enemy.Move.Pos = Vec3{X: 300, Y: 0, Z: 0}
++		stepTicks(s, 1, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 1 || got[0] != enemy.ID {
++			t.Fatalf("ahead: spotted = %v, want [%d]", got, enemy.ID)
++		}
++	})
++
++	t.Run("seen by either teammate", func(t *testing.T) {
++		s, r, w := newCase(t)
++		enemy := s.Player(w[0])
++		enemy.Move.Pos = Vec3{X: 300, Y: 0, Z: 0}
++		enemy.Yaw = 90
++		// r0 faces away, r1 is not looking yet.
++		r0 := s.Player(r[0])
++		r0.Move.Pos = Vec3{X: 100, Y: 0, Z: 0}
++		r0.Yaw = 90 // faces -X, away from the enemy at +X
++		r1 := s.Player(r[1])
++		r1.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++		r1.Yaw = 90 // faces -X, also away
++		stepTicks(s, 1, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 0 {
++			t.Fatalf("both facing away: spotted = %v, want none", got)
++		}
++		// Only r1 turns toward the enemy -> spotted for the whole team.
++		r1.Yaw = 270
++		stepTicks(s, 1, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 1 || got[0] != enemy.ID {
++			t.Fatalf("r1 sees enemy: spotted = %v, want [%d]", got, enemy.ID)
++		}
++		// r1 looks away again, r0 keeps facing away: lingers 64 ticks then clears.
++		r1.Yaw = 90
++		stepTicks(s, 64, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 1 || got[0] != enemy.ID {
++			t.Fatalf("linger tick 64: spotted = %v, want [%d]", got, enemy.ID)
++		}
++		// r0 turns toward the enemy exactly as linger should expire -> refreshed.
++		r0.Yaw = 270
++		stepTicks(s, 1, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 1 || got[0] != enemy.ID {
++			t.Fatalf("r0 takes over at tick 65: spotted = %v, want [%d]", got, enemy.ID)
++		}
++	})
++
++	t.Run("smoke blocked los lingers 64 ticks", func(t *testing.T) {
++		s, r, w := newCase(t)
++		obs := s.Player(r[0])
++		obs.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++		obs.Yaw = 270
++		s.Player(r[1]).Alive = false
++		enemy := s.Player(w[0])
++		enemy.Move.Pos = Vec3{X: 300, Y: 0, Z: 0}
++		enemy.Yaw = 90
++		stepTicks(s, 1, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 1 {
++			t.Fatalf("clear LOS: spotted = %v, want enemy", got)
++		}
++		// Smoke between observer and enemy (at eye height).
++		s.addSmoke(Vec3{X: 150, Y: 64, Z: 0}, 144, 0)
++		stepTicks(s, 64, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 1 || got[0] != enemy.ID {
++			t.Fatalf("after 64 ticks without LOS: spotted = %v, want lingering [%d]", got, enemy.ID)
++		}
++		stepTicks(s, 1, nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 0 {
++			t.Fatalf("after 65 ticks without LOS: spotted = %v, want none", got)
++		}
++	})
++
++	t.Run("no living teammates nobody spotted", func(t *testing.T) {
++		s, r, w := newCase(t)
++		obs := s.Player(r[0])
++		obs.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++		obs.Yaw = 270
++		s.Player(r[1]).Alive = false
++		enemy := s.Player(w[0])
++		enemy.Move.Pos = Vec3{X: 300, Y: 0, Z: 0}
++		stepTicks(s, 1, nil)
++		if len(s.SpottedFor(TeamRaiders)) != 1 {
++			t.Fatalf("setup: enemy not spotted")
++		}
++		// Last living raider is gone: even lingering entries disappear.
++		s.Player(r[0]).Alive = false
++		s.ComputeSpotted()
++		if got := s.SpottedFor(TeamRaiders); len(got) != 0 {
++			t.Errorf("no living raiders after ComputeSpotted: %v, want none", got)
++		}
++		// Restore and spot again, then clear via the Step path too.
++		s.Player(r[0]).Alive = true
++		stepTicks(s, 1, nil)
++		if len(s.SpottedFor(TeamRaiders)) != 1 {
++			t.Fatalf("restored observer: enemy not spotted")
++		}
++		s.Player(r[0]).Alive = false
++		s.Step(nil)
++		if got := s.SpottedFor(TeamRaiders); len(got) != 0 {
++			t.Errorf("no living raiders after Step: %v, want none", got)
++		}
++	})
++}
+diff --git a/internal/game/utility.go b/internal/game/utility.go
+new file mode 100644
+index 0000000..2b3d5df
+--- /dev/null
++++ b/internal/game/utility.go
+@@ -0,0 +1,409 @@
++package game
++
++import "math"
++
++// Utility tuning constants.
++const (
++	// UtilityArmorRatio is the armor ratio used for frag and fire damage with
++	// the Task 8 armor formula (health takes raw*ratio*0.5 with armor).
++	UtilityArmorRatio = 1.0
++	// fireTickInterval is 4 damage ticks per second at 64 Hz.
++	fireTickInterval = TickRate / 4
++	fireTickRateHz   = TickRate / fireTickInterval
++)
++
++// SmokeState is one active smoke cloud. Exported for snapshots (Task 10).
++type SmokeState struct {
++	ID        uint32
++	Pos       Vec3
++	Radius    float64
++	Owner     PlayerID
++	StartTick uint32
++	EndTick   uint32
++}
++
++// FireState is one active fire pool. Exported for snapshots (Task 10).
++// NextDamageTick is the next tick at which the 4 Hz damage tick fires.
++type FireState struct {
++	ID             uint32
++	Kind           string // firebomb or incendiary
++	Pos            Vec3
++	Radius         float64
++	Owner          PlayerID
++	StartTick      uint32
++	EndTick        uint32
++	NextDamageTick uint32
++}
++
++// Smokes returns a copy of the active smoke clouds in ID order.
++func (s *Sim) Smokes() []SmokeState {
++	if len(s.smokes) == 0 {
++		return nil
++	}
++	out := make([]SmokeState, len(s.smokes))
++	copy(out, s.smokes)
++	return out
++}
++
++// Fires returns a copy of the active fire pools in ID order.
++func (s *Sim) Fires() []FireState {
++	if len(s.fires) == 0 {
++		return nil
++	}
++	out := make([]FireState, len(s.fires))
++	copy(out, s.fires)
++	return out
++}
++
++func (s *Sim) grenadeSpec(kind string) GrenadeSpec {
++	if s.data != nil {
++		if def, ok := s.data.Grenades[kind]; ok {
++			return def.Spec
++		}
++	}
++	return GrenadeSpec{}
++}
++
++func (s *Sim) flashSpec() GrenadeSpec {
++	spec := s.grenadeSpec("flashbang")
++	if spec.Radius <= 0 {
++		spec.Radius = 1024
++	}
++	if spec.FlashMaxSeconds <= 0 {
++		spec.FlashMaxSeconds = 5
++	}
++	if spec.FlashMinDot <= 0 {
++		spec.FlashMinDot = 0.5
++	}
++	return spec
++}
++
++// clearUtility removes all live projectiles, smokes, fires and spotted state.
++// Called on round start/reset, halftime and return to lobby.
++func (s *Sim) clearUtility() {
++	s.projectiles = nil
++	s.smokes = nil
++	s.fires = nil
++	s.nextProjectileID, s.nextSmokeID, s.nextFireID = 0, 0, 0
++	s.spottedUntil = nil
++}
++
++// addSmoke creates an active smoke cloud at pos for the data 18 s duration.
++func (s *Sim) addSmoke(pos Vec3, radius float64, owner PlayerID) SmokeState {
++	s.nextSmokeID++
++	dur := s.grenadeSpec("smoke").DurationSeconds
++	if dur <= 0 {
++		dur = 18
++	}
++	sm := SmokeState{
++		ID: s.nextSmokeID, Pos: pos, Radius: radius, Owner: owner,
++		StartTick: s.tick, EndTick: s.tick + uint32(ticksFor(dur)),
++	}
++	s.smokes = append(s.smokes, sm)
++	return sm
++}
++
++// igniteFire creates a fire pool at pos for the data duration (7 s) and emits
++// EvFireStart. The first damage tick lands one interval after ignition.
++func (s *Sim) igniteFire(pos Vec3, kind string, owner PlayerID) []Event {
++	spec := s.grenadeSpec(kind)
++	radius := spec.Radius
++	if radius <= 0 {
++		radius = 150
++	}
++	dur := spec.DurationSeconds
++	if dur <= 0 {
++		dur = 7
++	}
++	s.nextFireID++
++	f := FireState{
++		ID: s.nextFireID, Kind: kind, Pos: pos, Radius: radius, Owner: owner,
++		StartTick: s.tick, EndTick: s.tick + uint32(ticksFor(dur)),
++	}
++	f.NextDamageTick = s.tick + fireTickInterval
++	s.fires = append(s.fires, f)
++	return []Event{{
++		Type: EvFireStart, Actor: owner, Pos: pos, Weapon: kind,
++		Value: int32(f.ID), Radius: radius,
++	}}
++}
++
++// groundBelow projects an air-bursting fire grenade onto the floor below.
++func (s *Sim) groundBelow(pos Vec3) Vec3 {
++	if s.world == nil {
++		return pos
++	}
++	if hit, ok := s.world.Raycast(pos, Vec3{Y: -1}, 1024); ok {
++		return hit.Point
++	}
++	return pos
++}
++
++// segmentHitsSphere reports whether the segment a-b comes within radius r of
++// center c (endpoints inside the sphere count).
++func segmentHitsSphere(a, b, c Vec3, r float64) bool {
++	if r <= 0 {
++		return false
++	}
++	ab := b.Sub(a)
++	l2 := ab.Dot(ab)
++	t := 0.0
++	if l2 > 0 {
++		t = clampF(c.Sub(a).Dot(ab)/l2, 0, 1)
++	}
++	return a.Add(ab.Mul(t)).Distance(c) <= r
++}
++
++// SmokeBlocks reports whether the segment a-b intersects any active smoke
++// sphere.
++func (s *Sim) SmokeBlocks(a, b Vec3) bool {
++	for _, sm := range s.smokes {
++		if segmentHitsSphere(a, b, sm.Pos, sm.Radius) {
++			return true
++		}
++	}
++	return false
++}
++
++// worldBlocked reports whether world geometry intersects the segment a-b.
++// Any solid (penetrable or not) blocks utility line of sight and spotting.
++func (s *Sim) worldBlocked(a, b Vec3) bool {
++	if s.world == nil {
++		return false
++	}
++	d := b.Sub(a)
++	dist := d.Len()
++	if dist <= 1e-6 {
++		return false
++	}
++	_, ok := s.world.Raycast(a, d.Mul(1/dist), dist)
++	return ok
++}
++
++// FlashDurationFor returns the server-computed blind duration in seconds for
++// one viewer: flashMaxSeconds x facing factor (linear from flashMinDot..1) x
++// distance factor (linear to the data radius) x line of sight (world + smoke).
++func (s *Sim) FlashDurationFor(viewer *Player, flashPos Vec3) float64 {
++	if viewer == nil || !viewer.Alive || !viewer.Connected {
++		return 0
++	}
++	spec := s.flashSpec()
++	if spec.FlashMaxSeconds <= 0 {
++		return 0
++	}
++	eye := viewer.Move.Pos.Add(Vec3{Y: EyeHeight(viewer.Move.DuckFrac)})
++	to := flashPos.Sub(eye)
++	dist := to.Len()
++	if spec.Radius > 0 && dist >= spec.Radius {
++		return 0
++	}
++	if s.worldBlocked(eye, flashPos) || s.SmokeBlocks(eye, flashPos) {
++		return 0
++	}
++	dot := 1.0
++	if dist > 1e-6 {
++		dot = dirFromAngles(viewer.Yaw, clampF(viewer.Pitch, -89, 89)).Dot(to.Mul(1 / dist))
++	}
++	minDot := spec.FlashMinDot
++	if dot <= minDot+1e-9 {
++		return 0
++	}
++	facing := clampF((dot-minDot)/(1-minDot), 0, 1)
++	distFactor := 1.0
++	if spec.Radius > 0 {
++		distFactor = clampF(1-dist/spec.Radius, 0, 1)
++	}
++	return spec.FlashMaxSeconds * facing * distFactor
++}
++
++// detonateProjectile resolves a projectile whose fuse expired.
++func (s *Sim) detonateProjectile(pr ProjectileState) []Event {
++	switch pr.Kind {
++	case "frag":
++		return s.explodeFrag(pr)
++	case "flashbang":
++		return s.detonateFlash(pr)
++	case "smoke":
++		return s.bloomSmoke(pr)
++	case "firebomb", "incendiary":
++		return s.igniteFire(s.groundBelow(pr.Pos), pr.Kind, pr.Owner)
++	}
++	return nil
++}
++
++// explodeFrag applies linear distance falloff inside the data radius with LOS
++// from the blast to each chest. Friendly fire is ignored by ApplyDamage while
++// self-damage applies; armor uses the Task 8 formula.
++func (s *Sim) explodeFrag(pr ProjectileState) []Event {
++	spec := s.grenadeSpec(pr.Kind)
++	blast := pr.Pos
++	radius := spec.Radius
++	evs := []Event{{
++		Type: EvExplosion, Actor: pr.Owner, Pos: blast, Weapon: pr.Kind,
++		Value: int32(pr.ID), Radius: radius,
++	}}
++	if radius <= 0 || spec.MaxDamage <= 0 {
++		return evs
++	}
++	for _, id := range s.sortedIDs() {
++		q := s.players[id]
++		if q == nil || !q.Alive || !q.Connected {
++			continue
++		}
++		chest := q.Move.Pos.Add(Vec3{Y: HullHeight(q.Move.DuckFrac) * 0.66})
++		dist := blast.Distance(chest)
++		if dist >= radius {
++			continue
++		}
++		if s.worldBlocked(blast, chest) {
++			continue
++		}
++		raw := spec.MaxDamage * (1 - dist/radius)
++		if raw <= 0 {
++			continue
++		}
++		hd, ad := ComputeDamage(WeaponDef{Damage: raw, ArmorRatio: UtilityArmorRatio}, HitChest, 0, q.Armor, q.Helmet)
++		evs = append(evs, s.ApplyDamage(q, hd, ad, pr.Owner, pr.Kind, false)...)
++	}
++	return evs
++}
++
++// detonateFlash emits one EvFlash per affected viewer (teammates included,
++// including the thrower). Value is the blind duration in 64 Hz ticks.
++func (s *Sim) detonateFlash(pr ProjectileState) []Event {
++	spec := s.flashSpec()
++	var evs []Event
++	for _, id := range s.sortedIDs() {
++		q := s.players[id]
++		if q == nil || !q.Alive || !q.Connected {
++			continue
++		}
++		dur := s.FlashDurationFor(q, pr.Pos)
++		if dur <= 0 {
++			continue
++		}
++		ticks := int32(math.Round(dur * TickRate))
++		if ticks <= 0 {
++			continue
++		}
++		evs = append(evs, Event{
++			Type: EvFlash, Actor: pr.Owner, Target: q.ID, Pos: pr.Pos,
++			Weapon: pr.Kind, Value: ticks, Radius: spec.Radius,
++		})
++	}
++	return evs
++}
++
++// bloomSmoke creates the smoke cloud and extinguishes every fire whose center
++// lies inside the new smoke radius.
++func (s *Sim) bloomSmoke(pr ProjectileState) []Event {
++	spec := s.grenadeSpec(pr.Kind)
++	radius := spec.Radius
++	if radius <= 0 {
++		radius = 144
++	}
++	sm := s.addSmoke(pr.Pos, radius, pr.Owner)
++	evs := []Event{{
++		Type: EvSmokeBloom, Actor: pr.Owner, Pos: sm.Pos, Weapon: pr.Kind,
++		Value: int32(sm.ID), Radius: sm.Radius,
++	}}
++	kept := s.fires[:0]
++	for _, f := range s.fires {
++		if f.Pos.Distance(sm.Pos) <= sm.Radius {
++			evs = append(evs, Event{
++				Type: EvFireEnd, Actor: f.Owner, Pos: f.Pos, Weapon: f.Kind,
++				Value: int32(f.ID), Radius: f.Radius,
++			})
++			continue
++		}
++		kept = append(kept, f)
++	}
++	for i := len(kept); i < len(s.fires); i++ {
++		s.fires[i] = FireState{}
++	}
++	s.fires = kept
++	return evs
++}
++
++// playerInFire reports whether the player's hull overlaps the ground disc:
++// horizontal distance from the pool center to the 32x32 hull footprint within
++// the radius, with the feet on the pool's floor level (not on a higher box or
++// a lower floor across a plateau).
++func playerInFire(q *Player, f FireState) bool {
++	dx := math.Max(math.Abs(q.Move.Pos.X-f.Pos.X)-PlayerHalfWidth, 0)
++	dz := math.Max(math.Abs(q.Move.Pos.Z-f.Pos.Z)-PlayerHalfWidth, 0)
++	if math.Hypot(dx, dz) > f.Radius {
++		return false
++	}
++	dy := q.Move.Pos.Y - f.Pos.Y
++	return dy >= -16 && dy <= 16
++}
++
++// stepSmokes expires smoke clouds at their EndTick and emits EvSmokeEnd.
++func (s *Sim) stepSmokes() []Event {
++	var evs []Event
++	kept := s.smokes[:0]
++	for _, sm := range s.smokes {
++		if s.tick >= sm.EndTick {
++			evs = append(evs, Event{
++				Type: EvSmokeEnd, Actor: sm.Owner, Pos: sm.Pos, Weapon: "smoke",
++				Value: int32(sm.ID), Radius: sm.Radius,
++			})
++			continue
++		}
++		kept = append(kept, sm)
++	}
++	for i := len(kept); i < len(s.smokes); i++ {
++		s.smokes[i] = SmokeState{}
++	}
++	s.smokes = kept
++	return evs
++}
++
++// stepFires applies the 4 Hz burn ticks to players overlapping each pool and
++// expires pools at EndTick (emitting EvFireEnd).
++func (s *Sim) stepFires() []Event {
++	var evs []Event
++	kept := s.fires[:0]
++	for i := range s.fires {
++		f := s.fires[i]
++		for f.NextDamageTick != 0 && f.NextDamageTick <= s.tick && f.NextDamageTick <= f.EndTick {
++			f.NextDamageTick += fireTickInterval
++			raw := s.grenadeSpec(f.Kind).Dps / float64(fireTickRateHz)
++			if raw <= 0 {
++				continue
++			}
++			for _, id := range s.sortedIDs() {
++				q := s.players[id]
++				if q == nil || !q.Alive || !q.Connected || !playerInFire(q, f) {
++					continue
++				}
++				hd, ad := ComputeDamage(WeaponDef{Damage: raw, ArmorRatio: UtilityArmorRatio}, HitChest, 0, q.Armor, q.Helmet)
++				evs = append(evs, s.ApplyDamage(q, hd, ad, f.Owner, f.Kind, false)...)
++			}
++		}
++		if s.tick >= f.EndTick {
++			evs = append(evs, Event{
++				Type: EvFireEnd, Actor: f.Owner, Pos: f.Pos, Weapon: f.Kind,
++				Value: int32(f.ID), Radius: f.Radius,
++			})
++			continue
++		}
++		kept = append(kept, f)
++	}
++	for i := len(kept); i < len(s.fires); i++ {
++		s.fires[i] = FireState{}
++	}
++	s.fires = kept
++	return evs
++}
++
++// stepUtility advances projectiles, expires smokes and ticks fires once per
++// live tick (called after player movement/weapons, before round checks).
++func (s *Sim) stepUtility() []Event {
++	var evs []Event
++	evs = append(evs, s.stepProjectiles()...)
++	evs = append(evs, s.stepSmokes()...)
++	evs = append(evs, s.stepFires()...)
++	return evs
++}
+diff --git a/internal/game/utility_test.go b/internal/game/utility_test.go
+new file mode 100644
+index 0000000..4565ca5
+--- /dev/null
++++ b/internal/game/utility_test.go
+@@ -0,0 +1,507 @@
++package game
++
++import (
++	"math"
++	"testing"
++)
++
++// spawnTestProjectile appends a projectile directly for controlled detonation tests.
++func spawnTestProjectile(s *Sim, kind string, pos, vel Vec3, owner PlayerID, endTick uint32) ProjectileState {
++	s.nextProjectileID++
++	pr := ProjectileState{
++		ID: s.nextProjectileID, Kind: kind, Pos: pos, Vel: vel, Owner: owner,
++		StartTick: s.tick, EndTick: endTick, Radius: GrenadeRadius,
++	}
++	s.projectiles = append(s.projectiles, pr)
++	return pr
++}
++
++func TestSmokeBlocksVisionAndExtinguishes(t *testing.T) {
++	// Part 1: thrown smoke blooms 1.5 s after the throw, lasts 18 s, blocks
++	// segments through it and not segments beside it.
++	s, _ := newArenaSim(t, nil)
++	r, _ := startLive(t, s, 1, 1)
++	p := s.Player(r[0])
++	p.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++	p.Yaw = 0 // north (-Z)
++	p.Pitch = 0
++	p.Loadout.Grenades = map[string]int{"smoke": 1}
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: 0, Slot: SlotGrenade}})
++	evs := s.Step(map[PlayerID]Input{p.ID: {Yaw: 0, Buttons: BtnFire}})
++	if _, ok := findEvent(evs, EvGrenadeThrown); !ok {
++		t.Fatalf("no EvGrenadeThrown")
++	}
++	thrownTick := s.Tick()
++
++	stepTicks(s, 95, nil)
++	if n := len(s.Smokes()); n != 0 {
++		t.Fatalf("smoke active before fuse: %d", n)
++	}
++	evs = stepTicks(s, 8, nil) // 103 ticks = 1.6 s after the throw
++	smokes := s.Smokes()
++	if len(smokes) != 1 {
++		t.Fatalf("active smokes after 1.6 s = %d, want 1", len(smokes))
++	}
++	sm := smokes[0]
++	if sm.StartTick != thrownTick+uint32(ticksFor(1.5)) {
++		t.Errorf("smoke start tick = %d, want %d (throw + 96)", sm.StartTick, thrownTick+96)
++	}
++	if sm.EndTick-sm.StartTick != uint32(ticksFor(18)) {
++		t.Errorf("smoke duration ticks = %d, want %d", sm.EndTick-sm.StartTick, ticksFor(18))
++	}
++	if sm.Radius != 144 {
++		t.Errorf("smoke radius = %v, want 144", sm.Radius)
++	}
++	if bloom, ok := findEvent(evs, EvSmokeBloom); !ok || bloom.Value != int32(sm.ID) || bloom.Radius != 144 {
++		t.Errorf("EvSmokeBloom = %+v/%v, want id %d radius 144", bloom, ok, sm.ID)
++	}
++
++	a := sm.Pos.Add(Vec3{X: -200, Y: 30})
++	b := sm.Pos.Add(Vec3{X: 200, Y: 30})
++	if !s.SmokeBlocks(a, b) {
++		t.Errorf("SmokeBlocks false for segment crossing the sphere at %+v", sm.Pos)
++	}
++	off := sm.Radius + 30
++	ba := sm.Pos.Add(Vec3{X: -200, Y: 30, Z: off})
++	bb := sm.Pos.Add(Vec3{X: 200, Y: 30, Z: off})
++	if s.SmokeBlocks(ba, bb) {
++		t.Errorf("SmokeBlocks true for segment beside the sphere (offset %v)", off)
++	}
++
++	// Smoke expires exactly 18 s after blooming.
++	left := int(sm.EndTick - s.Tick())
++	if left <= 0 {
++		t.Fatalf("smoke already expired, left=%d", left)
++	}
++	evs = stepTicks(s, left-1, nil)
++	if len(s.Smokes()) != 1 {
++		t.Errorf("smoke ended early: %d active with 1 tick left", len(s.Smokes()))
++	}
++	evs = stepTicks(s, 1, nil)
++	if len(s.Smokes()) != 0 {
++		t.Errorf("smoke still active after EndTick: %d", len(s.Smokes()))
++	}
++	if end, ok := findEvent(evs, EvSmokeEnd); !ok || end.Value != int32(sm.ID) {
++		t.Errorf("EvSmokeEnd = %+v/%v, want id %d", end, ok, sm.ID)
++	}
++
++	// Part 2: a smoke bloom hides an enemy behind it and extinguishes the fire
++	// inside its radius while a fire outside survives.
++	s2, _ := newArenaSim(t, nil)
++	r2, w2 := startLive(t, s2, 1, 1)
++	obs := s2.Player(r2[0])
++	obs.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++	obs.Yaw = 270 // +X
++	tgt := s2.Player(w2[0])
++	tgt.Move.Pos = Vec3{X: 500, Y: 0, Z: 0}
++	tgt.Yaw = 270
++	stepTicks(s2, 1, nil)
++	if got := s2.SpottedFor(TeamRaiders); len(got) != 1 || got[0] != tgt.ID {
++		t.Fatalf("before smoke: spotted = %v, want [%d]", got, tgt.ID)
++	}
++
++	// Firebombs dropped above the floor ignite on contact: one near the future
++	// smoke center (300,4,0), one far away.
++	spawnTestProjectile(s2, "firebomb", Vec3{X: 320, Y: 8, Z: 0}, Vec3{}, obs.ID, s2.tick+uint32(ticksFor(3)))
++	spawnTestProjectile(s2, "firebomb", Vec3{X: 700, Y: 8, Z: 0}, Vec3{}, obs.ID, s2.tick+uint32(ticksFor(3)))
++	evs = stepTicks(s2, 14, nil)
++	if len(s2.Fires()) != 2 {
++		t.Fatalf("fires after ignition = %d, want 2", len(s2.Fires()))
++	}
++	if !hasEvent(evs, EvFireStart) {
++		t.Errorf("no EvFireStart on ground contact")
++	}
++
++	// Smoke detonates next tick at (300,4,0): covers the (320,0,0) fire but not
++	// the (700,0,0) fire, and blocks the observer-to-enemy eye segment.
++	spawnTestProjectile(s2, "smoke", Vec3{X: 300, Y: 4, Z: 0}, Vec3{}, obs.ID, s2.tick)
++	evs = stepTicks(s2, 1, nil)
++	if !hasEvent(evs, EvSmokeBloom) {
++		t.Errorf("no EvSmokeBloom")
++	}
++	if fe, ok := findEvent(evs, EvFireEnd); !ok {
++		t.Errorf("no EvFireEnd when smoke bloomed over a fire")
++	} else if fe.Pos.Distance(Vec3{X: 320, Y: 0, Z: 0}) > 10 {
++		t.Errorf("EvFireEnd pos = %+v, want near the inside fire (320,0,0)", fe.Pos)
++	}
++	fires := s2.Fires()
++	if len(fires) != 1 {
++		t.Fatalf("fires after smoke bloom = %d, want 1 (outside survives)", len(fires))
++	}
++	if fires[0].Pos.Distance(Vec3{X: 700, Y: 0, Z: 0}) > 10 {
++		t.Errorf("surviving fire at %+v, want near (700,0,0)", fires[0].Pos)
++	}
++	if s2.SmokeBlocks(eyePos(obs), eyePos(tgt)) != true {
++		t.Errorf("smoke does not block the enemy eye segment")
++	}
++	// Enemy behind smoke is no longer spotted once the 1 s linger has passed.
++	stepTicks(s2, 65, nil)
++	if got := s2.SpottedFor(TeamRaiders); len(got) != 0 {
++		t.Errorf("enemy behind smoke still spotted: %v", got)
++	}
++}
++
++func TestFlashScaling(t *testing.T) {
++	s, _ := newArenaSim(t, nil)
++	r, _ := startLive(t, s, 1, 1)
++	v := s.Player(r[0])
++	v.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++	v.Yaw = 270 // +X
++	v.Pitch = 0
++	eye := eyePos(v)
++
++	full := s.FlashDurationFor(v, eye)
++	if math.Abs(full-5.0) > 0.05 {
++		t.Errorf("direct close flash = %v s, want ~5 s", full)
++	}
++	near := s.FlashDurationFor(v, Vec3{X: 20, Y: 64, Z: 0})
++	if near <= 0 || near >= full || near < 4.7 {
++		t.Errorf("near flash (20 u ahead) = %v s, want ~5 but below full %v", near, full)
++	}
++	// 45 degrees off the forward axis is inside the cone but shorter.
++	ang := 45 * math.Pi / 180
++	side := s.FlashDurationFor(v, Vec3{X: 100 * math.Cos(ang), Y: 64, Z: 100 * math.Sin(ang)})
++	if side <= 0 || side >= near {
++		t.Errorf("45-degree flash = %v s, want 0 < d < near (%v)", side, near)
++	}
++	// At/below flashMinDot (60 degrees off, dot 0.5) gives zero.
++	edge := s.FlashDurationFor(v, Vec3{X: 100 * math.Cos(60*math.Pi/180), Y: 64, Z: 100 * math.Sin(60*math.Pi/180)})
++	if edge != 0 {
++		t.Errorf("cone-edge flash = %v s, want 0", edge)
++	}
++	// Facing more than 90 degrees away gives zero.
++	if behind := s.FlashDurationFor(v, Vec3{X: -100, Y: 64, Z: 0}); behind != 0 {
++		t.Errorf("facing-away flash = %v s, want 0", behind)
++	}
++	// Further distance inside the radius is shorter.
++	nearer := s.FlashDurationFor(v, Vec3{X: 100, Y: 64, Z: 0})
++	further := s.FlashDurationFor(v, Vec3{X: 600, Y: 64, Z: 0})
++	if nearer <= 0 || further <= 0 || further >= nearer {
++		t.Errorf("distance scaling: 100u=%v s, 600u=%v s, want 0 < 600u < 100u", nearer, further)
++	}
++	// Smoke between viewer and flash blocks it.
++	sm := s.addSmoke(Vec3{X: 50, Y: 64, Z: 0}, 144, 0)
++	if d := s.FlashDurationFor(v, Vec3{X: 100, Y: 64, Z: 0}); d != 0 {
++		t.Errorf("flash through smoke = %v s, want 0", d)
++	}
++	s.smokes = nil
++	_ = sm
++
++	// Behind a non-penetrable wall gives zero; a flash in front does not.
++	w2 := s.Player(s.Players()[1].ID)
++	w2.Move.Pos = Vec3{X: 900, Y: 0, Z: 0}
++	w2.Yaw = 270
++	if d := s.FlashDurationFor(w2, Vec3{X: 1100, Y: 64, Z: 0}); d != 0 {
++		t.Errorf("flash behind wall = %v s, want 0", d)
++	}
++	if d := s.FlashDurationFor(w2, Vec3{X: 950, Y: 64, Z: 0}); d <= 0 {
++		t.Errorf("flash in front of wall = %v s, want > 0", d)
++	}
++
++	// Teammates are flashed too: detonating a flashbang next to two raiders
++	// emits EvFlash for both (including the thrower).
++	s2, _ := newArenaSim(t, nil)
++	r3, _ := startLive(t, s2, 2, 1)
++	r1, r2, wd := s2.Player(r3[0]), s2.Player(r3[1]), s2.Player(s2.Players()[2].ID)
++	r1.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++	r1.Yaw = 270
++	r2.Move.Pos = Vec3{X: 5, Y: 0, Z: 5}
++	r2.Yaw = 270
++	wd.Move.Pos = Vec3{X: 100, Y: 0, Z: 0}
++	wd.Yaw = 270 // looking away from the flash at x=50
++	proj := spawnTestProjectile(s2, "flashbang", Vec3{X: 50, Y: 64, Z: 0}, Vec3{}, r1.ID, s2.tick)
++	evs := stepTicks(s2, 1, nil)
++	got := map[PlayerID]int32{}
++	for _, e := range evs {
++		if e.Type == EvFlash {
++			got[e.Target] = e.Value
++			if e.Pos.X < 49 || e.Pos.X > 51 {
++				t.Errorf("EvFlash pos = %+v, want near detonation", e.Pos)
++			}
++		}
++	}
++	if got[r1.ID] <= 0 {
++		t.Errorf("thrower/teammate %d not flashed: %v", r1.ID, got)
++	}
++	if got[r2.ID] <= 0 {
++		t.Errorf("teammate %d not flashed: %v", r2.ID, got)
++	}
++	if _, ok := got[wd.ID]; ok {
++		t.Errorf("enemy facing away was flashed: %v", got)
++	}
++	if want := int32(math.Round(4.75 * TickRate)); got[r1.ID] < want-20 || got[r1.ID] > want+20 {
++		t.Errorf("thrower flash ticks = %d, want near %d (ticks at 64 Hz)", got[r1.ID], want)
++	}
++	if _, ok := findEvent(evs, EvGrenadeThrown); ok {
++		t.Errorf("directly spawned projectile emitted EvGrenadeThrown")
++	}
++	_ = proj
++}
++
++func TestFragGrenade(t *testing.T) {
++	newCase := func(t *testing.T) (*Sim, []PlayerID, []PlayerID) {
++		t.Helper()
++		s, _ := newArenaSim(t, nil)
++		r, w := startLive(t, s, 2, 1)
++		s.Player(r[0]).Move.Pos = Vec3{X: -2000, Y: 0, Z: 0}
++		s.Player(r[1]).Move.Pos = Vec3{X: -1800, Y: 0, Z: 0}
++		s.Player(w[0]).Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++		return s, r, w
++	}
++	blast := func(t *testing.T, s *Sim, pos Vec3, owner PlayerID) []Event {
++		t.Helper()
++		spawnTestProjectile(s, "frag", pos, Vec3{}, owner, s.tick)
++		return stepTicks(s, 1, nil)
++	}
++
++	t.Run("zero distance unarmored", func(t *testing.T) {
++		s, r, w := newCase(t)
++		target := s.Player(w[0])
++		bl := chestPoint(Vec3{}, 0)
++		evs := blast(t, s, bl, r[0])
++		boom, ok := findEvent(evs, EvExplosion)
++		if !ok || boom.Weapon != "frag" || boom.Radius != 350 || boom.Actor != r[0] {
++			t.Fatalf("EvExplosion = %+v/%v, want frag radius 350 actor %d", boom, ok, r[0])
++		}
++		dmg, ok := findEvent(evs, EvDamage)
++		if !ok || dmg.Target != target.ID || dmg.Actor != r[0] || dmg.Value != 98 {
++			t.Fatalf("EvDamage = %+v/%v, want 98 to target %d", dmg, ok, target.ID)
++		}
++		if target.Health != 2 {
++			t.Errorf("unarmored health = %d, want 2 (98 damage)", target.Health)
++		}
++	})
++
++	t.Run("zero distance armored", func(t *testing.T) {
++		s, r, w := newCase(t)
++		target := s.Player(w[0])
++		target.Armor = 100
++		evs := blast(t, s, chestPoint(Vec3{}, 0), r[0])
++		dmg, _ := findEvent(evs, EvDamage)
++		if dmg.Value != 49 {
++			t.Errorf("armored EvDamage value = %d, want 49 (98 raw halved by armor)", dmg.Value)
++		}
++		if target.Health != 51 || target.Armor != 76 {
++			t.Errorf("armored health/armor = %d/%d, want 51/76", target.Health, target.Armor)
++		}
++	})
++
++	t.Run("half radius less damage", func(t *testing.T) {
++		s, r, w := newCase(t)
++		target := s.Player(w[0])
++		target.Move.Pos = Vec3{X: 175, Y: 0, Z: 0}
++		evs := blast(t, s, chestPoint(Vec3{}, 0), r[0])
++		dmg, ok := findEvent(evs, EvDamage)
++		if !ok || dmg.Target != target.ID {
++			t.Fatalf("no EvDamage at half radius")
++		}
++		if dmg.Value <= 0 || dmg.Value >= 98 {
++			t.Errorf("half-radius damage = %d, want 0 < d < 98", dmg.Value)
++		}
++		if target.Health != 100-int(dmg.Value) {
++			t.Errorf("health = %d, want %d", target.Health, 100-int(dmg.Value))
++		}
++	})
++
++	t.Run("at and outside radius zero", func(t *testing.T) {
++		for _, x := range []float64{350, 351} {
++			s, r, w := newCase(t)
++			target := s.Player(w[0])
++			target.Move.Pos = Vec3{X: x, Y: 0, Z: 0}
++			evs := blast(t, s, chestPoint(Vec3{}, 0), r[0])
++			if _, ok := findEvent(evs, EvDamage); ok {
++				t.Errorf("x=%v: got EvDamage at/outside radius", x)
++			}
++			if target.Health != 100 {
++				t.Errorf("x=%v: health = %d, want 100", x, target.Health)
++			}
++		}
++	})
++
++	t.Run("behind wall zero", func(t *testing.T) {
++		s, r, w := newCase(t)
++		target := s.Player(w[0])
++		target.Move.Pos = Vec3{X: 1200, Y: 0, Z: 0}
++		evs := blast(t, s, Vec3{X: 900, Y: 47.52, Z: 0}, r[0])
++		if _, ok := findEvent(evs, EvDamage); ok {
++			t.Errorf("got EvDamage through the wall")
++		}
++		if target.Health != 100 {
++			t.Errorf("behind-wall health = %d, want 100", target.Health)
++		}
++	})
++
++	t.Run("teammate immune thrower self-damage", func(t *testing.T) {
++		s, r, w := newCase(t)
++		owner, mate, enemy := s.Player(r[0]), s.Player(r[1]), s.Player(w[0])
++		owner.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++		mate.Move.Pos = Vec3{X: 5, Y: 0, Z: 0}
++		enemy.Move.Pos = Vec3{X: -2000, Y: 0, Z: 0}
++		evs := blast(t, s, chestPoint(Vec3{}, 0), owner.ID)
++		if mate.Health != 100 {
++			t.Errorf("teammate health = %d, want 100 (friendly fire off)", mate.Health)
++		}
++		for _, e := range evs {
++			if e.Type == EvDamage && e.Target == mate.ID {
++				t.Errorf("teammate received EvDamage: %+v", e)
++			}
++		}
++		if own, ok := findEvent(evs, EvDamage); !ok || own.Target != owner.ID || own.Actor != owner.ID {
++			t.Errorf("thrower self-damage event = %+v/%v, want self hit", own, ok)
++		}
++		if owner.Health >= 100 {
++			t.Errorf("thrower health = %d, want self-damage", owner.Health)
++		}
++	})
++}
++
++func TestFirebombAndIncendiary(t *testing.T) {
++	t.Run("firebomb pool damage duration and expiry", func(t *testing.T) {
++		s, _ := newArenaSim(t, nil)
++		r, w := startLive(t, s, 1, 2)
++		owner := s.Player(r[0])
++		owner.Move.Pos = Vec3{X: -2000, Y: 0, Z: 0}
++		inside := s.Player(w[0])
++		inside.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++		inside.Armor = 100
++		outside := s.Player(w[1])
++		outside.Move.Pos = Vec3{X: 170, Y: 0, Z: 0}
++
++		spawnTestProjectile(s, "firebomb", Vec3{X: 0, Y: 30, Z: 0}, Vec3{}, owner.ID, s.tick+uint32(ticksFor(3)))
++		var evs []Event
++		ignited := false
++		for i := 0; i < 60 && !ignited; i++ {
++			evs = stepTicks(s, 1, nil)
++			ignited = hasEvent(evs, EvFireStart)
++		}
++		if !ignited {
++			t.Fatalf("firebomb did not ignite on ground contact")
++		}
++		fs, ok := findEvent(evs, EvFireStart)
++		if !ok || fs.Weapon != "firebomb" || fs.Radius != 150 || fs.Actor != owner.ID {
++			t.Fatalf("EvFireStart = %+v/%v, want firebomb radius 150 actor %d", fs, ok, owner.ID)
++		}
++		fires := s.Fires()
++		if len(fires) != 1 {
++			t.Fatalf("fires = %d, want 1", len(fires))
++		}
++		fire := fires[0]
++		if fire.Pos.Distance(Vec3{}) > 2 {
++			t.Errorf("fire pos = %+v, want near (0,0,0)", fire.Pos)
++		}
++		if fire.Radius != 150 || fire.EndTick-fire.StartTick != uint32(ticksFor(7)) {
++			t.Errorf("fire radius=%v duration=%d, want 150 and %d", fire.Radius, fire.EndTick-fire.StartTick, ticksFor(7))
++		}
++		if len(s.Projectiles()) != 0 {
++			t.Errorf("firebomb projectile still alive after ignition")
++		}
++
++		// 4 damage ticks per second: every 16 ticks; first at +16.
++		stepTicks(s, 15, nil)
++		if inside.Health != 100 {
++			t.Errorf("health changed before first 4 Hz tick: %d", inside.Health)
++		}
++		evs = stepTicks(s, 1, nil)
++		dmg, ok := findEvent(evs, EvDamage)
++		if !ok || dmg.Target != inside.ID || dmg.Actor != owner.ID || dmg.Weapon != "firebomb" {
++			t.Fatalf("first fire tick EvDamage = %+v/%v", dmg, ok)
++		}
++		if inside.Health != 95 || inside.Armor != 97 {
++			t.Errorf("after 1 tick armored health/armor = %d/%d, want 95/97", inside.Health, inside.Armor)
++		}
++		stepTicks(s, 48, nil) // 4 ticks total = 1 s
++		if inside.Health != 80 || inside.Armor != 88 {
++			t.Errorf("after 1 s armored health/armor = %d/%d, want 80/88", inside.Health, inside.Armor)
++		}
++		if outside.Health != 100 {
++			t.Errorf("player just outside radius took damage: health=%d", outside.Health)
++		}
++
++		// Pool expires at EndTick (448 ticks after ignition = 7 s).
++		left := int(fire.EndTick - s.Tick())
++		evs = stepTicks(s, left, nil)
++		if len(s.Fires()) != 0 {
++			t.Errorf("fire still active after 7 s: %d", len(s.Fires()))
++		}
++		if fe, ok := findEvent(evs, EvFireEnd); !ok || fe.Value != int32(fire.ID) || fe.Weapon != "firebomb" {
++			t.Errorf("EvFireEnd = %+v/%v, want firebomb id %d", fe, ok, fire.ID)
++		}
++		if outside.Health != 100 || !outside.Alive {
++			t.Errorf("outside player harmed: health=%d alive=%v", outside.Health, outside.Alive)
++		}
++		if inside.Alive {
++			t.Errorf("inside player should have burned to death over 7 s")
++		}
++	})
++
++	t.Run("smoke bloom removes fire", func(t *testing.T) {
++		s, _ := newArenaSim(t, nil)
++		r, _ := startLive(t, s, 1, 1)
++		owner := s.Player(r[0])
++		owner.Move.Pos = Vec3{X: -2000, Y: 0, Z: 0}
++		spawnTestProjectile(s, "firebomb", Vec3{X: 0, Y: 30, Z: 0}, Vec3{}, owner.ID, s.tick+uint32(ticksFor(3)))
++		ignited := false
++		for i := 0; i < 60 && !ignited; i++ {
++			ignited = hasEvent(stepTicks(s, 1, nil), EvFireStart)
++		}
++		if !ignited || len(s.Fires()) != 1 {
++			t.Fatalf("fire did not start: ignited=%v fires=%d", ignited, len(s.Fires()))
++		}
++		spawnTestProjectile(s, "smoke", Vec3{X: 10, Y: 4, Z: 0}, Vec3{}, owner.ID, s.tick)
++		evs := stepTicks(s, 1, nil)
++		if !hasEvent(evs, EvSmokeBloom) || !hasEvent(evs, EvFireEnd) {
++			t.Errorf("bloom events missing: bloom=%v fireEnd=%v", hasEvent(evs, EvSmokeBloom), hasEvent(evs, EvFireEnd))
++		}
++		if len(s.Fires()) != 0 {
++			t.Errorf("fire survived smoke bloom: %d", len(s.Fires()))
++		}
++	})
++
++	t.Run("incendiary behaves identically for wardens", func(t *testing.T) {
++		s, _ := newArenaSim(t, nil)
++		r, w := startLive(t, s, 2, 2)
++		owner := s.Player(w[0])
++		owner.Move.Pos = Vec3{X: -2000, Y: 0, Z: 0}
++		victim := s.Player(r[0])
++		victim.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++		victim.Armor = 100
++		s.Player(r[1]).Move.Pos = Vec3{X: 600, Y: 0, Z: 0}
++		s.Player(w[1]).Move.Pos = Vec3{X: -1800, Y: 0, Z: 0}
++
++		spawnTestProjectile(s, "incendiary", Vec3{X: 0, Y: 30, Z: 0}, Vec3{}, owner.ID, s.tick+uint32(ticksFor(3)))
++		var evs []Event
++		ignited := false
++		for i := 0; i < 60 && !ignited; i++ {
++			evs = stepTicks(s, 1, nil)
++			ignited = hasEvent(evs, EvFireStart)
++		}
++		if !ignited {
++			t.Fatalf("incendiary did not ignite on ground contact")
++		}
++		fs, _ := findEvent(evs, EvFireStart)
++		if fs.Weapon != "incendiary" || fs.Radius != 150 || fs.Actor != owner.ID {
++			t.Fatalf("incendiary EvFireStart = %+v, want weapon incendiary radius 150 actor %d", fs, owner.ID)
++		}
++		fires := s.Fires()
++		if len(fires) != 1 || fires[0].Kind != "incendiary" || fires[0].Radius != 150 ||
++			fires[0].EndTick-fires[0].StartTick != uint32(ticksFor(7)) {
++			t.Fatalf("incendiary fire state = %+v", fires)
++		}
++		fire := fires[0]
++		stepTicks(s, 64, nil)
++		if victim.Health != 80 || victim.Armor != 88 {
++			t.Errorf("incendiary victim after 1 s health/armor = %d/%d, want 80/88", victim.Health, victim.Armor)
++		}
++		if s.Player(r[1]).Health != 100 {
++			t.Errorf("raider outside pool took damage: %d", s.Player(r[1]).Health)
++		}
++		left := int(fire.EndTick - s.Tick())
++		evs = stepTicks(s, left, nil)
++		if len(s.Fires()) != 0 {
++			t.Errorf("incendiary still active after 7 s: %d", len(s.Fires()))
++		}
++		if fe, ok := findEvent(evs, EvFireEnd); !ok || fe.Weapon != "incendiary" || fe.Value != int32(fire.ID) {
++			t.Errorf("EvFireEnd = %+v/%v, want incendiary id %d", fe, ok, fire.ID)
++		}
++	})
++}
+diff --git a/internal/game/weapon.go b/internal/game/weapon.go
+index 8b32797..f667f86 100644
+--- a/internal/game/weapon.go
++++ b/internal/game/weapon.go
+@@ -175,20 +175,22 @@ func (s *Sim) equipWeapon(p *Player, id string) *WeaponInstance {
+ 		if old := p.Loadout.Secondary; old != "" && old != id {
+ 			delete(p.Weapons, old)
+ 		}
+ 		p.Loadout.Secondary = id
+ 	case SlotBlade:
+ 		p.Loadout.HasBlade = true
+ 	}
+ 	w := newWeaponInstance(&def, slot)
+ 	p.Weapons[id] = w
+ 	p.ActiveSlot = slot
++	p.ActiveGrenade = ""
++	p.PrevSlot = 0
+ 	return w
+ }
+ 
+ // ActiveWeapon returns the runtime for the player's selected slot, creating a
+ // full-ammo instance if the loadout weapon has none yet.
+ func (s *Sim) ActiveWeapon(p *Player) *WeaponInstance {
+ 	if p == nil {
+ 		return nil
+ 	}
+ 	var id string
+@@ -351,51 +353,50 @@ func (s *Sim) updateWeaponTimers(p *Player, w *WeaponInstance) []Event {
+ 				w.RecoilPitch = approachF(w.RecoilPitch, 0, step)
+ 				w.RecoilYaw = approachF(w.RecoilYaw, 0, step)
+ 			}
+ 			w.RecoilHeat = approachF(w.RecoilHeat, 0, def.Recoil.HeatPerShot*RecoilRecoveryScale)
+ 		}
+ 	}
+ 	return evs
+ }
+ 
+ func (s *Sim) selectSlot(p *Player, slot uint8) []Event {
+-	if slot < SlotPrimary || slot > SlotCharge || slot == p.ActiveSlot {
++	if slot < SlotPrimary || slot > SlotCharge {
++		return nil
++	}
++	if slot == SlotGrenade {
++		// Entering slot 4 picks the first owned grenade; pressing 4 again cycles.
++		return s.selectGrenadeSlot(p, p.ActiveSlot == SlotGrenade)
++	}
++	if slot == p.ActiveSlot {
+ 		return nil
+ 	}
+ 	var id string
+ 	switch slot {
+ 	case SlotPrimary:
+ 		id = p.Loadout.Primary
+ 	case SlotSecondary:
+ 		id = p.Loadout.Secondary
+ 	case SlotBlade:
+ 		if p.Loadout.HasBlade {
+ 			id = "blade"
+ 		}
+-	case SlotGrenade:
+-		return nil // Task 9 owns grenade runtime
+ 	case SlotCharge:
+ 		if p.Loadout.HasBomb {
+ 			id = "charge"
+ 		}
+ 	}
+ 	if id == "" {
+ 		return nil
+ 	}
+-	if old := s.ActiveWeapon(p); old != nil {
+-		old.Reloading = false
+-		old.ReloadEndTick = 0
+-		old.Scoped = false
+-		old.ZoomLevel = 0
+-		old.ZoomEndTick = 0
+-		old.BurstLeft = 0
+-	}
++	cancelWeaponState(s.ActiveWeapon(p))
++	p.ActiveGrenade = ""
+ 	p.ActiveSlot = slot
+ 	if slot != SlotCharge {
+ 		if w := s.ensureWeapon(p, id, slot); w != nil {
+ 			w.Scoped = false
+ 			w.ZoomLevel = 0
+ 			w.ZoomEndTick = 0
+ 			w.BurstLeft = 0
+ 			if def := s.WeaponDefFor(w); def != nil {
+ 				w.DrawEndTick = s.tick + uint32(ticksFor(def.DrawTime))
+ 			}
+@@ -731,36 +732,41 @@ func (s *Sim) tryPickupWeapon(p *Player) []Event {
+ 	}
+ 	inst.Scoped = false
+ 	inst.ZoomLevel = 0
+ 	inst.ZoomEndTick = 0
+ 	inst.Reloading = false
+ 	inst.ReloadEndTick = 0
+ 	inst.BurstLeft = 0
+ 	inst.DrawEndTick = s.tick + uint32(ticksFor(def.DrawTime))
+ 	p.Weapons[inst.ID] = &inst
+ 	p.ActiveSlot = inst.Slot
++	p.ActiveGrenade = ""
++	p.PrevSlot = 0
+ 	return []Event{{Type: EvPickup, Actor: p.ID, Pos: d.Pos, Weapon: inst.ID}}
+ }
+ 
+ // stepWeapon runs timers, slot selection, pickup, drop, alt toggles, reload
+ // and firing for one living player tick.
+ func (s *Sim) stepWeapon(p *Player, in Input) []Event {
+ 	var evs []Event
+ 	if w := s.ActiveWeapon(p); w != nil {
+ 		evs = append(evs, s.updateWeaponTimers(p, w)...)
+ 	}
+ 	if in.Slot >= SlotPrimary && in.Slot <= SlotCharge {
+ 		evs = append(evs, s.selectSlot(p, in.Slot)...)
+ 	}
+ 	if in.Buttons&BtnUse != 0 {
+ 		evs = append(evs, s.tryPickupWeapon(p)...)
+ 	}
++	if p.ActiveSlot == SlotGrenade {
++		return append(evs, s.handleGrenadeInput(p, in)...)
++	}
+ 	w := s.ActiveWeapon(p)
+ 	if w == nil {
+ 		return evs
+ 	}
+ 	def := s.WeaponDefFor(w)
+ 	if def == nil {
+ 		return evs
+ 	}
+ 	alt := in.Buttons&BtnAlt != 0 && p.prevButtons&BtnAlt == 0
+ 	reloadPress := in.Buttons&BtnReload != 0 && p.prevButtons&BtnReload == 0

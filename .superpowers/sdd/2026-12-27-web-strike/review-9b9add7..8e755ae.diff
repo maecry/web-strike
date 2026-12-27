@@ -1,0 +1,2911 @@
+# Review package: 9b9add7..8e755ae
+
+## Commits
+commit 8e755aead292ccb29d2d80ceb4e466c9a79c15c9
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 20:50:30 2026 +0700
+
+    feat: add reference-faithful movement simulation and map route tests
+
+## Files changed
+ internal/game/collision.go            |  154 +++++
+ internal/game/const.go                |  130 ++++
+ internal/game/movement.go             |  398 +++++++++++++
+ internal/game/movement_test.go        |  633 ++++++++++++++++++++
+ internal/game/route_test.go           |  214 +++++++
+ shared/map/README.md                  |   17 +-
+ shared/map/siesta.json                |  135 +++--
+ shared/testdata/movement_vectors.json | 1056 +++++++++++++++++++++++++++++++++
+ 8 files changed, 2667 insertions(+), 70 deletions(-)
+
+## Diff
+diff --git a/internal/game/collision.go b/internal/game/collision.go
+new file mode 100644
+index 0000000..51adea9
+--- /dev/null
++++ b/internal/game/collision.go
+@@ -0,0 +1,154 @@
++package game
++
++import "math"
++
++// Collision helpers for the movement engine. They adapt Source's swept AABB
++// traces to siesta's box/ramp solids; step height and geometry semantics match
++// World.OverlapHull (boxes rising <= StepHeight above the feet are climbable,
++// ramps are terrain).
++
++// eachNear calls fn for every solid in the broadphase cells overlapping the
++// XZ rectangle [minX,maxX] x [minZ,maxZ], each solid at most once.
++func (w *World) eachNear(minX, maxX, minZ, maxZ float64, fn func(s *Solid)) {
++	ix0 := int(math.Floor((minX - w.originX) / broadphaseCell))
++	ix1 := int(math.Floor((maxX - w.originX) / broadphaseCell))
++	iz0 := int(math.Floor((minZ - w.originZ) / broadphaseCell))
++	iz1 := int(math.Floor((maxZ - w.originZ) / broadphaseCell))
++	seen := map[int]bool{}
++	for iz := max(iz0, 0); iz <= min(iz1, w.rows-1); iz++ {
++		for ix := max(ix0, 0); ix <= min(ix1, w.cols-1); ix++ {
++			for _, idx := range w.cells[iz*w.cols+ix] {
++				if seen[idx] {
++					continue
++				}
++				seen[idx] = true
++				fn(&w.m.Solids[idx])
++			}
++		}
++	}
++}
++
++// hullBlockedAt reports whether a hull (feet center pos, half width hw, height h)
++// collides with a solid that is not climbable. Boxes whose top is at most
++// pos.Y+step do not block. Ramps always use the shared StepHeight terrain
++// tolerance so walking and jumping along a slope is not treated as a wall,
++// while a ramp's tall end still blocks a hull at grade.
++func (w *World) hullBlockedAt(pos Vec3, hw, h, step float64) bool {
++	minX, maxX := pos.X-hw, pos.X+hw
++	minZ, maxZ := pos.Z-hw, pos.Z+hw
++	blocked := false
++	w.eachNear(minX, maxX, minZ, maxZ, func(s *Solid) {
++		if blocked {
++			return
++		}
++		if maxX <= s.Min.X+insideEp || minX >= s.Max.X-insideEp ||
++			maxZ <= s.Min.Z+insideEp || minZ >= s.Max.Z-insideEp {
++			return
++		}
++		if s.Kind == "ramp" {
++			if pos.Y+h <= rampBase {
++				return
++			}
++			x0, x1 := math.Max(minX, s.Min.X), math.Min(maxX, s.Max.X)
++			z0, z1 := math.Max(minZ, s.Min.Z), math.Min(maxZ, s.Max.Z)
++			if rampTopInRect(s, x0, x1, z0, z1) > pos.Y+StepHeight+insideEp {
++				blocked = true
++			}
++			return
++		}
++		if s.Max.Y > pos.Y+step+insideEp && s.Min.Y < pos.Y+h-insideEp {
++			blocked = true
++		}
++	})
++	return blocked
++}
++
++// groundHeight returns the highest support surface at or below maxY under the
++// hull footprint (boxes' tops and ramp surfaces).
++func (w *World) groundHeight(pos Vec3, maxY, hw float64) (float64, bool) {
++	minX, maxX := pos.X-hw, pos.X+hw
++	minZ, maxZ := pos.Z-hw, pos.Z+hw
++	best, found := math.Inf(-1), false
++	w.eachNear(minX, maxX, minZ, maxZ, func(s *Solid) {
++		x0, x1 := math.Max(minX, s.Min.X), math.Min(maxX, s.Max.X)
++		z0, z1 := math.Max(minZ, s.Min.Z), math.Min(maxZ, s.Max.Z)
++		if x1 <= x0+insideEp || z1 <= z0+insideEp {
++			return
++		}
++		top := s.Max.Y
++		if s.Kind == "ramp" {
++			top = rampTopInRect(s, x0, x1, z0, z1)
++		}
++		if top <= maxY+insideEp && (!found || top > best) {
++			best, found = top, true
++		}
++	})
++	return best, found
++}
++
++// ceilingHeight returns the lowest box underside strictly above minY over the
++// hull footprint. Ramps are terrain, never ceilings.
++func (w *World) ceilingHeight(pos Vec3, hw, minY float64) (float64, bool) {
++	minX, maxX := pos.X-hw, pos.X+hw
++	minZ, maxZ := pos.Z-hw, pos.Z+hw
++	best, found := math.Inf(1), false
++	w.eachNear(minX, maxX, minZ, maxZ, func(s *Solid) {
++		if s.Kind != "box" {
++			return
++		}
++		if maxX <= s.Min.X+insideEp || minX >= s.Max.X-insideEp ||
++			maxZ <= s.Min.Z+insideEp || minZ >= s.Max.Z-insideEp {
++			return
++		}
++		if s.Min.Y > minY+insideEp && (!found || s.Min.Y < best) {
++			best, found = s.Min.Y, true
++		}
++	})
++	return best, found
++}
++
++// moveAxis sweeps the hull along one axis by delta in substeps no larger than
++// 8 u so thin solids cannot be tunneled through at high speed. When blocked it
++// binary-searches the last free position on that axis and reports blocked.
++func (w *World) moveAxis(pos Vec3, axis int, delta, hw, h, step float64) (Vec3, bool) {
++	if delta == 0 {
++		return pos, false
++	}
++	const maxSub = 8.0
++	n := int(math.Ceil(math.Abs(delta) / maxSub))
++	if n < 1 {
++		n = 1
++	}
++	sub := delta / float64(n)
++	for i := 0; i < n; i++ {
++		cur := axisVal(pos, axis)
++		cand := pos
++		setAxis(&cand, axis, cur+sub)
++		if !w.hullBlockedAt(cand, hw, h, step) {
++			pos = cand
++			continue
++		}
++		lo, hi := 0.0, 1.0
++		for k := 0; k < 12; k++ {
++			mid := (lo + hi) / 2
++			c := pos
++			setAxis(&c, axis, cur+sub*mid)
++			if w.hullBlockedAt(c, hw, h, step) {
++				hi = mid
++			} else {
++				lo = mid
++			}
++		}
++		setAxis(&pos, axis, cur+sub*lo)
++		return pos, true
++	}
++	return pos, false
++}
++
++// moveHorizontal slides the hull by (dx, dz), resolving X then Z independently
++// so a blocked axis does not stop the other (wall sliding).
++func (w *World) moveHorizontal(pos Vec3, dx, dz, hw, h, step float64) (Vec3, bool, bool) {
++	pos, blockedX := w.moveAxis(pos, 0, dx, hw, h, step)
++	pos, blockedZ := w.moveAxis(pos, 2, dz, hw, h, step)
++	return pos, blockedX, blockedZ
++}
+diff --git a/internal/game/const.go b/internal/game/const.go
+new file mode 100644
+index 0000000..c4e8ceb
+--- /dev/null
++++ b/internal/game/const.go
+@@ -0,0 +1,130 @@
++package game
++
++import "math"
++
++// Movement and simulation constants (Source/Hammer units, 64 Hz).
++// Values follow cs_gamemovement.cpp, cs_shareddefs.cpp and movevars_shared.cpp.
++const (
++	TickRate           = 64
++	TickDT             = 1.0 / 64.0
++	RunSpeed           = 260.0
++	WalkModifier       = 0.52
++	CrouchModifier     = 0.34
++	Accel              = 5.5
++	AirAccel           = 12.0
++	Friction           = 5.2
++	StopSpeed          = 80.0
++	MaxSpeed           = 320.0
++	Gravity            = 800.0
++	JumpImpulse        = 301.993377
++	AirMaxWishSpeed    = 30.0
++	MaxVelocity        = 3500.0
++	StepHeight         = 18.0
++	PlayerHalfWidth    = 16.0
++	StandHeight        = 72.0
++	CrouchHeight       = 54.0
++	StandEye           = 64.0
++	CrouchEye          = 46.0
++	AccelerateMinScale = 250.0 // CS:GO Accelerate override: flMaxSpeed = 250
++
++	// Stamina (sv_staminamax / STAMINA_RANGE / sv_stamina*).
++	StaminaMax          = 80.0
++	StaminaRange        = 100.0
++	StaminaRecoveryRate = 60.0
++	StaminaJumpCost     = 0.080
++	StaminaLandCost     = 0.050
++
++	// Duck handling (CS_PLAYER_DUCK_SPEED_IDEAL and Duck()).
++	DuckSpeedIdeal   = 8.0
++	DuckSpeedFactor  = 0.8 // ducking is slower than unducking: 6.4/s vs 8/s
++	UnduckMinSpeed   = 1.5
++	DuckRepeatWindow = 0.4 // sv_timebetweenducks
++
++	// Non-jump upward velocity threshold in CategorizePosition.
++	nonJumpVelocity = 140.0
++	// Landing event threshold: below this fall speed the landing is silent in events.
++	landEventSpeed = 50.0
++	// Footstep stride length in units for MoveFootstep events.
++	footstepStride = 96.0
++)
++
++// Input button bits.
++const (
++	BtnJump uint32 = 1 << iota
++	BtnDuck
++	BtnWalk
++	BtnFire
++	BtnAlt
++	BtnReload
++	BtnUse
++	BtnCycleGrenade
++	BtnLastWeapon
++	BtnDrop
++)
++
++// Input is one tick of client movement input.
++type Input struct {
++	Seq     uint32
++	Tick    uint32
++	Forward int8
++	Side    int8
++	Yaw     float32
++	Pitch   float32
++	Buttons uint32
++	Slot    uint8
++}
++
++// MoveState is the authoritative movement state of one player.
++type MoveState struct {
++	Pos                 Vec3
++	Vel                 Vec3
++	OnGround            bool
++	DuckFrac            float64
++	Stamina             float64
++	DuckHeld            bool
++	JumpHeld            bool
++	LastDuckReleaseTick uint32
++	LastJumpTick        uint32
++	LastLandTick        uint32
++	FallSpeed           float64
++}
++
++// MoveEventType identifies a movement event emitted by StepMovement.
++type MoveEventType uint8
++
++const (
++	MoveFootstep MoveEventType = iota
++	MoveLanded
++	MoveJumped
++)
++
++// MoveEvent is a discrete movement event at a world position.
++type MoveEvent struct {
++	Type MoveEventType
++	Pos  Vec3
++}
++
++// HullHeight returns the player hull height for a crouch fraction in [0, 1].
++func HullHeight(duckFrac float64) float64 {
++	f := clampF(duckFrac, 0, 1)
++	return StandHeight - (StandHeight-CrouchHeight)*f
++}
++
++// EyeHeight returns the eye height above the feet for a crouch fraction in [0, 1].
++func EyeHeight(duckFrac float64) float64 {
++	f := clampF(duckFrac, 0, 1)
++	return StandEye - (StandEye-CrouchEye)*f
++}
++
++// ForwardFromYaw returns the horizontal forward vector: yaw 0 is north (-Z)
++// and positive yaw turns left (counter-clockwise seen from above).
++func ForwardFromYaw(yawDeg float64) Vec3 {
++	r := yawDeg * math.Pi / 180
++	return Vec3{-math.Sin(r), 0, -math.Cos(r)}
++}
++
++// RightFromYaw returns the horizontal right vector for a yaw in degrees.
++func RightFromYaw(yawDeg float64) Vec3 {
++	r := yawDeg * math.Pi / 180
++	return Vec3{math.Cos(r), 0, -math.Sin(r)}
++}
+diff --git a/internal/game/movement.go b/internal/game/movement.go
+new file mode 100644
+index 0000000..e8bb3be
+--- /dev/null
++++ b/internal/game/movement.go
+@@ -0,0 +1,398 @@
++package game
++
++import "math"
++
++func clampF(v, lo, hi float64) float64 {
++	if v < lo {
++		return lo
++	}
++	if v > hi {
++		return hi
++	}
++	return v
++}
++
++func approachF(cur, target, step float64) float64 {
++	if cur < target {
++		return math.Min(cur+step, target)
++	}
++	return math.Max(cur-step, target)
++}
++
++// clampVelocity mirrors CheckVelocity: NaN components become 0 and every
++// component is bounded by +/-MaxVelocity.
++func clampVelocity(v *Vec3) {
++	for _, c := range []*float64{&v.X, &v.Y, &v.Z} {
++		if math.IsNaN(*c) || math.IsInf(*c, 0) {
++			*c = 0
++			continue
++		}
++		*c = clampF(*c, -MaxVelocity, MaxVelocity)
++	}
++}
++
++// StepMovement advances one player tick. It ports the Kisak-Strike/CS:GO
++// movement pipeline in source order:
++//
++//	CheckParameters (duck anti-spam, walk crop, stamina slow)
++//	ReduceTimers (stamina recovery)
++//	CategorizePosition / fall-velocity store
++//	Duck + HandleDuckingSpeedCrop
++//	FullWalkMove: StartGravity, CheckJumpButton, Friction, Accelerate/WalkMove
++//	or AirMove, CategorizePosition, FinishGravity, CheckFalling
++//
++// The trace interface is adapted to siesta's box/ramp world (see collision.go).
++func StepMovement(w *World, st *MoveState, in Input, weaponMaxSpeed float64, tick uint32, dt float64) []MoveEvent {
++	if w == nil || st == nil || dt <= 0 {
++		return nil
++	}
++	var events []MoveEvent
++
++	baseMax := weaponMaxSpeed
++	if baseMax <= 0 {
++		baseMax = RunSpeed
++	}
++	hw := PlayerHalfWidth
++
++	// Sanitize persistent state.
++	st.Stamina = clampF(st.Stamina, 0, StaminaMax)
++	st.DuckFrac = clampF(st.DuckFrac, 0, 1)
++	if math.IsNaN(st.FallSpeed) || st.FallSpeed < 0 {
++		st.FallSpeed = 0
++	}
++	clampVelocity(&st.Vel)
++
++	// ---- CheckParameters: duck button anti-spam (DuckingEnabled) ----
++	// A press inside sv_timebetweenducks (0.4 s) of the previous release is
++	// masked off until the window elapses while held. shortcut: a release on
++	// tick 0 cannot be told apart from "never released", so it is not delayed.
++	rawDuck := in.Buttons&BtnDuck != 0
++	if rawDuck {
++		if !st.DuckHeld {
++			if st.LastDuckReleaseTick == 0 || float64(tick-st.LastDuckReleaseTick)*dt >= DuckRepeatWindow {
++				st.DuckHeld = true
++			}
++		}
++	} else {
++		if st.DuckHeld {
++			st.LastDuckReleaseTick = tick
++		}
++		st.DuckHeld = false
++	}
++
++	// ---- CheckParameters: walk crop and stamina slow ----
++	ducking := st.DuckHeld || st.DuckFrac > 0
++	walkDown := in.Buttons&BtnWalk != 0 && !ducking
++	maxSpeed := baseMax
++	walking := false
++	if walkDown {
++		// The walk key is only cropped once near walking speed; above that the
++		// player decelerates naturally.
++		if st.Vel.Len() < baseMax*WalkModifier+25.0 {
++			maxSpeed *= WalkModifier
++			walking = true
++		}
++	}
++	if st.Stamina > 0 {
++		scale := clampF(1-st.Stamina/StaminaRange, 0, 1)
++		maxSpeed *= scale * scale
++	}
++
++	// ---- CategorizePosition (tick start) ----
++	h := HullHeight(st.DuckFrac)
++	if st.OnGround {
++		if st.Vel.Y > nonJumpVelocity {
++			st.OnGround = false
++		} else if floor, ok := w.groundHeight(st.Pos, st.Pos.Y+insideEp, hw); ok && st.Pos.Y-floor <= StepHeight+insideEp {
++			st.Pos.Y = floor
++		} else {
++			st.OnGround = false
++		}
++	}
++	// Store downward speed before gravity/move (PlayerMove m_flFallVelocity).
++	if !st.OnGround {
++		st.FallSpeed = -st.Vel.Y
++	}
++
++	// ---- ReduceTimers: stamina recovery ----
++	if st.Stamina > 0 {
++		st.Stamina -= dt * StaminaRecoveryRate
++		if st.Stamina < 0 {
++			st.Stamina = 0
++		}
++	}
++
++	// ---- Duck() ----
++	touchingGround := st.OnGround
++	canUnduck := !w.OverlapHull(st.Pos, hw, StandHeight)
++	if st.DuckHeld {
++		if st.DuckFrac < 1 {
++			if !touchingGround {
++				// FinishDuck: ducking finishes immediately in the air.
++				st.DuckFrac = 1
++			} else {
++				st.DuckFrac = approachF(st.DuckFrac, 1, dt*DuckSpeedIdeal*DuckSpeedFactor)
++			}
++		}
++	} else if st.DuckFrac > 0 {
++		if canUnduck {
++			if !touchingGround {
++				// FinishUnDuck: unducking finishes immediately in the air.
++				st.DuckFrac = 0
++			} else {
++				st.DuckFrac = approachF(st.DuckFrac, 0, dt*math.Max(UnduckMinSpeed, DuckSpeedIdeal))
++			}
++		} else {
++			// Blocked by a low ceiling: stay fully ducked.
++			st.DuckFrac = 1
++		}
++	}
++	h = HullHeight(st.DuckFrac)
++
++	// ---- HandleDuckingSpeedCrop ----
++	ducking = st.DuckHeld || st.DuckFrac > 0
++	if ducking {
++		maxSpeed *= CrouchModifier*st.DuckFrac + 1 - st.DuckFrac
++	}
++
++	// ---- Wish direction and speed ----
++	// Input Forward/Side are unit fractions; the command magnitude is clamped
++	// to the speed cap (diagonal movement does not exceed maxSpeed).
++	fwd := ForwardFromYaw(float64(in.Yaw))
++	right := RightFromYaw(float64(in.Yaw))
++	fmove, smove := float64(in.Forward), float64(in.Side)
++	wish := Vec3{fwd.X*fmove + right.X*smove, 0, fwd.Z*fmove + right.Z*smove}
++	wishLen := wish.Len2D()
++	var wishdir Vec3
++	if wishLen > 0 {
++		wishdir = wish.Mul(1 / wishLen)
++	}
++	wishFrac := math.Min(wishLen, 1)
++	wishspeed := maxSpeed * wishFrac
++
++	// ---- FullWalkMove ----
++	// StartGravity.
++	st.Vel.Y -= Gravity * dt * 0.5
++
++	// CheckJumpButton.
++	if in.Buttons&BtnJump != 0 {
++		if !st.OnGround {
++			st.JumpHeld = true // in air: no effect, don't pogo on landing
++		} else if !st.JumpHeld && !(!st.DuckHeld && st.DuckFrac > 0.75) {
++			// PreventBunnyJumping: crop velocity to 1.0x player max speed.
++			maxScaled := math.Min(RunSpeed, baseMax)
++			if maxScaled > 0 {
++				if spd := st.Vel.Len(); spd > maxScaled {
++					st.Vel = st.Vel.Mul(maxScaled / spd)
++				}
++			}
++			st.OnGround = false
++			startz := st.Vel.Y
++			if st.DuckHeld || st.DuckFrac > 0 {
++				st.Vel.Y = JumpImpulse
++			} else {
++				st.Vel.Y += JumpImpulse
++			}
++			if st.Stamina > 0 {
++				st.Vel.Y *= clampF(1-st.Stamina/StaminaRange, 0, 1)
++			}
++			// FinishGravity inside CheckJumpButton.
++			st.Vel.Y -= Gravity * dt * 0.5
++			clampVelocity(&st.Vel)
++			outJump := st.Vel.Y - startz
++			st.Stamina = clampF(st.Stamina+StaminaJumpCost*outJump, 0, StaminaMax)
++			st.JumpHeld = true
++			st.LastJumpTick = tick
++			events = append(events, MoveEvent{Type: MoveJumped, Pos: st.Pos})
++		}
++	} else {
++		st.JumpHeld = false
++	}
++
++	landedThisTick := false
++	if st.OnGround {
++		// Grounded: no vertical velocity, clear fall speed, friction.
++		st.Vel.Y = 0
++		st.FallSpeed = 0
++		applyFriction(st, dt)
++
++		// WalkMove: Accelerate override, then the max speed clamp.
++		accelerateCSGO(st, wishdir, wishspeed, Accel, baseMax, ducking, walking, dt)
++		st.Vel.Y = 0
++		if l := st.Vel.Len(); l > maxSpeed && l > 0 {
++			st.Vel = st.Vel.Mul(maxSpeed / l)
++		}
++		if spd := st.Vel.Len(); spd < 1.0 {
++			st.Vel.X, st.Vel.Z = 0, 0
++		}
++
++		// Horizontal move with step tolerance; floor snap below handles steps,
++		// ramps and step-downs (Source WalkMove + StepMove + StayOnGround).
++		// Hitting an axis-aligned wall clips that velocity component (Source
++		// ClipVelocity against the wall plane).
++		var bx, bz bool
++		st.Pos, bx, bz = w.moveHorizontal(st.Pos, st.Vel.X*dt, st.Vel.Z*dt, hw, h, StepHeight)
++		if bx {
++			st.Vel.X = 0
++		}
++		if bz {
++			st.Vel.Z = 0
++		}
++		if floor, ok := w.groundHeight(st.Pos, st.Pos.Y+StepHeight, hw); ok && floor >= st.Pos.Y-StepHeight-insideEp {
++			st.Pos.Y = floor
++		} else {
++			// Walked off an edge taller than step height.
++			st.OnGround = false
++		}
++	} else {
++		// AirMove: air accelerate, then swept 3D translation.
++		airAccelerate(st, wishdir, wishspeed, AirAccel, dt)
++
++		var bx, bz bool
++		st.Pos, bx, bz = w.moveHorizontal(st.Pos, st.Vel.X*dt, st.Vel.Z*dt, hw, h, 0)
++		if bx {
++			st.Vel.X = 0
++		}
++		if bz {
++			st.Vel.Z = 0
++		}
++		if st.Vel.Y > 0 {
++			newY := st.Pos.Y + st.Vel.Y*dt
++			if ceil, ok := w.ceilingHeight(st.Pos, hw, st.Pos.Y); ok && newY+h > ceil {
++				newY = ceil - h
++				st.Vel.Y = 0
++			}
++			st.Pos.Y = newY
++		} else {
++			newY := st.Pos.Y + st.Vel.Y*dt
++			if floor, ok := w.groundHeight(st.Pos, st.Pos.Y+insideEp, hw); ok && newY <= floor {
++				st.Pos.Y = floor
++				st.Vel.Y = 0
++				st.OnGround = true
++				landedThisTick = true
++			} else {
++				st.Pos.Y = newY
++			}
++		}
++	}
++
++	// CategorizePosition after the move.
++	if !st.OnGround && !landedThisTick {
++		if floor, ok := w.groundHeight(st.Pos, st.Pos.Y+insideEp, hw); ok && st.Vel.Y <= 0 && st.Pos.Y-floor <= 2.0+insideEp {
++			st.Pos.Y = floor
++			st.OnGround = true
++			st.Vel.Y = 0
++		}
++	}
++
++	// FinishGravity.
++	st.Vel.Y -= Gravity * dt * 0.5
++	clampVelocity(&st.Vel)
++	if st.OnGround {
++		st.Vel.Y = 0
++	}
++
++	// CheckFalling / OnLand.
++	if st.OnGround && st.FallSpeed > 0 {
++		if st.FallSpeed >= landEventSpeed {
++			events = append(events, MoveEvent{Type: MoveLanded, Pos: st.Pos})
++		}
++		st.Stamina = clampF(st.Stamina+StaminaLandCost*st.FallSpeed, 0, StaminaMax)
++		st.FallSpeed = 0
++		st.LastLandTick = tick
++	}
++
++	// Footsteps: one event per ~96 u stride while running on the ground.
++	if st.OnGround {
++		if spd := st.Vel.Len2D(); spd > 140 {
++			p0 := float64(tick) * spd * dt / footstepStride
++			p1 := float64(tick+1) * spd * dt / footstepStride
++			if int(p1) != int(p0) {
++				events = append(events, MoveEvent{Type: MoveFootstep, Pos: st.Pos})
++			}
++		}
++	}
++	return events
++}
++
++// applyFriction is CGameMovement::Friction (ground friction only).
++func applyFriction(st *MoveState, dt float64) {
++	speed := st.Vel.Len()
++	if speed < 0.1 {
++		return
++	}
++	drop := 0.0
++	if st.OnGround {
++		control := speed
++		if control < StopSpeed {
++			control = StopSpeed
++		}
++		drop = control * Friction * dt
++	}
++	newspeed := speed - drop
++	if newspeed < 0 {
++		newspeed = 0
++	}
++	if newspeed != speed {
++		st.Vel = st.Vel.Mul(newspeed / speed)
++	}
++}
++
++// accelerateCSGO is the CCSGameMovement::Accelerate override with
++// sv_accelerate_use_weapon_speed = 1 and SV_ACCELERATE_EXPONENT_TIME = 0.
++// The slow-scoped-sniper exception needs zoom state that movement does not
++// carry and is omitted.
++func accelerateCSGO(st *MoveState, wishdir Vec3, wishspeed, accel, baseMax float64, ducking, walking bool, dt float64) {
++	currentspeed := st.Vel.Dot(wishdir)
++	addspeed := wishspeed - currentspeed
++	if addspeed <= 0 {
++		return
++	}
++	if currentspeed < 0 {
++		currentspeed = 0
++	}
++	flMaxSpeed := AccelerateMinScale
++	fAccelerationScale := math.Max(flMaxSpeed, wishspeed)
++	flGoalSpeed := fAccelerationScale
++	flStoredAccel := accel
++	weaponScale := math.Min(1.0, baseMax/flMaxSpeed)
++	flGoalSpeed *= weaponScale
++	if !ducking && !walking {
++		fAccelerationScale *= weaponScale
++	}
++	if ducking {
++		fAccelerationScale *= CrouchModifier
++		flGoalSpeed *= CrouchModifier
++	}
++	if walking {
++		fAccelerationScale *= WalkModifier
++		flGoalSpeed *= WalkModifier
++		if currentspeed > flGoalSpeed-5 {
++			flStoredAccel *= clampF(1-(math.Max(0, currentspeed-(flGoalSpeed-5))/math.Max(0, 5)), 0, 1)
++		}
++	}
++	accelspeed := flStoredAccel * dt * fAccelerationScale
++	if accelspeed > addspeed {
++		accelspeed = addspeed
++	}
++	st.Vel = st.Vel.Add(wishdir.Mul(accelspeed))
++}
++
++// airAccelerate is CGameMovement::AirAccelerate: addspeed uses wishspeed capped
++// at AirMaxWishSpeed (30), while accelspeed scales with the uncapped wishspeed.
++func airAccelerate(st *MoveState, wishdir Vec3, wishspeed, accel, dt float64) {
++	wishspd := wishspeed
++	if wishspd > AirMaxWishSpeed {
++		wishspd = AirMaxWishSpeed
++	}
++	currentspeed := st.Vel.Dot(wishdir)
++	addspeed := wishspd - currentspeed
++	if addspeed <= 0 {
++		return
++	}
++	accelspeed := accel * wishspeed * dt
++	if accelspeed > addspeed {
++		accelspeed = addspeed
++	}
++	st.Vel = st.Vel.Add(wishdir.Mul(accelspeed))
++}
+diff --git a/internal/game/movement_test.go b/internal/game/movement_test.go
+new file mode 100644
+index 0000000..a93eb27
+--- /dev/null
++++ b/internal/game/movement_test.go
+@@ -0,0 +1,633 @@
++package game
++
++import (
++	"encoding/json"
++	"math"
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++// flatCourse builds the synthetic movement test map: a 4000x4000 floor at y=0,
++// an 18 u step box, a 24 u block, a 36 u ramp along +x with a top platform and
++// a floating 60 u-clearance ceiling box. Features sit in separate z lanes.
++func flatCourse() (*MapData, *World) {
++	m := &MapData{
++		Version: 1,
++		Name:    "flat_course",
++		Solids: []Solid{
++			{ID: "floor", Kind: "box", Min: Vec3{-2000, -48, -2000}, Max: Vec3{2000, 0, 2000}, Material: "sand_floor"},
++			{ID: "step18", Kind: "box", Min: Vec3{300, 0, -100}, Max: Vec3{420, 18, 100}, Material: "stone_wall"},
++			{ID: "block24", Kind: "box", Min: Vec3{600, 0, -100}, Max: Vec3{720, 24, 100}, Material: "stone_wall"},
++			{ID: "ramp", Kind: "ramp", Min: Vec3{900, 0, -400}, Max: Vec3{1300, 36, -200}, Axis: "x", YMin: 0, YMax: 36, Material: "sand_floor"},
++			{ID: "ramp_top", Kind: "box", Min: Vec3{1300, 0, -400}, Max: Vec3{1700, 36, -200}, Material: "sand_floor"},
++			{ID: "low_ceiling", Kind: "box", Min: Vec3{0, 60, -700}, Max: Vec3{400, 96, -500}, Material: "stone_wall"},
++		},
++	}
++	w, err := buildWorld(m)
++	if err != nil {
++		panic(err)
++	}
++	return m, w
++}
++
++const yawEast = 270.0
++
++func testInput(tick int, yaw float64, fwd, side int8, buttons uint32) Input {
++	return Input{Seq: uint32(tick), Tick: uint32(tick), Forward: fwd, Side: side, Yaw: float32(yaw), Buttons: buttons}
++}
++
++func runTicks(w *World, st *MoveState, weaponSpeed float64, ticks int, in func(tick int) Input) []MoveEvent {
++	var all []MoveEvent
++	for i := 0; i < ticks; i++ {
++		all = append(all, StepMovement(w, st, in(i), weaponSpeed, uint32(i), TickDT)...)
++	}
++	return all
++}
++
++func TestRunWalkCrouchWeaponSpeeds(t *testing.T) {
++	_, w := flatCourse()
++	cases := []struct {
++		name    string
++		buttons uint32
++		weapon  float64
++		want    float64
++	}{
++		{"run", 0, 260, 260},
++		{"walk", BtnWalk, 260, 135.2},
++		{"crouch", BtnDuck, 260, 88.4},
++		{"blade", 0, 250, 250},
++		{"marauder", 0, 215, 215},
++		{"titan", 0, 200, 200},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			st := MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++			runTicks(w, &st, c.weapon, 320, func(i int) Input {
++				return testInput(i, yawEast, 1, 0, c.buttons)
++			})
++			if c.buttons == BtnDuck && st.DuckFrac != 1 {
++				t.Fatalf("DuckFrac = %v, want 1", st.DuckFrac)
++			}
++			if got := st.Vel.Len2D(); math.Abs(got-c.want) > 1 {
++				t.Errorf("speed = %.3f, want %.1f +/- 1", got, c.want)
++			}
++		})
++	}
++}
++
++func TestCounterStrafeStopsFast(t *testing.T) {
++	_, w := flatCourse()
++	st := MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++	runTicks(w, &st, 260, 64, func(i int) Input { return testInput(i, yawEast, 1, 0, 0) })
++	runEnd := st.Pos
++	maxEast := runEnd.X
++	stopTicks := -1
++	for i := 0; i < 32 && stopTicks < 0; i++ {
++		// Hold the opposite (west) direction until horizontal speed drops below 20.
++		StepMovement(w, &st, testInput(64+i, 90, 1, 0, 0), 260, uint32(64+i), TickDT)
++		if st.Pos.X > maxEast {
++			maxEast = st.Pos.X
++		}
++		if st.Vel.Len2D() < 20 {
++			stopTicks = i + 1
++		}
++	}
++	if stopTicks < 0 || float64(stopTicks)*TickDT > 0.3 {
++		t.Fatalf("speed did not drop below 20 within 0.3 s (stopTicks=%d, speed=%.2f)", stopTicks, st.Vel.Len2D())
++	}
++	// Release the key after stopping and let friction settle; total return drift
++	// from the furthest east point must stay below 30 u.
++	runTicks(w, &st, 260, 40, func(i int) Input { return testInput(100+i, 90, 0, 0, 0) })
++	drift := maxEast - st.Pos.X
++	if drift < 0 {
++		drift = 0
++	}
++	if drift > 30 {
++		t.Errorf("reverse drift after counter-strafe = %.2f u, want < 30", drift)
++	}
++	if st.Vel.Len2D() > 0.1 {
++		t.Errorf("still sliding after release: speed %.3f", st.Vel.Len2D())
++	}
++}
++
++func TestJumpApexAndAirStrafe(t *testing.T) {
++	_, w := flatCourse()
++	// Standing jump apex. Faithful CS:GO ordering (StartGravity, jump,
++	// FinishGravity in CheckJumpButton, move, FinishGravity) gives ~54.65 u.
++	st := MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++	apex := 0.0
++	landed := false
++	var jumpEvents, landEvents int
++	for i := 0; i < 120; i++ {
++		ev := StepMovement(w, &st, testInput(i, yawEast, 0, 0, BtnJump), 260, uint32(i), TickDT)
++		if st.Pos.Y > apex {
++			apex = st.Pos.Y
++		}
++		for _, e := range ev {
++			switch e.Type {
++			case MoveJumped:
++				jumpEvents++
++			case MoveLanded:
++				landEvents++
++				landed = true
++			}
++		}
++	}
++	if !landed {
++		t.Fatal("jump never landed")
++	}
++	if jumpEvents != 1 {
++		t.Errorf("jump events = %d, want 1 (holding jump must not pogo)", jumpEvents)
++	}
++	if landEvents != 1 {
++		t.Errorf("land events = %d, want 1", landEvents)
++	}
++	if apex < 53.0 || apex > 56.0 {
++		t.Errorf("standing jump apex = %.3f u, want CS:GO discrete apex ~54.65 (53..56)", apex)
++	}
++
++	// Forward only in air must not add horizontal speed beyond run speed.
++	st = MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++	for i := 0; i < 64; i++ {
++		StepMovement(w, &st, testInput(i, yawEast, 1, 0, 0), 260, uint32(i), TickDT)
++	}
++	maxAirFwd := 0.0
++	leftGround := false
++	for i := 64; i < 140; i++ {
++		b := uint32(0)
++		if i == 64 {
++			b = BtnJump
++		}
++		StepMovement(w, &st, testInput(i, yawEast, 1, 0, b), 260, uint32(i), TickDT)
++		if !st.OnGround {
++			leftGround = true
++		}
++		if leftGround && !st.OnGround && st.Vel.Len2D() > maxAirFwd {
++			maxAirFwd = st.Vel.Len2D()
++		}
++	}
++	if !leftGround {
++		t.Fatal("jump did not leave ground")
++	}
++	if maxAirFwd > 260.5 {
++		t.Errorf("forward-only air speed = %.3f, want <= 260", maxAirFwd)
++	}
++
++	// Forward+right plus a leftward yaw turn while airborne (air-strafing):
++	// start moving east, jump, face north, hold forward+right and turn left.
++	st = MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++	for i := 0; i < 40; i++ {
++		StepMovement(w, &st, testInput(i, yawEast, 1, 0, 0), 260, uint32(i), TickDT)
++	}
++	maxAirStrafe := 0.0
++	crossedYaw := false
++	for i := 40; i < 140; i++ {
++		in := testInput(i, yawEast, 1, 0, 0)
++		switch {
++		case i < 42:
++			in.Buttons = BtnJump
++		case i < 110:
++			in.Yaw = float32((i - 42) * 2.0)
++			in.Side = 1
++		case i == 110:
++			in.Forward, in.Side, in.Yaw = 0, 0, 0
++		default:
++			in.Forward, in.Side, in.Yaw = 0, 0, 0
++		}
++		StepMovement(w, &st, in, 260, uint32(i), TickDT)
++		if i >= 42 && !st.OnGround {
++			sp := st.Vel.Len2D()
++			if sp > maxAirStrafe {
++				maxAirStrafe = sp
++			}
++			if in.Yaw > 45 {
++				crossedYaw = true
++			}
++		}
++	}
++	if !crossedYaw {
++		t.Fatal("air-strafe turn did not run")
++	}
++	if maxAirStrafe < 280 {
++		t.Errorf("air-strafe max speed = %.2f, want > 280 (speed gain over 260 run)", maxAirStrafe)
++	}
++}
++
++func TestCrouchHeadroomAndTransition(t *testing.T) {
++	_, w := flatCourse()
++	st := MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++	for i := 0; i < 5; i++ {
++		StepMovement(w, &st, testInput(i, yawEast, 0, 0, BtnDuck), 260, uint32(i), TickDT)
++	}
++	if st.DuckFrac <= 0.2 || st.DuckFrac >= 0.9 {
++		t.Errorf("DuckFrac after 5 ticks = %.3f, want partial crouch", st.DuckFrac)
++	}
++	if h := HullHeight(st.DuckFrac); math.Abs(h-(StandHeight-(StandHeight-CrouchHeight)*st.DuckFrac)) > 1e-9 || h >= StandHeight || h <= CrouchHeight {
++		t.Errorf("HullHeight(%.3f) = %.2f, want interpolated between 54 and 72", st.DuckFrac, h)
++	}
++	if e := EyeHeight(st.DuckFrac); math.Abs(e-(StandEye-(StandEye-CrouchEye)*st.DuckFrac)) > 1e-9 || e >= StandEye || e <= CrouchEye {
++		t.Errorf("EyeHeight(%.3f) = %.2f, want interpolated between 46 and 64", st.DuckFrac, e)
++	}
++	for i := 5; i < 13; i++ {
++		StepMovement(w, &st, testInput(i, yawEast, 0, 0, BtnDuck), 260, uint32(i), TickDT)
++	}
++	if st.DuckFrac != 1 || HullHeight(1) != CrouchHeight || EyeHeight(1) != CrouchEye {
++		t.Errorf("crouch not complete by 0.2 s: DuckFrac=%.3f hull=%.2f eye=%.2f", st.DuckFrac, HullHeight(st.DuckFrac), EyeHeight(st.DuckFrac))
++	}
++	for i := 13; i < 26; i++ {
++		StepMovement(w, &st, testInput(i, yawEast, 0, 0, 0), 260, uint32(i), TickDT)
++	}
++	if st.DuckFrac != 0 || HullHeight(0) != StandHeight || EyeHeight(0) != StandEye {
++		t.Errorf("uncrouch not complete: DuckFrac=%.3f hull=%.2f eye=%.2f", st.DuckFrac, HullHeight(st.DuckFrac), EyeHeight(st.DuckFrac))
++	}
++
++	// Under the 60 u ceiling (x 0..400, z -700..-500) a standing hull cannot fit.
++	under := Vec3{100, 0, -600}
++	if !w.OverlapHull(under, PlayerHalfWidth, StandHeight) {
++		t.Fatal("test setup: standing hull should not fit under 60 u ceiling")
++	}
++	st = MoveState{Pos: Vec3{360, 0, -600}, OnGround: true, DuckFrac: 1}
++	// Releasing duck under the ceiling is blocked.
++	for i := 0; i < 60; i++ {
++		StepMovement(w, &st, testInput(i, yawEast, 0, 0, 0), 260, uint32(i), TickDT)
++	}
++	if st.DuckFrac != 1 {
++		t.Fatalf("uncrouched under 60 u ceiling: DuckFrac=%.3f", st.DuckFrac)
++	}
++	// Walking east out from under the ceiling: still crouched while blocked,
++	// then uncrouches once the hull clears it.
++	uncrouchTick := -1
++	for i := 60; i < 200; i++ {
++		StepMovement(w, &st, testInput(i, yawEast, 1, 0, 0), 260, uint32(i), TickDT)
++		if st.Pos.X-PlayerHalfWidth < 400 && st.DuckFrac != 1 {
++			t.Fatalf("tick %d: uncrouched while still under ceiling (x=%.2f DuckFrac=%.3f)", i, st.Pos.X, st.DuckFrac)
++		}
++		if uncrouchTick < 0 && st.DuckFrac < 1 {
++			uncrouchTick = i
++		}
++		if uncrouchTick >= 0 && i-uncrouchTick > 10 && st.DuckFrac != 0 {
++			t.Fatalf("tick %d: uncrouch did not finish after leaving ceiling (DuckFrac=%.3f)", i, st.DuckFrac)
++		}
++	}
++	if uncrouchTick < 0 {
++		t.Fatal("never uncrouched after walking out")
++	}
++	if st.DuckFrac != 0 || HullHeight(st.DuckFrac) != StandHeight {
++		t.Errorf("final DuckFrac = %.3f, want 0", st.DuckFrac)
++	}
++}
++
++func TestStepUpRampAndBlockedStep(t *testing.T) {
++	_, w := flatCourse()
++	// 18 u step climbs without jumping, then the 24 u block stops the player.
++	st := MoveState{Pos: Vec3{0, 0, 0}, OnGround: true}
++	reachedStepTop := false
++	for i := 0; i < 220; i++ {
++		StepMovement(w, &st, testInput(i, yawEast, 1, 0, 0), 260, uint32(i), TickDT)
++		if st.Pos.X > 330 && st.Pos.X < 430 {
++			if math.Abs(st.Pos.Y-18) > 0.01 {
++				t.Fatalf("on step top at x=%.2f: y=%.3f, want 18", st.Pos.X, st.Pos.Y)
++			}
++			reachedStepTop = true
++		}
++		if !st.OnGround {
++			t.Fatalf("left ground while walking over step at x=%.2f y=%.2f", st.Pos.X, st.Pos.Y)
++		}
++	}
++	if !reachedStepTop {
++		t.Error("never stepped onto the 18 u box")
++	}
++	if st.Pos.Y > 0.01 {
++		t.Errorf("after step, y=%.2f, want back on grade 0", st.Pos.Y)
++	}
++	if st.Pos.X > 600-PlayerHalfWidth+0.5 {
++		t.Errorf("walked into/past the 24 u block: x=%.2f, want <= %.1f", st.Pos.X, 600-PlayerHalfWidth)
++	}
++	if st.Pos.X < 600-PlayerHalfWidth-2 {
++		t.Errorf("stopped short of the 24 u block: x=%.2f", st.Pos.X)
++	}
++
++	// Ramp up to the 36 u platform: stays grounded, raises smoothly.
++	st = MoveState{Pos: Vec3{850, 0, -300}, OnGround: true}
++	prevY := st.Pos.Y
++	reachedTop := false
++	for i := 0; i < 200; i++ {
++		StepMovement(w, &st, testInput(i, yawEast, 1, 0, 0), 260, uint32(i), TickDT)
++		if !st.OnGround {
++			t.Fatalf("ramp tick %d: left ground at x=%.2f y=%.3f", i, st.Pos.X, st.Pos.Y)
++		}
++		if st.Pos.X > 900 && st.Pos.X < 1300 {
++			if st.Pos.Y < prevY-1e-6 {
++				t.Fatalf("ramp tick %d: y decreased %.3f -> %.3f", i, prevY, st.Pos.Y)
++			}
++			if st.Pos.Y-prevY > StepHeight {
++				t.Fatalf("ramp tick %d: y jumped %.3f -> %.3f", i, prevY, st.Pos.Y)
++			}
++		}
++		prevY = st.Pos.Y
++		if st.Pos.X > 1320 {
++			reachedTop = true
++			break
++		}
++	}
++	if !reachedTop {
++		t.Fatalf("did not reach ramp top: x=%.2f", st.Pos.X)
++	}
++	if math.Abs(st.Pos.Y-36) > 0.01 {
++		t.Errorf("ramp top y = %.3f, want 36", st.Pos.Y)
++	}
++
++	// No tunneling through a 24 u obstacle at max velocity (airborne sweep).
++	_, w2 := flatCourse()
++	st = MoveState{Pos: Vec3{500, 1, 0}, Vel: Vec3{3500, 0, 0}, OnGround: false}
++	for i := 0; i < 8; i++ {
++		StepMovement(w2, &st, testInput(i, yawEast, 0, 0, 0), 260, uint32(i), TickDT)
++	}
++	if st.Pos.X > 600-PlayerHalfWidth+0.5 {
++		t.Errorf("tunneled through 24 u block at 3500 u/s: x=%.2f", st.Pos.X)
++	}
++}
++
++func TestStaminaAndDuckRepeatWindow(t *testing.T) {
++	_, w := flatCourse()
++	// Recovery 60/s and clamp to [0, 80].
++	st := MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true, Stamina: 80}
++	runTicks(w, &st, 260, 64, func(i int) Input { return testInput(i, yawEast, 0, 0, 0) })
++	if math.Abs(st.Stamina-20) > 0.5 {
++		t.Errorf("stamina after 1 s = %.2f, want ~20", st.Stamina)
++	}
++	runTicks(w, &st, 260, 64, func(i int) Input { return testInput(i+64, yawEast, 0, 0, 0) })
++	if st.Stamina != 0 {
++		t.Errorf("stamina after 2 s = %.2f, want 0", st.Stamina)
++	}
++	st = MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true, Stamina: 500}
++	StepMovement(w, &st, testInput(0, yawEast, 0, 0, 0), 260, 0, TickDT)
++	if st.Stamina > 80 || st.Stamina < 79 {
++		t.Errorf("stamina not clamped to <= 80: %.2f", st.Stamina)
++	}
++
++	// Repeated jumps: apex drops as stamina grows; stamina stays clamped.
++	st = MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++	tick := 0
++	var apexes [3]float64
++	for j := 0; j < 3; j++ {
++		// press and hold jump until landed
++		pressed := false
++		for {
++			b := uint32(0)
++			if !pressed {
++				b = BtnJump
++				pressed = true
++			}
++			StepMovement(w, &st, testInput(tick, yawEast, 0, 0, b), 260, uint32(tick), TickDT)
++			if st.Pos.Y > apexes[j] {
++				apexes[j] = st.Pos.Y
++			}
++			tick++
++			if st.OnGround && tick > 5 {
++				if st.Stamina < 0 || st.Stamina > 80 {
++					t.Fatalf("stamina out of range: %.2f", st.Stamina)
++				}
++				// release jump for one tick so the next tick can jump again
++				StepMovement(w, &st, testInput(tick, yawEast, 0, 0, 0), 260, uint32(tick), TickDT)
++				tick++
++				break
++			}
++		}
++	}
++	if apexes[0] < 53 || apexes[0] > 56 {
++		t.Errorf("first jump apex = %.2f, want ~54.65", apexes[0])
++	}
++	if apexes[1] > apexes[0]-5 {
++		t.Errorf("second jump apex = %.2f, want at least 5 u below first (%.2f)", apexes[1], apexes[0])
++	}
++	if apexes[2] > apexes[0]-5 {
++		t.Errorf("third jump apex = %.2f, want at least 5 u below first (%.2f)", apexes[2], apexes[0])
++	}
++
++	// Duck repeat window: a press within 0.4 s of release is ignored (the
++	// player finishes uncrouching) until the window elapses while held.
++	st = MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++	tick = 0
++	for ; tick < 30; tick++ {
++		StepMovement(w, &st, testInput(tick, yawEast, 0, 0, BtnDuck), 260, uint32(tick), TickDT)
++	}
++	if st.DuckFrac != 1 {
++		t.Fatalf("setup: not fully ducked (DuckFrac=%.3f)", st.DuckFrac)
++	}
++	releaseTick := tick
++	for ; tick < releaseTick+6; tick++ {
++		StepMovement(w, &st, testInput(tick, yawEast, 0, 0, 0), 260, uint32(tick), TickDT)
++	}
++	// Press again well inside the 0.4 s window and keep holding.
++	seenZero := false
++	for ; tick < releaseTick+60; tick++ {
++		StepMovement(w, &st, testInput(tick, yawEast, 0, 0, BtnDuck), 260, uint32(tick), TickDT)
++		sinceRelease := float64(tick-releaseTick) * TickDT
++		if sinceRelease < DuckRepeatWindow-2*TickDT && st.DuckFrac > 0.75 {
++			t.Fatalf("tick %d (%.3f s after release): suppressed duck press treated as fresh (DuckFrac=%.3f)", tick, sinceRelease, st.DuckFrac)
++		}
++		if st.DuckFrac == 0 {
++			seenZero = true
++		}
++	}
++	if !seenZero {
++		t.Error("duck press inside the 0.4 s window restarted crouching instead of letting the player stand")
++	}
++	if st.DuckFrac != 1 {
++		t.Errorf("held duck was not recognized after the 0.4 s window: DuckFrac=%.3f", st.DuckFrac)
++	}
++}
++
++func TestMovementVectors(t *testing.T) {
++	const rel = "../../shared/testdata/movement_vectors.json"
++	if os.Getenv("UPDATE_VECTORS") == "1" {
++		m, _ := flatCourse()
++		fx := vectorFile{Map: *m, Cases: vectorCases()}
++		for i := range fx.Cases {
++			w, err := buildWorld(&fx.Map)
++			if err != nil {
++				t.Fatal(err)
++			}
++			fx.Cases[i].Expect = runVectorCase(w, fx.Cases[i])
++		}
++		b, err := json.MarshalIndent(fx, "", " ")
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := os.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(rel, append(b, '\n'), 0o644); err != nil {
++			t.Fatal(err)
++		}
++		t.Logf("wrote %s (%d cases, %d bytes)", rel, len(fx.Cases), len(b))
++		return
++	}
++	b, err := os.ReadFile(rel)
++	if err != nil {
++		t.Fatalf("read fixture: %v", err)
++	}
++	var fx vectorFile
++	if err := json.Unmarshal(b, &fx); err != nil {
++		t.Fatalf("parse fixture: %v", err)
++	}
++	w, err := buildWorld(&fx.Map)
++	if err != nil {
++		t.Fatalf("fixture map: %v", err)
++	}
++	if len(fx.Cases) < 11 {
++		t.Fatalf("fixture has %d cases, want >= 11", len(fx.Cases))
++	}
++	for _, c := range fx.Cases {
++		got := runVectorCase(w, c)
++		exp := c.Expect
++		if got.Pos.Distance(exp.Pos) > 1e-3 {
++			t.Errorf("%s: pos = %+v, want %+v", c.Name, got.Pos, exp.Pos)
++		}
++		if got.Vel.Distance(exp.Vel) > 1e-3 {
++			t.Errorf("%s: vel = %+v, want %+v", c.Name, got.Vel, exp.Vel)
++		}
++		if got.OnGround != exp.OnGround {
++			t.Errorf("%s: onGround = %v, want %v", c.Name, got.OnGround, exp.OnGround)
++		}
++		if math.Abs(got.DuckFrac-exp.DuckFrac) > 1e-6 {
++			t.Errorf("%s: duckFrac = %v, want %v", c.Name, got.DuckFrac, exp.DuckFrac)
++		}
++		if math.Abs(got.Stamina-exp.Stamina) > 1e-5 {
++			t.Errorf("%s: stamina = %v, want %v", c.Name, got.Stamina, exp.Stamina)
++		}
++		for _, ev := range []string{"footstep", "landed", "jumped"} {
++			if got.Events[ev] != exp.Events[ev] {
++				t.Errorf("%s: %s events = %d, want %d", c.Name, ev, got.Events[ev], exp.Events[ev])
++			}
++		}
++	}
++}
++
++type vectorSpan struct {
++	From    int     `json:"from"`
++	To      int     `json:"to"`
++	Forward int8    `json:"forward"`
++	Side    int8    `json:"side"`
++	Yaw     float32 `json:"yaw"`
++	Pitch   float32 `json:"pitch"`
++	Buttons uint32  `json:"buttons"`
++}
++
++type vectorCase struct {
++	Name        string       `json:"name"`
++	Spawn       Vec3         `json:"spawn"`
++	OnGround    bool         `json:"onGround"`
++	DuckFrac    float64      `json:"duckFrac"`
++	Yaw         float32      `json:"yaw"`
++	WeaponSpeed float64      `json:"weaponSpeed"`
++	Ticks       int          `json:"ticks"`
++	Inputs      []vectorSpan `json:"inputs"`
++	Expect      vectorExpect `json:"expect"`
++}
++
++type vectorExpect struct {
++	Pos      Vec3           `json:"pos"`
++	Vel      Vec3           `json:"vel"`
++	OnGround bool           `json:"onGround"`
++	DuckFrac float64        `json:"duckFrac"`
++	Stamina  float64        `json:"stamina"`
++	Events   map[string]int `json:"events"`
++}
++
++type vectorFile struct {
++	Map   MapData      `json:"map"`
++	Cases []vectorCase `json:"cases"`
++}
++
++func runVectorCase(w *World, c vectorCase) vectorExpect {
++	st := MoveState{Pos: c.Spawn, OnGround: c.OnGround, DuckFrac: c.DuckFrac}
++	counts := map[string]int{"footstep": 0, "landed": 0, "jumped": 0}
++	for i := 0; i < c.Ticks; i++ {
++		in := Input{Seq: uint32(i), Tick: uint32(i), Yaw: c.Yaw}
++		for _, s := range c.Inputs {
++			if i >= s.From && i < s.To {
++				in.Forward, in.Side, in.Yaw, in.Pitch, in.Buttons = s.Forward, s.Side, s.Yaw, s.Pitch, s.Buttons
++			}
++		}
++		for _, e := range StepMovement(w, &st, in, c.WeaponSpeed, uint32(i), TickDT) {
++			switch e.Type {
++			case MoveFootstep:
++				counts["footstep"]++
++			case MoveLanded:
++				counts["landed"]++
++			case MoveJumped:
++				counts["jumped"]++
++			}
++		}
++	}
++	return vectorExpect{
++		Pos: st.Pos, Vel: st.Vel, OnGround: st.OnGround, DuckFrac: st.DuckFrac, Stamina: st.Stamina, Events: counts,
++	}
++}
++
++func vectorCases() []vectorCase {
++	east := float32(yawEast)
++	sp := func(from, to int, fwd, side int8, yaw float32, buttons uint32) vectorSpan {
++		return vectorSpan{From: from, To: to, Forward: fwd, Side: side, Yaw: yaw, Buttons: buttons}
++	}
++	cases := []vectorCase{
++		{Name: "run", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 150,
++			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, 0)}},
++		{Name: "walk", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 150,
++			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, BtnWalk)}},
++		{Name: "crouch", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 150,
++			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, BtnDuck)}},
++		{Name: "weapon_215", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 215, Ticks: 150,
++			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, 0)}},
++		{Name: "weapon_200", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 200, Ticks: 150,
++			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, 0)}},
++		{Name: "counter_strafe", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 140,
++			Inputs: []vectorSpan{
++				sp(0, 64, 1, 0, east, 0),
++				sp(64, 76, 1, 0, 90, 0),
++				sp(76, 140, 0, 0, 90, 0),
++			}},
++		{Name: "jump", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 110,
++			Inputs: []vectorSpan{
++				sp(0, 10, 1, 0, east, 0),
++				sp(10, 12, 1, 0, east, BtnJump),
++				sp(12, 110, 1, 0, east, 0),
++			}},
++		{Name: "air_strafe", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 140,
++			Inputs: airStrafeInputs(east)},
++		{Name: "step_up", Spawn: Vec3{0, 0, 0}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 200,
++			Inputs: []vectorSpan{sp(0, 200, 1, 0, east, 0)}},
++		{Name: "ramp", Spawn: Vec3{850, 0, -300}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 170,
++			Inputs: []vectorSpan{sp(0, 170, 1, 0, east, 0)}},
++		{Name: "low_ceiling", Spawn: Vec3{360, 0, -600}, OnGround: true, DuckFrac: 1, Yaw: east, WeaponSpeed: 260, Ticks: 200,
++			Inputs: []vectorSpan{
++				sp(0, 30, 0, 0, east, 0),
++				sp(30, 200, 1, 0, east, 0),
++			}},
++		{Name: "duck_repeat", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 90,
++			Inputs: []vectorSpan{
++				sp(0, 30, 0, 0, east, BtnDuck),
++				sp(30, 35, 0, 0, east, 0),
++				sp(35, 90, 0, 0, east, BtnDuck),
++			}},
++	}
++	return cases
++}
++
++// airStrafeInputs runs east, jumps, then faces north and holds forward+right
++// while smoothly turning left: classic air-strafing increases speed.
++func airStrafeInputs(east float32) []vectorSpan {
++	spans := []vectorSpan{
++		{From: 0, To: 40, Forward: 1, Side: 0, Yaw: east},
++		{From: 40, To: 42, Forward: 1, Side: 0, Yaw: east, Buttons: BtnJump},
++	}
++	for t := 42; t < 110; t += 2 {
++		yaw := float32((t - 42) * 2.0)
++		spans = append(spans, vectorSpan{From: t, To: min(t+2, 110), Forward: 1, Side: 1, Yaw: yaw})
++	}
++	spans = append(spans, vectorSpan{From: 110, To: 140, Yaw: 0})
++	return spans
++}
+diff --git a/internal/game/route_test.go b/internal/game/route_test.go
+new file mode 100644
+index 0000000..80fe56e
+--- /dev/null
++++ b/internal/game/route_test.go
+@@ -0,0 +1,214 @@
++package game
++
++import (
++	"math"
++	"testing"
++)
++
++// routeSpec is a waypoint-steered route with the blade (weapon speed 250).
++// Waypoints are XZ positions (Y is ignored: the floor is followed by the
++// movement engine) and the last waypoint is the target point, which must lie
++// inside targetCallout.
++type routeSpec struct {
++	name          string
++	team          string
++	weaponSpeed   float64
++	want          float64 // target time in seconds
++	targetCallout string
++	waypoints     []Vec3
++}
++
++const routeTolerance = 1.0
++const routeArriveRadius = 20.0
++const routeWaypointRadius = 24.0
++const routeMaxTicks = 20 * TickRate
++
++func siestaRoutes() []routeSpec {
++	return []routeSpec{
++		{
++			name: "Raider to A via Long", team: "raiders", weaponSpeed: 250, want: 12.0, targetCallout: "A Site",
++			waypoints: []Vec3{
++				{X: 540, Z: 1270},
++				{X: 1175, Z: 760},
++				{X: 1175, Z: -712},
++			},
++		},
++		{
++			name: "Raider to A via Catwalk", team: "raiders", weaponSpeed: 250, want: 11.0, targetCallout: "A Site",
++			waypoints: []Vec3{
++				{X: -140, Z: 1200},
++				{X: -10, Z: 860},
++				{X: -10, Z: 150},
++				{X: 300, Z: -135},
++				{X: 540, Z: -320},
++				{X: 770, Z: -380},
++				{X: 780, Z: -712},
++			},
++		},
++		{
++			name: "Raider to B via Bazaar", team: "raiders", weaponSpeed: 250, want: 10.0, targetCallout: "B Site",
++			waypoints: []Vec3{
++				{X: -540, Z: 1250},
++				{X: -1190, Z: 930},
++				{X: -1300, Z: 560},
++				{X: -1300, Z: -712},
++			},
++		},
++		{
++			name: "Raider to Mid Doors", team: "raiders", weaponSpeed: 250, want: 3.5, targetCallout: "Mid Doors",
++			waypoints: []Vec3{
++				{X: -120, Z: 1200},
++				{X: 0, Z: 1000},
++				{X: 0, Z: 720},
++			},
++		},
++		{
++			name: "Warden to A", team: "wardens", weaponSpeed: 250, want: 4.0, targetCallout: "A Site",
++			waypoints: []Vec3{
++				{X: 740, Z: -1592},
++				{X: 740, Z: -1460},
++			},
++		},
++		{
++			name: "Warden to B", team: "wardens", weaponSpeed: 250, want: 4.0, targetCallout: "B Site",
++			waypoints: []Vec3{
++				{X: -560, Z: -1340},
++				{X: -1050, Z: -1100},
++			},
++		},
++		{
++			name: "Warden to Window", team: "wardens", weaponSpeed: 250, want: 3.0, targetCallout: "Window",
++			waypoints: []Vec3{
++				{X: 180, Z: -1235},
++				{X: 125, Z: -1100},
++			},
++		},
++	}
++}
++
++// runRoute steers a simulated player through waypoints with Forward=1 and
++// returns the time in seconds when the final waypoint is reached (within
++// routeArriveRadius) and whether it arrived.
++func runRoute(m *MapData, w *World, r routeSpec) (float64, bool, MoveState) {
++	sp := m.Spawns[r.team][0].Pos
++	st := MoveState{Pos: Vec3{X: sp.X, Y: sp.Y, Z: sp.Z}, OnGround: true}
++	wp := 0
++	for tick := 0; tick < routeMaxTicks; tick++ {
++		for wp < len(r.waypoints)-1 {
++			dx := r.waypoints[wp].X - st.Pos.X
++			dz := r.waypoints[wp].Z - st.Pos.Z
++			if math.Hypot(dx, dz) <= routeWaypointRadius {
++				wp++
++			} else {
++				break
++			}
++		}
++		target := r.waypoints[len(r.waypoints)-1]
++		dx := target.X - st.Pos.X
++		dz := target.Z - st.Pos.Z
++		if math.Hypot(dx, dz) <= routeArriveRadius {
++			return float64(tick) * TickDT, true, st
++		}
++		dirX := r.waypoints[wp].X - st.Pos.X
++		dirZ := r.waypoints[wp].Z - st.Pos.Z
++		yaw := math.Atan2(-dirX, -dirZ) * 180 / math.Pi
++		in := Input{Seq: uint32(tick), Tick: uint32(tick), Forward: 1, Yaw: float32(yaw)}
++		StepMovement(w, &st, in, r.weaponSpeed, uint32(tick), TickDT)
++	}
++	return float64(routeMaxTicks) * TickDT, false, st
++}
++
++func TestRouteTimings(t *testing.T) {
++	m, w := loadSiesta(t)
++	callouts := map[string]Rect{}
++	for _, c := range m.Callouts {
++		callouts[c.Name] = c.Rect
++	}
++	for _, r := range siestaRoutes() {
++		t.Run(r.name, func(t *testing.T) {
++			target := r.waypoints[len(r.waypoints)-1]
++			rect, ok := callouts[r.targetCallout]
++			if !ok {
++				t.Fatalf("unknown callout %q", r.targetCallout)
++			}
++			if !rect.Contains(target.X, target.Z) {
++				t.Fatalf("target (%.0f,%.0f) is outside callout %q", target.X, target.Z, r.targetCallout)
++			}
++			got, arrived, st := runRoute(m, w, r)
++			if !arrived {
++				t.Fatalf("did not arrive within %.0f s (stopped at %+v)", float64(routeMaxTicks)*TickDT, st.Pos)
++			}
++			t.Logf("%s: %.2f s (want %.1f +/- %.1f)", r.name, got, r.want, routeTolerance)
++			if math.Abs(got-r.want) > routeTolerance {
++				t.Errorf("time = %.2f s, want %.1f +/- %.1f", got, r.want, routeTolerance)
++			}
++		})
++	}
++}
++
++func firstBlockingSolid(w *World, pos Vec3) string {
++	id := ""
++	hw, h := PlayerHalfWidth, StandHeight
++	minX, maxX := pos.X-hw, pos.X+hw
++	minZ, maxZ := pos.Z-hw, pos.Z+hw
++	w.eachNear(minX, maxX, minZ, maxZ, func(s *Solid) {
++		if id != "" {
++			return
++		}
++		if maxX <= s.Min.X+insideEp || minX >= s.Max.X-insideEp ||
++			maxZ <= s.Min.Z+insideEp || minZ >= s.Max.Z-insideEp {
++			return
++		}
++		if s.Kind == "ramp" {
++			x0, x1 := math.Max(minX, s.Min.X), math.Min(maxX, s.Max.X)
++			z0, z1 := math.Max(minZ, s.Min.Z), math.Min(maxZ, s.Max.Z)
++			if rampTopInRect(s, x0, x1, z0, z1) > pos.Y+StepHeight+insideEp {
++				id = s.ID
++			}
++			return
++		}
++		if s.Max.Y > pos.Y+StepHeight+insideEp && s.Min.Y < pos.Y+h-insideEp {
++			id = s.ID
++		}
++	})
++	return id
++}
++
++// TestRouteSegmentsClear samples every waypoint segment of every route and
++// asserts the 32x72 player hull fits at the local floor height and does not
++// pass through any blocking solid above step height.
++func TestRouteSegmentsClear(t *testing.T) {
++	m, w := loadSiesta(t)
++	for _, r := range siestaRoutes() {
++		t.Run(r.name, func(t *testing.T) {
++			sp := m.Spawns[r.team][0].Pos
++			points := append([]Vec3{{X: sp.X, Z: sp.Z}}, r.waypoints...)
++			for i := 0; i+1 < len(points); i++ {
++				a, b := points[i], points[i+1]
++				dx, dz := b.X-a.X, b.Z-a.Z
++				segLen := math.Hypot(dx, dz)
++				steps := int(math.Ceil(segLen / 8.0))
++				if steps < 1 {
++					steps = 1
++				}
++				for s := 0; s <= steps; s++ {
++					f := float64(s) / float64(steps)
++					x, z := a.X+dx*f, a.Z+dz*f
++					hit, ok := w.Raycast(Vec3{X: x, Y: 500, Z: z}, Vec3{Y: -1}, 900)
++					if !ok {
++						t.Errorf("seg %d sample (%.1f,%.1f): no floor", i, x, z)
++						continue
++					}
++					if hit.Point.Y < -30 || hit.Point.Y > 40 || hit.Point.Y > 300 {
++						t.Errorf("seg %d sample (%.1f,%.1f): top surface y=%.1f is not a walkable floor (hit %s)", i, x, z, hit.Point.Y, hit.SolidID)
++						continue
++					}
++					if w.hullBlockedAt(Vec3{X: x, Y: hit.Point.Y + 0.05, Z: z}, PlayerHalfWidth, StandHeight, StepHeight) {
++						t.Errorf("seg %d sample (%.1f,%.1f,y=%.1f): hull is blocked by solid %q above step height", i, x, z, hit.Point.Y, firstBlockingSolid(w, Vec3{X: x, Y: hit.Point.Y + 0.05, Z: z}))
++						break
++					}
++				}
++			}
++		})
++	}
++}
+diff --git a/shared/map/README.md b/shared/map/README.md
+index 64376c0..62f92a4 100644
+--- a/shared/map/README.md
++++ b/shared/map/README.md
+@@ -52,20 +52,31 @@ Only two height changes exist:
+ 
+ - **Pit** on Rambla (Long A): floor `y = -24`, ramped down/up on both ends.
+ - **A plateau** (A site): floor `y = +24`, reached by three ramps — Catwalk ramp
+   (south), Ticket ramp (north, from Warden spawn) and Rambla ramp (east).
+ 
+ Every other walkable floor (Raider Spawn, Warden Spawn, Mid Plaza, Mid North, Mid Doors,
+ Window room, Connector, B Link, B Site, Bazaar, Market, Catwalk, Ticket corridor,
+ Long Doors, Rambla flats) is at `y = 0`. The Window room is at grade with a wall gap
+ overlooking Mid. The Balcony is a decorative `props` item above A.
+ 
++## Lane tuning (route timings)
++
++The Raider half is compacted so blade-out route times match §10.2: Raider spawns sit
++at z 1330–1420 and the Raider Spawn floor extends to z 1200. Connector floors:
++Raider West z 900–1300, Raider East z 800–1400, Long Doors floor z 800–1200 with
++Rambla South widened to x 1100–1550, B Doors floor z 700–1050, Bazaar South z 0–700
++and Bazaar North widened to x −1600…−1250. Bazaar Arch Two piers sit at
++x −1540…−1490 and x −1270…−1220 (z −260…−220) so a straight center lane clears both
++arches. Callout rectangles are unchanged. `route_test.go` steers the sim through each
++lane and asserts the target times within ±1 s plus hull clearance along every segment.
++
+ ## Zones and callouts
+ 
+ | Callout / zone | x range | z range | Notes |
+ |---|---|---|---|
+ | Raider Spawn | -450…450 | 1300…1900 | Buy zone; exits west (B Doors), north (Mid Doors), east (Long Doors). |
+ | Warden Spawn | -500…500 | -1800…-1250 | Buy zone; exits west (Market), south-east (Ticket), south (Window door). |
+ | B Doors | -1500…-1150 | 900…1250 | Choke from Raider spawn to Bazaar. |
+ | Bazaar | -1600…-1050 | -650…950 | Curved L lane: south leg, bend, north leg, two stone arches, crate nook. |
+ | B Site | -1600…-800 | -1500…-700 | Floor y=0; central Well, stall counter, crates. |
+ | Market | -1000…-550 | -1450…-950 | Warden spawn → B site shop route. |
+@@ -79,12 +90,14 @@ overlooking Mid. The Balcony is a decorative `props` item above A.
+ | A Site / Center Crates | 700…1500 | -1500…-700 | Plateau y=+24; Center Crates, Firebox, stone/crate cover. |
+ | Rambla (Long A) | 1050…1600 | -650…1250 | Long lane; Pit (-24) at z=100…450; ramp up to A plateau. |
+ | Long Doors | 1100…1550 | 950…1250 | Hall/choke from Raider spawn east to Rambla. |
+ 
+ Bombsites: `a` = x 900…1400, z -1400…-800; `b` = x -1500…-900, z -1400…-800.
+ 
+ ## Validation
+ 
+ `go test ./internal/game` proves: map loads and validates, all 10 spawns are clear and
+ on a floor, every required callout has a cell reachable from both spawn teams on a
+-32 u walkable grid (hull width 32, step ≤ 18 u), and the only non-zero walkable
+-surfaces are the Pit (-24) and the A plateau (+24) with ramp heights in between.
++32 u walkable grid (hull width 32, step ≤ 18 u), the only non-zero walkable
++surfaces are the Pit (-24) and the A plateau (+24) with ramp heights in between, and
++the seven blade-speed routes hit their target times within ±1 s with clear hull
++segments.
+diff --git a/shared/map/siesta.json b/shared/map/siesta.json
+index 2b0b339..87037e8 100644
+--- a/shared/map/siesta.json
++++ b/shared/map/siesta.json
+@@ -1,120 +1,119 @@
+ {
+ "version":1,"name":"siesta",
+ "solids":[
+-{"id":"wall_001","kind":"box","min":{"x":1504,"y":-128,"z":-1504},"max":{"x":1632,"y":400,"z":944},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_001","kind":"box","min":{"x":1504,"y":-128,"z":-1504},"max":{"x":1632,"y":400,"z":640},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_002","kind":"box","min":{"x":-1744,"y":-128,"z":-1504},"max":{"x":-1616,"y":400,"z":208},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_003","kind":"box","min":{"x":-512,"y":-128,"z":-1936},"max":{"x":512,"y":400,"z":-1808},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_004","kind":"box","min":{"x":-512,"y":-128,"z":1904},"max":{"x":512,"y":400,"z":2032},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_005","kind":"box","min":{"x":-1296,"y":-128,"z":-688},"max":{"x":-1168,"y":400,"z":192},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_005","kind":"box","min":{"x":-1136,"y":-128,"z":-16},"max":{"x":-1008,"y":400,"z":896},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_006","kind":"box","min":{"x":-1616,"y":-128,"z":-1632},"max":{"x":-784,"y":400,"z":-1504},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_007","kind":"box","min":{"x":-1136,"y":-128,"z":192},"max":{"x":-1008,"y":400,"z":992},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_008","kind":"box","min":{"x":304,"y":-128,"z":-96},"max":{"x":432,"y":400,"z":704},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_009","kind":"box","min":{"x":-432,"y":-128,"z":-96},"max":{"x":-304,"y":400,"z":704},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_010","kind":"box","min":{"x":560,"y":-128,"z":-1488},"max":{"x":688,"y":400,"z":-688},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_011","kind":"box","min":{"x":-1584,"y":-128,"z":208},"max":{"x":-1456,"y":400,"z":896},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_012","kind":"box","min":{"x":-1136,"y":-128,"z":864},"max":{"x":-496,"y":400,"z":992},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_013","kind":"box","min":{"x":-1152,"y":-128,"z":1408},"max":{"x":-512,"y":400,"z":1536},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_014","kind":"box","min":{"x":304,"y":-128,"z":-96},"max":{"x":912,"y":400,"z":32},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_015","kind":"box","min":{"x":496,"y":-128,"z":864},"max":{"x":1088,"y":400,"z":992},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_016","kind":"box","min":{"x":512,"y":-128,"z":1408},"max":{"x":1104,"y":400,"z":1536},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_017","kind":"box","min":{"x":304,"y":-128,"z":-992},"max":{"x":432,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_018","kind":"box","min":{"x":256,"y":-128,"z":704},"max":{"x":384,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_007","kind":"box","min":{"x":304,"y":-128,"z":-96},"max":{"x":432,"y":400,"z":704},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_008","kind":"box","min":{"x":-432,"y":-128,"z":-96},"max":{"x":-304,"y":400,"z":704},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_009","kind":"box","min":{"x":560,"y":-128,"z":-1488},"max":{"x":688,"y":400,"z":-688},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_010","kind":"box","min":{"x":-1248,"y":-128,"z":-688},"max":{"x":-1120,"y":400,"z":-16},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_011","kind":"box","min":{"x":-1136,"y":-128,"z":768},"max":{"x":-496,"y":400,"z":896},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_012","kind":"box","min":{"x":-1152,"y":-128,"z":1312},"max":{"x":-512,"y":400,"z":1440},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_013","kind":"box","min":{"x":304,"y":-128,"z":-96},"max":{"x":912,"y":400,"z":32},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_014","kind":"box","min":{"x":496,"y":-128,"z":656},"max":{"x":1088,"y":400,"z":784},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_015","kind":"box","min":{"x":512,"y":-128,"z":1408},"max":{"x":1104,"y":400,"z":1536},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_016","kind":"box","min":{"x":-640,"y":-128,"z":1312},"max":{"x":-512,"y":400,"z":1904},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_017","kind":"box","min":{"x":1552,"y":-128,"z":640},"max":{"x":1680,"y":400,"z":1216},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_018","kind":"box","min":{"x":304,"y":-128,"z":-992},"max":{"x":432,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_019","kind":"box","min":{"x":960,"y":-128,"z":-1632},"max":{"x":1504,"y":400,"z":-1504},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_020","kind":"box","min":{"x":-384,"y":-128,"z":704},"max":{"x":-256,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_021","kind":"box","min":{"x":-816,"y":-128,"z":-96},"max":{"x":-304,"y":400,"z":32},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_022","kind":"box","min":{"x":512,"y":-128,"z":1408},"max":{"x":640,"y":400,"z":1904},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_023","kind":"box","min":{"x":-640,"y":-128,"z":1408},"max":{"x":-512,"y":400,"z":1904},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_024","kind":"box","min":{"x":-432,"y":-128,"z":-1008},"max":{"x":-304,"y":400,"z":-512},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_025","kind":"box","min":{"x":1104,"y":-128,"z":1264},"max":{"x":1552,"y":400,"z":1392},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_026","kind":"box","min":{"x":304,"y":-128,"z":-560},"max":{"x":704,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_027","kind":"box","min":{"x":-944,"y":-128,"z":-496},"max":{"x":-816,"y":400,"z":-96},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_028","kind":"box","min":{"x":-784,"y":-128,"z":-1088},"max":{"x":-656,"y":400,"z":-704},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_029","kind":"box","min":{"x":-496,"y":-128,"z":-1248},"max":{"x":-112,"y":400,"z":-1120},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_030","kind":"box","min":{"x":-1632,"y":-128,"z":896},"max":{"x":-1504,"y":400,"z":1264},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_031","kind":"box","min":{"x":1008,"y":-128,"z":96},"max":{"x":1136,"y":400,"z":464},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_032","kind":"box","min":{"x":-1504,"y":-128,"z":1264},"max":{"x":-1152,"y":400,"z":1392},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_033","kind":"box","min":{"x":-640,"y":-128,"z":-1808},"max":{"x":-512,"y":400,"z":-1456},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_034","kind":"box","min":{"x":1008,"y":-128,"z":-464},"max":{"x":1136,"y":400,"z":-112},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_035","kind":"box","min":{"x":912,"y":-128,"z":-432},"max":{"x":1040,"y":400,"z":-96},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_036","kind":"box","min":{"x":1552,"y":-128,"z":944},"max":{"x":1680,"y":400,"z":1264},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_037","kind":"box","min":{"x":1008,"y":-128,"z":640},"max":{"x":1136,"y":400,"z":944},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_038","kind":"box","min":{"x":-592,"y":-128,"z":-640},"max":{"x":-304,"y":400,"z":-512},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_039","kind":"box","min":{"x":-784,"y":-128,"z":-1088},"max":{"x":-496,"y":400,"z":-960},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_040","kind":"box","min":{"x":-1296,"y":-128,"z":-688},"max":{"x":-1008,"y":400,"z":-560},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_020","kind":"box","min":{"x":-816,"y":-128,"z":-96},"max":{"x":-304,"y":400,"z":32},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_021","kind":"box","min":{"x":512,"y":-128,"z":1408},"max":{"x":640,"y":400,"z":1904},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_022","kind":"box","min":{"x":-432,"y":-128,"z":-1008},"max":{"x":-304,"y":400,"z":-512},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_023","kind":"box","min":{"x":256,"y":-128,"z":704},"max":{"x":384,"y":400,"z":1184},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_024","kind":"box","min":{"x":-1584,"y":-128,"z":208},"max":{"x":-1456,"y":400,"z":688},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_025","kind":"box","min":{"x":-384,"y":-128,"z":704},"max":{"x":-256,"y":400,"z":1184},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_026","kind":"box","min":{"x":1104,"y":-128,"z":1216},"max":{"x":1552,"y":400,"z":1344},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_027","kind":"box","min":{"x":304,"y":-128,"z":-560},"max":{"x":704,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_028","kind":"box","min":{"x":-944,"y":-128,"z":-496},"max":{"x":-816,"y":400,"z":-96},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_029","kind":"box","min":{"x":368,"y":-128,"z":784},"max":{"x":496,"y":400,"z":1184},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_030","kind":"box","min":{"x":-784,"y":-128,"z":-1088},"max":{"x":-656,"y":400,"z":-704},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_031","kind":"box","min":{"x":-496,"y":-128,"z":-1248},"max":{"x":-112,"y":400,"z":-1120},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_032","kind":"box","min":{"x":-1632,"y":-128,"z":688},"max":{"x":-1504,"y":400,"z":1056},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_033","kind":"box","min":{"x":1008,"y":-128,"z":96},"max":{"x":1136,"y":400,"z":464},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_034","kind":"box","min":{"x":-1504,"y":-128,"z":1056},"max":{"x":-1152,"y":400,"z":1184},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_035","kind":"box","min":{"x":-640,"y":-128,"z":-1808},"max":{"x":-512,"y":400,"z":-1456},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_036","kind":"box","min":{"x":1008,"y":-128,"z":-464},"max":{"x":1136,"y":400,"z":-112},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_037","kind":"box","min":{"x":912,"y":-128,"z":-432},"max":{"x":1040,"y":400,"z":-96},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_038","kind":"box","min":{"x":-496,"y":-128,"z":896},"max":{"x":-368,"y":400,"z":1184},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_039","kind":"box","min":{"x":-592,"y":-128,"z":-640},"max":{"x":-304,"y":400,"z":-512},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_040","kind":"box","min":{"x":-784,"y":-128,"z":-1088},"max":{"x":-496,"y":400,"z":-960},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_041","kind":"box","min":{"x":960,"y":-128,"z":-1776},"max":{"x":1088,"y":400,"z":-1504},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_042","kind":"box","min":{"x":-784,"y":-128,"z":-1584},"max":{"x":-512,"y":400,"z":-1456},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_043","kind":"box","min":{"x":-496,"y":-128,"z":992},"max":{"x":-368,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_044","kind":"box","min":{"x":352,"y":-128,"z":-1248},"max":{"x":480,"y":400,"z":-992},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_045","kind":"box","min":{"x":896,"y":-128,"z":-688},"max":{"x":1024,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_046","kind":"box","min":{"x":704,"y":-128,"z":-1904},"max":{"x":960,"y":400,"z":-1776},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_047","kind":"box","min":{"x":896,"y":-128,"z":-688},"max":{"x":1152,"y":400,"z":-560},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_048","kind":"box","min":{"x":368,"y":-128,"z":992},"max":{"x":496,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_049","kind":"box","min":{"x":576,"y":-128,"z":-688},"max":{"x":704,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_050","kind":"box","min":{"x":512,"y":-128,"z":-1488},"max":{"x":640,"y":400,"z":-1248},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_051","kind":"box","min":{"x":-496,"y":-128,"z":1120},"max":{"x":-256,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_052","kind":"box","min":{"x":256,"y":-128,"z":1120},"max":{"x":496,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_043","kind":"box","min":{"x":352,"y":-128,"z":-1248},"max":{"x":480,"y":400,"z":-992},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_044","kind":"box","min":{"x":896,"y":-128,"z":-688},"max":{"x":1024,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_045","kind":"box","min":{"x":704,"y":-128,"z":-1904},"max":{"x":960,"y":400,"z":-1776},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_046","kind":"box","min":{"x":896,"y":-128,"z":-688},"max":{"x":1152,"y":400,"z":-560},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_047","kind":"box","min":{"x":-1280,"y":-128,"z":1056},"max":{"x":-1152,"y":400,"z":1312},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_048","kind":"box","min":{"x":576,"y":-128,"z":-688},"max":{"x":704,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_049","kind":"box","min":{"x":512,"y":-128,"z":-1488},"max":{"x":640,"y":400,"z":-1248},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_050","kind":"box","min":{"x":-496,"y":-128,"z":1056},"max":{"x":-256,"y":400,"z":1184},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_051","kind":"box","min":{"x":256,"y":-128,"z":1056},"max":{"x":496,"y":400,"z":1184},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_052","kind":"box","min":{"x":-1248,"y":-128,"z":-688},"max":{"x":-1008,"y":400,"z":-560},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_053","kind":"box","min":{"x":-240,"y":-128,"z":-1248},"max":{"x":-112,"y":400,"z":-1008},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_054","kind":"box","min":{"x":1024,"y":-128,"z":-688},"max":{"x":1152,"y":400,"z":-464},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_055","kind":"box","min":{"x":1024,"y":-128,"z":-112},"max":{"x":1152,"y":400,"z":96},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_056","kind":"box","min":{"x":-592,"y":-128,"z":-704},"max":{"x":-464,"y":400,"z":-512},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_057","kind":"box","min":{"x":512,"y":-128,"z":-1920},"max":{"x":704,"y":400,"z":-1792},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_058","kind":"box","min":{"x":-304,"y":-128,"z":-1136},"max":{"x":-112,"y":400,"z":-1008},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_059","kind":"box","min":{"x":-784,"y":-128,"z":-832},"max":{"x":-592,"y":400,"z":-704},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_060","kind":"box","min":{"x":-1008,"y":-128,"z":-496},"max":{"x":-816,"y":400,"z":-368},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_061","kind":"box","min":{"x":-1136,"y":-128,"z":-688},"max":{"x":-1008,"y":400,"z":-496},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_062","kind":"box","min":{"x":512,"y":-128,"z":-1488},"max":{"x":688,"y":400,"z":-1360},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_063","kind":"box","min":{"x":1024,"y":-128,"z":464},"max":{"x":1152,"y":400,"z":640},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_064","kind":"box","min":{"x":-496,"y":-128,"z":-1248},"max":{"x":-368,"y":400,"z":-1088},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_065","kind":"box","min":{"x":-1296,"y":-128,"z":64},"max":{"x":-1136,"y":400,"z":192},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_057","kind":"box","min":{"x":1104,"y":-128,"z":1216},"max":{"x":1232,"y":400,"z":1408},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_058","kind":"box","min":{"x":512,"y":-128,"z":-1920},"max":{"x":704,"y":400,"z":-1792},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_059","kind":"box","min":{"x":-304,"y":-128,"z":-1136},"max":{"x":-112,"y":400,"z":-1008},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_060","kind":"box","min":{"x":-784,"y":-128,"z":-832},"max":{"x":-592,"y":400,"z":-704},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_061","kind":"box","min":{"x":-1008,"y":-128,"z":-496},"max":{"x":-816,"y":400,"z":-368},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_062","kind":"box","min":{"x":-1136,"y":-128,"z":-688},"max":{"x":-1008,"y":400,"z":-496},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_063","kind":"box","min":{"x":512,"y":-128,"z":-1488},"max":{"x":688,"y":400,"z":-1360},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_064","kind":"box","min":{"x":1024,"y":-128,"z":464},"max":{"x":1152,"y":400,"z":640},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_065","kind":"box","min":{"x":-496,"y":-128,"z":-1248},"max":{"x":-368,"y":400,"z":-1088},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_066","kind":"box","min":{"x":352,"y":-128,"z":-1248},"max":{"x":512,"y":400,"z":-1120},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+ {"id":"wall_067","kind":"box","min":{"x":-1616,"y":-128,"z":208},"max":{"x":-1456,"y":400,"z":336},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_068","kind":"box","min":{"x":1104,"y":-128,"z":1264},"max":{"x":1232,"y":400,"z":1408},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"wall_069","kind":"box","min":{"x":-1280,"y":-128,"z":1264},"max":{"x":-1152,"y":400,"z":1408},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
+-{"id":"floor_raider_spawn","kind":"box","min":{"x":-516,"y":-48,"z":1234},"max":{"x":516,"y":0,"z":1916},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Raider Spawn"},
+-{"id":"floor_raider_west","kind":"box","min":{"x":-1166,"y":-48,"z":984},"max":{"x":-484,"y":0,"z":1416},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Raider West"},
+-{"id":"floor_raider_east","kind":"box","min":{"x":484,"y":-48,"z":984},"max":{"x":1116,"y":0,"z":1416},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Raider East"},
++{"id":"wall_068","kind":"box","min":{"x":960,"y":-128,"z":640},"max":{"x":1088,"y":400,"z":784},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"floor_raider_spawn","kind":"box","min":{"x":-516,"y":-48,"z":1184},"max":{"x":516,"y":0,"z":1916},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Raider Spawn"},
++{"id":"floor_raider_west","kind":"box","min":{"x":-1166,"y":-48,"z":884},"max":{"x":-484,"y":0,"z":1316},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Raider West"},
++{"id":"floor_raider_east","kind":"box","min":{"x":484,"y":-48,"z":784},"max":{"x":1116,"y":0,"z":1416},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Raider East"},
+ {"id":"floor_mid_south","kind":"box","min":{"x":-266,"y":-48,"z":934},"max":{"x":266,"y":0,"z":1266},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Mid South"},
+ {"id":"floor_mid_doors","kind":"box","min":{"x":-266,"y":-48,"z":684},"max":{"x":266,"y":0,"z":966},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Mid Doors"},
+-{"id":"floor_b_doors","kind":"box","min":{"x":-1516,"y":-48,"z":884},"max":{"x":-1134,"y":0,"z":1266},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"B Doors"},
+-{"id":"floor_long_doors","kind":"box","min":{"x":1084,"y":-48,"z":934},"max":{"x":1566,"y":0,"z":1266},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Long Doors"},
++{"id":"floor_b_doors","kind":"box","min":{"x":-1516,"y":-48,"z":684},"max":{"x":-1134,"y":0,"z":1066},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"B Doors"},
++{"id":"floor_long_doors","kind":"box","min":{"x":1084,"y":-48,"z":784},"max":{"x":1566,"y":0,"z":1216},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Long Doors"},
+ {"id":"floor_mid_plaza","kind":"box","min":{"x":-316,"y":-48,"z":-366},"max":{"x":316,"y":0,"z":716},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Mid Plaza"},
+ {"id":"floor_mid_north","kind":"box","min":{"x":-316,"y":-48,"z":-1016},"max":{"x":316,"y":0,"z":-334},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Mid North"},
+ {"id":"floor_window_room","kind":"box","min":{"x":-116,"y":-48,"z":-1266},"max":{"x":366,"y":0,"z":-984},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Window Room"},
+ {"id":"floor_catwalk","kind":"box","min":{"x":284,"y":-48,"z":-436},"max":{"x":916,"y":0,"z":-84},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Catwalk"},
+ {"id":"floor_ticket_corridor","kind":"box","min":{"x":484,"y":-48,"z":-1796},"max":{"x":716,"y":0,"z":-1484},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Ticket Corridor"},
+ {"id":"floor_warden_spawn","kind":"box","min":{"x":-516,"y":-48,"z":-1816},"max":{"x":516,"y":0,"z":-1234},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Warden Spawn"},
+ {"id":"floor_market","kind":"box","min":{"x":-816,"y":-48,"z":-1466},"max":{"x":-484,"y":0,"z":-1084},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Market"},
+ {"id":"floor_b_site","kind":"box","min":{"x":-1616,"y":-48,"z":-1516},"max":{"x":-784,"y":0,"z":-684},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"B Site"},
+ {"id":"floor_connector","kind":"box","min":{"x":-1016,"y":-48,"z":-716},"max":{"x":-584,"y":0,"z":-484},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"B Connector"},
+ {"id":"floor_b_link","kind":"box","min":{"x":-816,"y":-48,"z":-516},"max":{"x":-284,"y":0,"z":-84},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"B Link"},
+-{"id":"floor_bazaar_south","kind":"box","min":{"x":-1466,"y":-48,"z":184},"max":{"x":-1134,"y":0,"z":916},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Bazaar South"},
+-{"id":"floor_bazaar_north","kind":"box","min":{"x":-1616,"y":-48,"z":-716},"max":{"x":-1284,"y":0,"z":216},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Bazaar North"},
++{"id":"floor_bazaar_south","kind":"box","min":{"x":-1466,"y":-48,"z":-16},"max":{"x":-1134,"y":0,"z":716},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Bazaar South"},
++{"id":"floor_bazaar_north","kind":"box","min":{"x":-1616,"y":-48,"z":-716},"max":{"x":-1234,"y":0,"z":216},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Bazaar North"},
+ {"id":"floor_rambla_flat_n","kind":"box","min":{"x":1134,"y":-48,"z":-466},"max":{"x":1516,"y":0,"z":-104},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Rambla North"},
+-{"id":"floor_rambla_flat_s","kind":"box","min":{"x":1134,"y":-48,"z":634},"max":{"x":1516,"y":0,"z":966},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Rambla South"},
++{"id":"floor_rambla_flat_s","kind":"box","min":{"x":1084,"y":-48,"z":634},"max":{"x":1566,"y":0,"z":966},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Rambla South"},
+ {"id":"floor_pit","kind":"box","min":{"x":1134,"y":-72,"z":84},"max":{"x":1516,"y":-24,"z":466},"axis":"","ymin":0,"ymax":0,"material":"dark_stone","penetrable":false,"thickness":0,"name":"Pit"},
+ {"id":"floor_a_plateau","kind":"box","min":{"x":684,"y":-48,"z":-1516},"max":{"x":1516,"y":24,"z":-684},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"A Plateau"},
+ {"id":"ramp_catwalk_a","kind":"ramp","min":{"x":700,"y":0,"z":-700},"max":{"x":900,"y":24,"z":-420},"axis":"z","ymin":24,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Catwalk Ramp"},
+ {"id":"ramp_ticket","kind":"ramp","min":{"x":700,"y":0,"z":-1780},"max":{"x":960,"y":24,"z":-1500},"axis":"z","ymin":0,"ymax":24,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Ticket Ramp"},
+ {"id":"ramp_rambla_a","kind":"ramp","min":{"x":1150,"y":0,"z":-700},"max":{"x":1500,"y":24,"z":-450},"axis":"z","ymin":24,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Rambla Ramp"},
+ {"id":"ramp_pit_north","kind":"ramp","min":{"x":1150,"y":-24,"z":-120},"max":{"x":1500,"y":0,"z":100},"axis":"z","ymin":0,"ymax":-24,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Pit Ramp North"},
+ {"id":"ramp_pit_south","kind":"ramp","min":{"x":1150,"y":-24,"z":450},"max":{"x":1500,"y":0,"z":650},"axis":"z","ymin":-24,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Pit Ramp South"},
+ {"id":"mid_door_west","kind":"box","min":{"x":-250,"y":0,"z":810},"max":{"x":-50,"y":96,"z":826},"axis":"","ymin":0,"ymax":0,"material":"wood_door","penetrable":true,"thickness":16,"name":"Mid Door West"},
+ {"id":"mid_door_east","kind":"box","min":{"x":50,"y":0,"z":810},"max":{"x":250,"y":96,"z":826},"axis":"","ymin":0,"ymax":0,"material":"wood_door","penetrable":true,"thickness":16,"name":"Mid Door East"},
+ {"id":"window_wall_west","kind":"box","min":{"x":-100,"y":0,"z":-1024},"max":{"x":60,"y":128,"z":-1000},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":true,"thickness":24,"name":"Window Wall West"},
+ {"id":"window_wall_east","kind":"box","min":{"x":240,"y":0,"z":-1024},"max":{"x":300,"y":128,"z":-1000},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":true,"thickness":24,"name":"Window Wall East"},
+ {"id":"window_door_wall_west","kind":"box","min":{"x":-100,"y":0,"z":-1250},"max":{"x":100,"y":128,"z":-1226},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":true,"thickness":24,"name":"Window Door Wall West"},
+ {"id":"window_door_wall_east","kind":"box","min":{"x":260,"y":0,"z":-1250},"max":{"x":350,"y":128,"z":-1226},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":true,"thickness":24,"name":"Window Door Wall East"},
+ {"id":"bazaar_arch_one_west","kind":"box","min":{"x":-1450,"y":0,"z":540},"max":{"x":-1400,"y":220,"z":580},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch One West"},
+ {"id":"bazaar_arch_one_east","kind":"box","min":{"x":-1200,"y":0,"z":540},"max":{"x":-1150,"y":220,"z":580},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch One East"},
+-{"id":"bazaar_arch_two_west","kind":"box","min":{"x":-1600,"y":0,"z":-260},"max":{"x":-1550,"y":220,"z":-220},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch Two West"},
+-{"id":"bazaar_arch_two_east","kind":"box","min":{"x":-1350,"y":0,"z":-260},"max":{"x":-1300,"y":220,"z":-220},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch Two East"},
++{"id":"bazaar_arch_two_west","kind":"box","min":{"x":-1540,"y":0,"z":-260},"max":{"x":-1490,"y":220,"z":-220},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch Two West"},
++{"id":"bazaar_arch_two_east","kind":"box","min":{"x":-1270,"y":0,"z":-260},"max":{"x":-1220,"y":220,"z":-220},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch Two East"},
+ {"id":"b_well","kind":"box","min":{"x":-1290,"y":0,"z":-1140},"max":{"x":-1150,"y":84,"z":-1000},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":140,"name":"Well"},
+ {"id":"b_stall_counter","kind":"box","min":{"x":-1520,"y":0,"z":-1330},"max":{"x":-1440,"y":48,"z":-1250},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":40,"name":"B Stall Counter"},
+ {"id":"b_crate","kind":"box","min":{"x":-990,"y":0,"z":-910},"max":{"x":-910,"y":64,"z":-830},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"B Crate"},
+ {"id":"b_stone_block","kind":"box","min":{"x":-1480,"y":0,"z":-880},"max":{"x":-1410,"y":64,"z":-810},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":70,"name":"B Stone Block"},
+ {"id":"market_stall","kind":"box","min":{"x":-790,"y":0,"z":-1390},"max":{"x":-700,"y":48,"z":-1330},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":40,"name":"Market Stall"},
+ {"id":"b_connector_crate","kind":"box","min":{"x":-960,"y":0,"z":-650},"max":{"x":-900,"y":64,"z":-590},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"B Connector Crate"},
+ {"id":"b_link_crate","kind":"box","min":{"x":-520,"y":0,"z":-460},"max":{"x":-460,"y":64,"z":-400},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"B Link Crate"},
+ {"id":"mid_crate_a","kind":"box","min":{"x":-140,"y":0,"z":80},"max":{"x":-60,"y":64,"z":160},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Mid Crate A"},
+ {"id":"mid_crate_b","kind":"box","min":{"x":90,"y":0,"z":-220},"max":{"x":170,"y":64,"z":-140},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Mid Crate B"},
+ {"id":"mid_north_crate","kind":"box","min":{"x":-280,"y":0,"z":-760},"max":{"x":-220,"y":64,"z":-700},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Mid North Crate"},
+@@ -133,23 +132,23 @@
+ {"kind":"balcony","name":"Balcony","min":[1080,150,-1520],"max":[1340,178,-1400],"material":"wood_door"},
+ {"kind":"balcony","name":"Balcony Rail","min":[1080,178,-1520],"max":[1340,196,-1500],"material":"metal"},
+ {"kind":"awning","name":"Bazaar Awning One","min":[-1470,150,560],"max":[-1130,170,700],"material":"awning"},
+ {"kind":"awning","name":"Bazaar Awning Two","min":[-1620,150,-300],"max":[-1280,170,-180],"material":"awning"},
+ {"kind":"awning","name":"Market Awning","min":[-810,130,-1420],"max":[-560,150,-1300],"material":"awning"},
+ {"kind":"awning","name":"Window Awning","min":[-110,140,-1010],"max":[40,160,-960],"material":"awning"},
+ {"kind":"roof","name":"Market Roof","min":[-810,170,-1460],"max":[-540,220,-1090],"material":"terracotta"},
+ {"kind":"roof","name":"Bazaar Roof","min":[-1620,220,-710],"max":[-1290,280,210],"material":"terracotta"},
+ {"kind":"roof","name":"Warden Roof","min":[-520,220,-1820],"max":[-80,280,-1500],"material":"terracotta"},
+ {"kind":"arch","name":"Bazaar Arch Decoration One","min":[-1450,220,540],"max":[-1150,260,580],"material":"terracotta"},
+-{"kind":"arch","name":"Bazaar Arch Decoration Two","min":[-1600,220,-260],"max":[-1300,260,-220],"material":"terracotta"}
++{"kind":"arch","name":"Bazaar Arch Decoration Two","min":[-1540,220,-260],"max":[-1220,260,-220],"material":"terracotta"}
+ ],
+-"spawns":{"raiders":[{"pos":{"x":-240,"y":0,"z":1680},"yaw":0},{"pos":{"x":-120,"y":0,"z":1740},"yaw":0},{"pos":{"x":0,"y":0,"z":1780},"yaw":0},{"pos":{"x":120,"y":0,"z":1740},"yaw":0},{"pos":{"x":240,"y":0,"z":1680},"yaw":0}],"wardens":[{"pos":{"x":-240,"y":0,"z":-1600},"yaw":3.141593},{"pos":{"x":-120,"y":0,"z":-1640},"yaw":3.141593},{"pos":{"x":0,"y":0,"z":-1660},"yaw":3.141593},{"pos":{"x":120,"y":0,"z":-1640},"yaw":3.141593},{"pos":{"x":240,"y":0,"z":-1600},"yaw":3.141593}]},
++"spawns":{"raiders":[{"pos":{"x":-300,"y":0,"z":1330},"yaw":0},{"pos":{"x":-160,"y":0,"z":1380},"yaw":0},{"pos":{"x":0,"y":0,"z":1420},"yaw":0},{"pos":{"x":160,"y":0,"z":1380},"yaw":0},{"pos":{"x":300,"y":0,"z":1330},"yaw":0}],"wardens":[{"pos":{"x":-240,"y":0,"z":-1600},"yaw":3.141593},{"pos":{"x":-120,"y":0,"z":-1640},"yaw":3.141593},{"pos":{"x":0,"y":0,"z":-1660},"yaw":3.141593},{"pos":{"x":120,"y":0,"z":-1640},"yaw":3.141593},{"pos":{"x":240,"y":0,"z":-1600},"yaw":3.141593}]},
+ "bombsites":{"a":{"minx":900,"maxx":1400,"minz":-1400,"maxz":-800},"b":{"minx":-1500,"maxx":-900,"minz":-1400,"maxz":-800}},
+ "buyzones":{"raiders":{"minx":-450,"maxx":450,"minz":1300,"maxz":1900},"wardens":{"minx":-500,"maxx":500,"minz":-1800,"maxz":-1250}},
+ "callouts":[
+ {"name":"Center Crates","rect":{"minx":980,"maxx":1220,"minz":-1120,"maxz":-880}},
+ {"name":"Long Doors","rect":{"minx":1100,"maxx":1550,"minz":950,"maxz":1250}},
+ {"name":"Window","rect":{"minx":-100,"maxx":350,"minz":-1350,"maxz":-1000}},
+ {"name":"Ticket","rect":{"minx":450,"maxx":950,"minz":-1600,"maxz":-950}},
+ {"name":"Market","rect":{"minx":-1000,"maxx":-550,"minz":-1450,"maxz":-950}},
+ {"name":"Raider Spawn","rect":{"minx":-450,"maxx":450,"minz":1300,"maxz":1900}},
+ {"name":"Warden Spawn","rect":{"minx":-500,"maxx":500,"minz":-1800,"maxz":-1250}},
+diff --git a/shared/testdata/movement_vectors.json b/shared/testdata/movement_vectors.json
+new file mode 100644
+index 0000000..fe2804e
+--- /dev/null
++++ b/shared/testdata/movement_vectors.json
+@@ -0,0 +1,1056 @@
++{
++ "map": {
++  "version": 1,
++  "name": "flat_course",
++  "solids": [
++   {
++    "id": "floor",
++    "kind": "box",
++    "min": {
++     "x": -2000,
++     "y": -48,
++     "z": -2000
++    },
++    "max": {
++     "x": 2000,
++     "y": 0,
++     "z": 2000
++    },
++    "axis": "",
++    "ymin": 0,
++    "ymax": 0,
++    "material": "sand_floor",
++    "penetrable": false,
++    "thickness": 0,
++    "name": ""
++   },
++   {
++    "id": "step18",
++    "kind": "box",
++    "min": {
++     "x": 300,
++     "y": 0,
++     "z": -100
++    },
++    "max": {
++     "x": 420,
++     "y": 18,
++     "z": 100
++    },
++    "axis": "",
++    "ymin": 0,
++    "ymax": 0,
++    "material": "stone_wall",
++    "penetrable": false,
++    "thickness": 0,
++    "name": ""
++   },
++   {
++    "id": "block24",
++    "kind": "box",
++    "min": {
++     "x": 600,
++     "y": 0,
++     "z": -100
++    },
++    "max": {
++     "x": 720,
++     "y": 24,
++     "z": 100
++    },
++    "axis": "",
++    "ymin": 0,
++    "ymax": 0,
++    "material": "stone_wall",
++    "penetrable": false,
++    "thickness": 0,
++    "name": ""
++   },
++   {
++    "id": "ramp",
++    "kind": "ramp",
++    "min": {
++     "x": 900,
++     "y": 0,
++     "z": -400
++    },
++    "max": {
++     "x": 1300,
++     "y": 36,
++     "z": -200
++    },
++    "axis": "x",
++    "ymin": 0,
++    "ymax": 36,
++    "material": "sand_floor",
++    "penetrable": false,
++    "thickness": 0,
++    "name": ""
++   },
++   {
++    "id": "ramp_top",
++    "kind": "box",
++    "min": {
++     "x": 1300,
++     "y": 0,
++     "z": -400
++    },
++    "max": {
++     "x": 1700,
++     "y": 36,
++     "z": -200
++    },
++    "axis": "",
++    "ymin": 0,
++    "ymax": 0,
++    "material": "sand_floor",
++    "penetrable": false,
++    "thickness": 0,
++    "name": ""
++   },
++   {
++    "id": "low_ceiling",
++    "kind": "box",
++    "min": {
++     "x": 0,
++     "y": 60,
++     "z": -700
++    },
++    "max": {
++     "x": 400,
++     "y": 96,
++     "z": -500
++    },
++    "axis": "",
++    "ymin": 0,
++    "ymax": 0,
++    "material": "stone_wall",
++    "penetrable": false,
++    "thickness": 0,
++    "name": ""
++   }
++  ],
++  "props": null,
++  "spawns": null,
++  "bombsites": null,
++  "buyzones": null,
++  "callouts": null
++ },
++ "cases": [
++  {
++   "name": "run",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 150,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 150,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 569.5021871792717,
++     "y": 0,
++     "z": 1000
++    },
++    "vel": {
++     "x": 260,
++     "y": 0,
++     "z": 4.7761225166746695e-14
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 6,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
++  {
++   "name": "walk",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 150,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 150,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 4
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 286.45115455708464,
++     "y": 0,
++     "z": 1000
++    },
++    "vel": {
++     "x": 135.20000000000002,
++     "y": 0,
++     "z": 2.4835837086708293e-14
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 0,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
++  {
++   "name": "crouch",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 150,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 150,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 2
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 142.3614360009791,
++     "y": 0,
++     "z": 1000
++    },
++    "vel": {
++     "x": 88.40000000000002,
++     "y": 0,
++     "z": 1.6238816556693884e-14
++    },
++    "onGround": true,
++    "duckFrac": 1,
++    "stamina": 0,
++    "events": {
++     "footstep": 0,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
++  {
++   "name": "weapon_215",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 215,
++   "ticks": 150,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 150,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 469.8081091589281,
++     "y": 0,
++     "z": 1000
++    },
++    "vel": {
++     "x": 215,
++     "y": 0,
++     "z": 3.9494859272502104e-14
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 5,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
++  {
++   "name": "weapon_200",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 200,
++   "ticks": 150,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 150,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 436.4460734979704,
++     "y": 0,
++     "z": 1000
++    },
++    "vel": {
++     "x": 200,
++     "y": 0,
++     "z": 3.673940397442056e-14
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 4,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
++  {
++   "name": "counter_strafe",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 140,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 64,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 64,
++     "to": 76,
++     "forward": 1,
++     "side": 0,
++     "yaw": 90,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 76,
++     "to": 140,
++     "forward": 0,
++     "side": 0,
++     "yaw": 90,
++     "pitch": 0,
++     "buttons": 0
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 222.79592888830354,
++     "y": 0,
++     "z": 1000
++    },
++    "vel": {
++     "x": 0,
++     "y": 0,
++     "z": 0
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 2,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
++  {
++   "name": "jump",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 110,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 10,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 10,
++     "to": 12,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 1
++    },
++    {
++     "from": 12,
++     "to": 110,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 325.1636605613522,
++     "y": 0,
++     "z": 1000
++    },
++    "vel": {
++     "x": 260,
++     "y": 0,
++     "z": 4.7761225166746695e-14
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 3,
++     "jumped": 1,
++     "landed": 1
++    }
++   }
++  },
++  {
++   "name": "air_strafe",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 140,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 40,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 40,
++     "to": 42,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 1
++    },
++    {
++     "from": 42,
++     "to": 44,
++     "forward": 1,
++     "side": 1,
++     "yaw": 0,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 44,
++     "to": 46,
++     "forward": 1,
++     "side": 1,
++     "yaw": 4,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 46,
++     "to": 48,
++     "forward": 1,
++     "side": 1,
++     "yaw": 8,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 48,
++     "to": 50,
++     "forward": 1,
++     "side": 1,
++     "yaw": 12,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 50,
++     "to": 52,
++     "forward": 1,
++     "side": 1,
++     "yaw": 16,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 52,
++     "to": 54,
++     "forward": 1,
++     "side": 1,
++     "yaw": 20,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 54,
++     "to": 56,
++     "forward": 1,
++     "side": 1,
++     "yaw": 24,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 56,
++     "to": 58,
++     "forward": 1,
++     "side": 1,
++     "yaw": 28,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 58,
++     "to": 60,
++     "forward": 1,
++     "side": 1,
++     "yaw": 32,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 60,
++     "to": 62,
++     "forward": 1,
++     "side": 1,
++     "yaw": 36,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 62,
++     "to": 64,
++     "forward": 1,
++     "side": 1,
++     "yaw": 40,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 64,
++     "to": 66,
++     "forward": 1,
++     "side": 1,
++     "yaw": 44,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 66,
++     "to": 68,
++     "forward": 1,
++     "side": 1,
++     "yaw": 48,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 68,
++     "to": 70,
++     "forward": 1,
++     "side": 1,
++     "yaw": 52,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 70,
++     "to": 72,
++     "forward": 1,
++     "side": 1,
++     "yaw": 56,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 72,
++     "to": 74,
++     "forward": 1,
++     "side": 1,
++     "yaw": 60,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 74,
++     "to": 76,
++     "forward": 1,
++     "side": 1,
++     "yaw": 64,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 76,
++     "to": 78,
++     "forward": 1,
++     "side": 1,
++     "yaw": 68,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 78,
++     "to": 80,
++     "forward": 1,
++     "side": 1,
++     "yaw": 72,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 80,
++     "to": 82,
++     "forward": 1,
++     "side": 1,
++     "yaw": 76,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 82,
++     "to": 84,
++     "forward": 1,
++     "side": 1,
++     "yaw": 80,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 84,
++     "to": 86,
++     "forward": 1,
++     "side": 1,
++     "yaw": 84,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 86,
++     "to": 88,
++     "forward": 1,
++     "side": 1,
++     "yaw": 88,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 88,
++     "to": 90,
++     "forward": 1,
++     "side": 1,
++     "yaw": 92,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 90,
++     "to": 92,
++     "forward": 1,
++     "side": 1,
++     "yaw": 96,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 92,
++     "to": 94,
++     "forward": 1,
++     "side": 1,
++     "yaw": 100,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 94,
++     "to": 96,
++     "forward": 1,
++     "side": 1,
++     "yaw": 104,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 96,
++     "to": 98,
++     "forward": 1,
++     "side": 1,
++     "yaw": 108,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 98,
++     "to": 100,
++     "forward": 1,
++     "side": 1,
++     "yaw": 112,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 100,
++     "to": 102,
++     "forward": 1,
++     "side": 1,
++     "yaw": 116,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 102,
++     "to": 104,
++     "forward": 1,
++     "side": 1,
++     "yaw": 120,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 104,
++     "to": 106,
++     "forward": 1,
++     "side": 1,
++     "yaw": 124,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 106,
++     "to": 108,
++     "forward": 1,
++     "side": 1,
++     "yaw": 128,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 108,
++     "to": 110,
++     "forward": 1,
++     "side": 1,
++     "yaw": 132,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 110,
++     "to": 140,
++     "forward": 0,
++     "side": 0,
++     "yaw": 0,
++     "pitch": 0,
++     "buttons": 0
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 249.66713008543724,
++     "y": 0,
++     "z": 895.4605101196536
++    },
++    "vel": {
++     "x": 0,
++     "y": 0,
++     "z": 0
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 1,
++     "jumped": 1,
++     "landed": 1
++    }
++   }
++  },
++  {
++   "name": "step_up",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 0
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 200,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 200,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 583.9999799000664,
++     "y": 0,
++     "z": 2.1125654911756682e-13
++    },
++    "vel": {
++     "x": 0,
++     "y": 0,
++     "z": 2.3656731840404235e-13
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 6,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
++  {
++   "name": "ramp",
++   "spawn": {
++    "x": 850,
++    "y": 0,
++    "z": -300
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 170,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 170,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 1500.752187179272,
++     "y": 36,
++     "z": -300
++    },
++    "vel": {
++     "x": 260,
++     "y": 0,
++     "z": 4.7761225166746695e-14
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 7,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
++  {
++   "name": "low_ceiling",
++   "spawn": {
++    "x": 360,
++    "y": 0,
++    "z": -600
++   },
++   "onGround": true,
++   "duckFrac": 1,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 200,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 30,
++     "forward": 0,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 30,
++     "to": 200,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 710.0469846644427,
++     "y": 0,
++     "z": -600
++    },
++    "vel": {
++     "x": 260,
++     "y": 0,
++     "z": 4.7761225166746695e-14
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 4,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
++  {
++   "name": "duck_repeat",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 90,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 30,
++     "forward": 0,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 2
++    },
++    {
++     "from": 30,
++     "to": 35,
++     "forward": 0,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 35,
++     "to": 90,
++     "forward": 0,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 2
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 0,
++     "y": 0,
++     "z": 1000
++    },
++    "vel": {
++     "x": 0,
++     "y": 0,
++     "z": 0
++    },
++    "onGround": true,
++    "duckFrac": 1,
++    "stamina": 0,
++    "events": {
++     "footstep": 0,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  }
++ ]
++}

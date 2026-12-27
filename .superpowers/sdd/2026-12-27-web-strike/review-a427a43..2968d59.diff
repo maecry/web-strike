@@ -1,0 +1,4608 @@
+# Review package: a427a43..HEAD
+
+## Commits
+commit 2968d5990f5daf3851195e0752ef49a612e46324
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 21:48:23 2026 +0700
+
+    feat: add snapshots websocket protocol and lobby server
+
+## Files changed
+ cmd/server/main.go                     | 165 ++++--
+ embed.go                               |  38 +-
+ embed_test.go                          |  43 ++
+ go.mod                                 |   2 +-
+ internal/game/sim.go                   |   2 +
+ internal/game/snapshot.go              | 304 +++++++++++
+ internal/game/snapshot_test.go         | 263 +++++++++
+ internal/lobby/server.go               | 798 +++++++++++++++++++++++++++
+ internal/lobby/server_test.go          | 971 +++++++++++++++++++++++++++++++++
+ internal/net/protocol.go               | 574 +++++++++++++++++++
+ internal/net/protocol_test.go          | 461 ++++++++++++++++
+ internal/net/testdata/snapshot_v1.bin  | Bin 0 -> 680 bytes
+ internal/net/testdata/snapshot_v1.json | 381 +++++++++++++
+ shared/testdata/snapshot_v1.bin        | Bin 0 -> 680 bytes
+ shared/testdata/snapshot_v1.json       | 381 +++++++++++++
+ 15 files changed, 4340 insertions(+), 43 deletions(-)
+
+## Diff
+diff --git a/cmd/server/main.go b/cmd/server/main.go
+index e868f6e..cbf1a29 100644
+--- a/cmd/server/main.go
++++ b/cmd/server/main.go
+@@ -1,72 +1,155 @@
+-// Command server serves the embedded web client stored under generated/webroot.
++// Command server serves the embedded web client, generated assets and the
++// Web-Strike game/WebSocket server on a single TCP port.
+ package main
+ 
+ import (
++	"context"
++	"errors"
+ 	"flag"
++	"fmt"
+ 	"io/fs"
+ 	"log"
++	"net"
+ 	"net/http"
++	"os"
++	"os/signal"
+ 	"strings"
++	"syscall"
++	"time"
+ 
+ 	"webstrike"
++	"webstrike/internal/lobby"
+ )
+ 
+-const placeholderPage = `<!doctype html>
+-<html><head><meta charset="utf-8"><title>WEB-STRIKE</title></head>
+-<body><p>WEB-STRIKE booting - build the client into generated/webroot to see the game.</p></body></html>`
+-
+-func serveEmbedded(name string) http.HandlerFunc {
+-	return func(w http.ResponseWriter, r *http.Request) {
+-		data, err := fs.ReadFile(webstrike.Generated, name)
+-		if err != nil {
+-			http.NotFound(w, r)
+-			return
+-		}
+-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+-		_, _ = w.Write(data)
+-	}
+-}
++const prepareFix = `powershell -ExecutionPolicy Bypass -File scripts/prepare.ps1 -SourceDir "<SOURCE_GAME_DIR>"`
+ 
+ func main() {
+ 	addr := flag.String("addr", ":8080", "listen address")
++	seed := flag.Int64("seed", 1, "simulation RNG seed")
+ 	flag.Parse()
+ 
++	if err := run(*addr, *seed); err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(1)
++	}
++}
++
++func run(addr string, seed int64) error {
++	if err := webstrike.ValidateGenerated(webstrike.Generated); err != nil {
++		return fmt.Errorf("missing generated assets: %v\nRun: %s\nPowerShell 7: pwsh -File scripts/prepare.ps1 -SourceDir \"<SOURCE_GAME_DIR>\"", err, prepareFix)
++	}
++	weaponsJSON, err := fs.ReadFile(webstrike.Generated, "generated/data/weapons.json")
++	if err != nil {
++		return err
++	}
++	manifestJSON, err := fs.ReadFile(webstrike.Generated, "generated/assets/manifest.json")
++	if err != nil {
++		return err
++	}
+ 	webroot, err := fs.Sub(webstrike.Generated, "generated/webroot")
+ 	if err != nil {
+-		log.Fatal(err)
++		return err
+ 	}
+ 	assets, err := fs.Sub(webstrike.Generated, "generated/assets")
+ 	if err != nil {
+-		log.Fatal(err)
++		return err
+ 	}
+ 
+-	var root http.Handler = http.FileServer(http.FS(webroot))
+-	if _, err := fs.Stat(webroot, "index.html"); err != nil {
+-		// Until the built client is copied into generated/webroot, serve a placeholder page.
+-		root = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-			if r.URL.Path != "/" {
+-				http.NotFound(w, r)
+-				return
+-			}
+-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+-			_, _ = w.Write([]byte(placeholderPage))
+-		})
++	srv, err := lobby.NewServer(lobby.Config{
++		FS:           webroot,
++		MapJSON:      webstrike.MapJSON,
++		WeaponsJSON:  weaponsJSON,
++		ManifestJSON: manifestJSON,
++		FirstTo:      8,
++		Seed:         seed,
++	})
++	if err != nil {
++		return err
+ 	}
+ 
+ 	mux := http.NewServeMux()
+-	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+-		_, _ = w.Write([]byte(`{"ok":true}`))
++	mux.Handle("/assets/", filesOnly(http.StripPrefix("/assets/", http.FileServer(http.FS(assets)))))
++	mux.Handle("/", srv.Handler())
++
++	ln, err := net.Listen("tcp", addr)
++	if err != nil {
++		return err
++	}
++	httpSrv := &http.Server{
++		Handler:           mux,
++		ReadHeaderTimeout: 10 * time.Second,
++		IdleTimeout:       120 * time.Second,
++	}
++	printURLs(ln.Addr())
++
++	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
++	defer stop()
++	go func() {
++		if err := srv.Run(ctx); err != nil {
++			log.Printf("lobby loop: %v", err)
++		}
++	}()
++	go func() {
++		<-ctx.Done()
++		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++		defer cancel()
++		_ = httpSrv.Shutdown(shCtx)
++	}()
++	if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
++		return err
++	}
++	return nil
++}
++
++// filesOnly blocks directory listings (trailing slash) and traversal for the
++// /assets/ static mount.
++func filesOnly(next http.Handler) http.Handler {
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if strings.HasSuffix(r.URL.Path, "/") || strings.ContainsAny(r.URL.Path, "\\") || strings.Contains(r.URL.Path, "..") {
++			http.NotFound(w, r)
++			return
++		}
++		next.ServeHTTP(w, r)
+ 	})
+-	mux.HandleFunc("/api/manifest", serveEmbedded("generated/assets/manifest.json"))
+-	mux.HandleFunc("/api/weapons", serveEmbedded("generated/data/weapons.json"))
+-	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(assets))))
+-	mux.Handle("/", root)
++}
+ 
+-	host := *addr
+-	if strings.HasPrefix(host, ":") {
+-		host = "localhost" + host
++func printURLs(addr net.Addr) {
++	port := 8080
++	if tcp, ok := addr.(*net.TCPAddr); ok {
++		port = tcp.Port
++	}
++	fmt.Printf("Local: http://localhost:%d\n", port)
++	for _, ip := range lanIPv4s() {
++		fmt.Printf("LAN: http://%s:%d\n", ip, port)
++	}
++}
++
++// lanIPv4s lists every non-loopback IPv4 address on interfaces that are up.
++func lanIPv4s() []net.IP {
++	ifaces, err := net.Interfaces()
++	if err != nil {
++		return nil
++	}
++	var out []net.IP
++	for _, iface := range ifaces {
++		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
++			continue
++		}
++		addrs, err := iface.Addrs()
++		if err != nil {
++			continue
++		}
++		for _, a := range addrs {
++			ipNet, ok := a.(*net.IPNet)
++			if !ok {
++				continue
++			}
++			ip4 := ipNet.IP.To4()
++			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
++				continue
++			}
++			out = append(out, ip4)
++		}
+ 	}
+-	log.Printf("web-strike listening on http://%s", host)
+-	log.Fatal(http.ListenAndServe(*addr, mux))
++	return out
+ }
+diff --git a/embed.go b/embed.go
+index cb79359..731ecc0 100644
+--- a/embed.go
++++ b/embed.go
+@@ -1,15 +1,51 @@
+ // Package webstrike embeds the built web client and locally generated assets.
+ package webstrike
+ 
+-import "embed"
++import (
++	"embed"
++	"fmt"
++	"io/fs"
++	"strings"
++)
+ 
+ // Generated holds the built web client and generated assets/data; generated/ is
+ // gitignored output that must exist (at least the .keep placeholders) at build time.
+ //
+ //go:embed all:generated/webroot all:generated/assets all:generated/data
+ var Generated embed.FS
+ 
+ // MapJSON is the embedded siesta map, shared by the server, tests and importer.
+ //
+ //go:embed shared/map/siesta.json
+ var MapJSON []byte
++
++// ValidateGenerated checks that fsys (the Generated FS root) holds a real
++// built client and the generated data the server needs. It returns an error
++// naming the first missing or placeholder file.
++func ValidateGenerated(fsys fs.FS) error {
++	index, err := fs.ReadFile(fsys, "generated/webroot/index.html")
++	if err != nil {
++		return fmt.Errorf("generated/webroot/index.html is missing")
++	}
++	if isPlaceholderIndex(index) {
++		return fmt.Errorf("generated/webroot/index.html is still the placeholder page")
++	}
++	for _, name := range []string{"generated/data/weapons.json", "generated/assets/manifest.json"} {
++		if _, err := fs.Stat(fsys, name); err != nil {
++			return fmt.Errorf("%s is missing", name)
++		}
++	}
++	return nil
++}
++
++func isPlaceholderIndex(b []byte) bool {
++	s := strings.TrimSpace(string(b))
++	if s == "" {
++		return true
++	}
++	if strings.Contains(s, "WEB-STRIKE booting") || strings.Contains(s, "build the client into generated/webroot") {
++		return true
++	}
++	lower := strings.ToLower(s)
++	return !strings.Contains(lower, "<!doctype html") && !strings.Contains(lower, "<html")
++}
+diff --git a/embed_test.go b/embed_test.go
+index dc4665a..e781419 100644
+--- a/embed_test.go
++++ b/embed_test.go
+@@ -1,15 +1,17 @@
+ package webstrike
+ 
+ import (
+ 	"encoding/json"
++	"strings"
+ 	"testing"
++	"testing/fstest"
+ )
+ 
+ func TestGeneratedPlaceholdersExist(t *testing.T) {
+ 	for _, name := range []string{
+ 		"generated/webroot/.keep",
+ 		"generated/assets/.keep",
+ 		"generated/data/.keep",
+ 	} {
+ 		if _, err := Generated.ReadFile(name); err != nil {
+ 			t.Errorf("Generated.ReadFile(%q): %v", name, err)
+@@ -21,10 +23,51 @@ func TestMapJSONEmbedded(t *testing.T) {
+ 	var m struct {
+ 		Name string `json:"name"`
+ 	}
+ 	if err := json.Unmarshal(MapJSON, &m); err != nil {
+ 		t.Fatalf("MapJSON is not valid JSON: %v", err)
+ 	}
+ 	if m.Name != "siesta" {
+ 		t.Errorf("MapJSON name = %q, want siesta", m.Name)
+ 	}
+ }
++
++func validGeneratedFS() fstest.MapFS {
++	return fstest.MapFS{
++		"generated/webroot/index.html":   &fstest.MapFile{Data: []byte("<!doctype html>\n<html><body><div id=\"app\"></div></body></html>")},
++		"generated/webroot/static/a.js":  &fstest.MapFile{Data: []byte("console.log(1)")},
++		"generated/data/weapons.json":    &fstest.MapFile{Data: []byte(`{"weapons":{}}`)},
++		"generated/assets/manifest.json": &fstest.MapFile{Data: []byte(`{"version":1}`)},
++	}
++}
++
++func TestValidateGenerated(t *testing.T) {
++	if err := ValidateGenerated(validGeneratedFS()); err != nil {
++		t.Fatalf("valid generated FS rejected: %v", err)
++	}
++
++	// The old startup placeholder page (and any non-HTML stub) is rejected.
++	for _, placeholder := range []string{
++		"<!doctype html><html><body><p>WEB-STRIKE booting - build the client into generated/webroot to see the game.</p></body></html>",
++		"   ",
++		"not html",
++	} {
++		fsys := validGeneratedFS()
++		fsys["generated/webroot/index.html"].Data = []byte(placeholder)
++		if err := ValidateGenerated(fsys); err == nil || !strings.Contains(err.Error(), "placeholder") {
++			t.Errorf("placeholder index %q: err = %v, want placeholder error", placeholder, err)
++		}
++	}
++
++	for _, name := range []string{
++		"generated/webroot/index.html",
++		"generated/data/weapons.json",
++		"generated/assets/manifest.json",
++	} {
++		fsys := validGeneratedFS()
++		delete(fsys, name)
++		err := ValidateGenerated(fsys)
++		if err == nil || !strings.Contains(err.Error(), name) {
++			t.Errorf("missing %s: err = %v, want error naming the file", name, err)
++		}
++	}
++}
+diff --git a/go.mod b/go.mod
+index 6827f0d..b4da794 100644
+--- a/go.mod
++++ b/go.mod
+@@ -1,5 +1,5 @@
+ module webstrike
+ 
+ go 1.27.4
+ 
+-require github.com/coder/websocket v1.8.17 // indirect
++require github.com/coder/websocket v1.8.17
+diff --git a/internal/game/sim.go b/internal/game/sim.go
+index 3733f76..48e25ec 100644
+--- a/internal/game/sim.go
++++ b/internal/game/sim.go
+@@ -258,20 +258,21 @@ type Sim struct {
+ 	scoreRaiders     int
+ 	scoreWardens     int
+ 	lossStreak       [3]int
+ 	roundsPlayed     int
+ 	swapped          bool
+ 	roundWinner      Team
+ 	exploding        bool
+ 	Bomb             BombInfo
+ 	bombPlanted      bool // Charge was planted during the current round
+ 	pending          []Event
++	lastEvents       []Event
+ 	Drops            []DroppedWeapon
+ 	history          [HistoryTicks]historyFrame
+ 	projectiles      []ProjectileState
+ 	smokes           []SmokeState
+ 	fires            []FireState
+ 	nextProjectileID uint32
+ 	nextSmokeID      uint32
+ 	nextFireID       uint32
+ 	spottedUntil     map[PlayerID]map[Team]uint32
+ }
+@@ -637,20 +638,21 @@ func (s *Sim) Step(inputs map[PlayerID]Input) []Event {
+ 	case PhaseMatchEnd:
+ 		s.phaseTicks++
+ 		if s.phaseTicks >= ticksFor(s.cfg.RoundEndDelay) {
+ 			s.returnToLobby()
+ 		}
+ 	}
+ 	if s.phase == PhaseLive {
+ 		s.ComputeSpotted()
+ 	}
+ 	s.RecordHistory(s.tick)
++	s.lastEvents = evs
+ 	return evs
+ }
+ 
+ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
+ 	s.phaseTicks++
+ 	var evs []Event
+ 	ids := s.sortedIDs()
+ 	plantedThisTick := false
+ 
+ 	for _, id := range ids {
+diff --git a/internal/game/snapshot.go b/internal/game/snapshot.go
+new file mode 100644
+index 0000000..8cc03bb
+--- /dev/null
++++ b/internal/game/snapshot.go
+@@ -0,0 +1,304 @@
++package game
++
++import "math"
++
++// Snapshot wire flags on PlayerState.Flags.
++const (
++	PlayerFlagAlive    uint8 = 1 << 0
++	PlayerFlagOnGround uint8 = 1 << 1
++	PlayerFlagDucking  uint8 = 1 << 2
++	PlayerFlagScoped   uint8 = 1 << 3
++	PlayerFlagSilenced uint8 = 1 << 4
++)
++
++// PlayerPrivate.OwnedSlots bits (1 << (slot-1) for the owned loadout items).
++const (
++	OwnedSlotPrimary   uint8 = 1 << 0
++	OwnedSlotSecondary uint8 = 1 << 1
++	OwnedSlotBlade     uint8 = 1 << 2
++	OwnedSlotGrenade   uint8 = 1 << 3
++	OwnedSlotCharge    uint8 = 1 << 4
++)
++
++// GrenadeOrder is the fixed order of PlayerPrivate.Grenades and the binary
++// wire format.
++var GrenadeOrder = [5]string{"frag", "flashbang", "smoke", "firebomb", "incendiary"}
++
++// PlayerState is the public per-player state in a snapshot (all players,
++// living and dead). Kills/Deaths/Assists are added by Task 15.
++type PlayerState struct {
++	ID         PlayerID
++	Team       Team
++	Pos        Vec3
++	Vel        Vec3
++	OnGround   bool
++	DuckFrac   float32
++	Stamina    float32
++	Yaw        float32 // degrees
++	Pitch      float32 // degrees
++	Flags      uint8   // PlayerFlag* bits
++	Health     uint16
++	Armor      uint16
++	Helmet     bool
++	ActiveSlot uint8
++	WeaponID   string // active weapon, grenade id in slot 4, or "charge" in slot 5
++	Ammo       uint16
++	Reserve    uint16
++	ZoomLevel  uint8
++}
++
++// PlayerPrivate is the per-recipient private state of Snapshot.You.
++type PlayerPrivate struct {
++	Money      int32
++	Primary    string
++	Secondary  string
++	Grenades   [5]uint8 // GrenadeOrder: frag, flashbang, smoke, firebomb, incendiary
++	HasBomb    bool
++	DefuseKit  bool
++	OwnedSlots uint8 // OwnedSlot* bits
++}
++
++// BombState is the Charge state in a snapshot. A dropped Charge has
++// Planted == false, Carrier == 0 and Pos at the drop point.
++type BombState struct {
++	Carrier        PlayerID
++	Planted        bool
++	Pos            Vec3
++	PlantTick      uint32
++	ExplodeTick    uint32
++	Defuser        PlayerID
++	DefuseEndTick  uint32
++	PlantProgress  float32 // 0..1 while planting, else 0
++	DefuseProgress float32 // 0..1 while defusing, else 0
++}
++
++// Snapshot is one recipient's complete view of the simulation at a tick.
++type Snapshot struct {
++	Tick         uint32
++	AckSeq       uint32
++	Self         PlayerID
++	Phase        Phase
++	PhaseEndsAt  float64 // simulation clock seconds (tick/64); 0 in lobby
++	Round        int
++	ScoreRaiders int
++	ScoreWardens int
++	FirstTo      int
++	You          PlayerPrivate
++	Players      []PlayerState
++	Projectiles  []ProjectileState
++	Smokes       []SmokeState
++	Fires        []FireState
++	Bomb         BombState
++	Spotted      []PlayerID // enemy IDs spotted for Self's team
++	Events       []Event    // events of the latest Step
++}
++
++// phaseEndsAtTicks returns the absolute tick at which the current timed phase
++// ends, or 0 when the phase has no timer (lobby).
++func (s *Sim) phaseEndsAtTicks() uint32 {
++	var rem int
++	switch s.phase {
++	case PhaseFreeze:
++		rem = ticksFor(s.cfg.Freeze) - s.phaseTicks
++	case PhaseLive:
++		if s.Bomb.Phase == BombPlanted {
++			rem = s.Bomb.TicksLeft
++		} else {
++			rem = ticksFor(s.cfg.Round) - s.phaseTicks
++		}
++	case PhaseRoundEnd, PhaseHalftime, PhaseMatchEnd:
++		rem = ticksFor(s.cfg.RoundEndDelay) - s.phaseTicks
++	default:
++		return 0
++	}
++	if rem < 0 {
++		rem = 0
++	}
++	return s.tick + uint32(rem)
++}
++
++// AddJoiningPlayer adds a player with AddPlayer (auto-balanced to the smaller
++// team). During an in-progress match the player joins as a dead spectator and
++// is revived by the next round reset.
++func (s *Sim) AddJoiningPlayer(name string) PlayerID {
++	id := s.AddPlayer(name, 0)
++	if id == 0 {
++		return 0
++	}
++	if s.phase != PhaseLobby {
++		p := s.players[id]
++		p.Alive = false
++		p.Health = 0
++		p.Loadout.HasBomb = false
++	}
++	return id
++}
++
++func clampU16(v int) uint16 {
++	if v <= 0 {
++		return 0
++	}
++	if v > math.MaxUint16 {
++		return math.MaxUint16
++	}
++	return uint16(v)
++}
++
++func clampU8(v int) uint8 {
++	if v <= 0 {
++		return 0
++	}
++	if v > math.MaxUint8 {
++		return math.MaxUint8
++	}
++	return uint8(v)
++}
++
++func playerStateOf(s *Sim, p *Player) PlayerState {
++	ps := PlayerState{
++		ID:         p.ID,
++		Team:       p.Team,
++		Pos:        p.Move.Pos,
++		Vel:        p.Move.Vel,
++		OnGround:   p.Move.OnGround,
++		DuckFrac:   float32(p.Move.DuckFrac),
++		Stamina:    float32(p.Move.Stamina),
++		Yaw:        float32(p.Yaw),
++		Pitch:      float32(p.Pitch),
++		Health:     clampU16(p.Health),
++		Armor:      clampU16(p.Armor),
++		Helmet:     p.Helmet,
++		ActiveSlot: p.ActiveSlot,
++	}
++	if p.Alive {
++		ps.Flags |= PlayerFlagAlive
++	}
++	if p.Move.OnGround {
++		ps.Flags |= PlayerFlagOnGround
++	}
++	if p.Move.DuckHeld || p.Move.DuckFrac > 0 {
++		ps.Flags |= PlayerFlagDucking
++	}
++	switch p.ActiveSlot {
++	case SlotGrenade:
++		ps.WeaponID = p.ActiveGrenade
++	case SlotCharge:
++		ps.WeaponID = "charge"
++	default:
++		if w := s.ActiveWeapon(p); w != nil {
++			ps.WeaponID = w.ID
++			ps.Ammo = clampU16(w.Ammo)
++			ps.Reserve = clampU16(w.Reserve)
++			ps.ZoomLevel = clampU8(w.ZoomLevel)
++			if w.Scoped {
++				ps.Flags |= PlayerFlagScoped
++			}
++			if w.Silencer {
++				ps.Flags |= PlayerFlagSilenced
++			}
++		}
++	}
++	return ps
++}
++
++func (s *Sim) bombStateOf() BombState {
++	bs := BombState{
++		Carrier: s.Bomb.Carrier,
++		Planted: s.Bomb.Phase == BombPlanted,
++		Pos:     s.Bomb.Pos,
++		Defuser: s.Bomb.Defuser,
++	}
++	bombTicks := uint32(ticksFor(s.cfg.Bomb))
++	switch s.Bomb.Phase {
++	case BombPlanted, BombDefused:
++		bs.ExplodeTick = s.tick + uint32(max(s.Bomb.TicksLeft, 0))
++		bs.PlantTick = bs.ExplodeTick - bombTicks
++	case BombExploded:
++		bs.ExplodeTick = s.tick
++		bs.PlantTick = s.tick - bombTicks
++	}
++	if s.Bomb.Phase == BombPlanted && s.Bomb.Defuser != 0 {
++		total := ticksFor(s.cfg.Defuse)
++		if d := s.players[s.Bomb.Defuser]; d != nil && d.Loadout.DefuseKit {
++			total = ticksFor(s.cfg.DefuseKit)
++		}
++		elapsed := max(s.Bomb.DefuseTicks, 0)
++		if elapsed > total {
++			elapsed = total
++		}
++		bs.DefuseEndTick = s.tick + uint32(total-elapsed)
++		bs.DefuseProgress = float32(elapsed) / float32(total)
++	}
++	if s.Bomb.Phase == BombCarried && s.Bomb.PlantTicks > 0 {
++		total := ticksFor(s.cfg.Plant)
++		bs.PlantProgress = float32(min(s.Bomb.PlantTicks, total)) / float32(total)
++	}
++	return bs
++}
++
++// BuildSnapshot assembles self's view of the current simulation state. All
++// players are included; Spotted only contains enemies spotted for self's team;
++// Events holds the events of the most recent Step.
++func (s *Sim) BuildSnapshot(self PlayerID) Snapshot {
++	raiders, wardens := s.Scores()
++	snap := Snapshot{
++		Tick:         s.tick,
++		Self:         self,
++		Phase:        s.phase,
++		PhaseEndsAt:  float64(s.phaseEndsAtTicks()) / TickRate,
++		Round:        s.Round(),
++		ScoreRaiders: raiders,
++		ScoreWardens: wardens,
++		FirstTo:      s.cfg.FirstTo,
++		Bomb:         s.bombStateOf(),
++	}
++	if len(s.lastEvents) > 0 {
++		snap.Events = append([]Event(nil), s.lastEvents...)
++	}
++	if len(s.projectiles) > 0 {
++		snap.Projectiles = s.Projectiles()
++	}
++	if len(s.smokes) > 0 {
++		snap.Smokes = s.Smokes()
++	}
++	if len(s.fires) > 0 {
++		snap.Fires = s.Fires()
++	}
++	players := s.Players()
++	snap.Players = make([]PlayerState, 0, len(players))
++	for _, p := range players {
++		snap.Players = append(snap.Players, playerStateOf(s, p))
++	}
++	me := s.players[self]
++	if me == nil {
++		return snap
++	}
++	pr := PlayerPrivate{
++		Money:     int32(me.Money),
++		Primary:   me.Loadout.Primary,
++		Secondary: me.Loadout.Secondary,
++		HasBomb:   me.Loadout.HasBomb,
++		DefuseKit: me.Loadout.DefuseKit,
++	}
++	for i, id := range GrenadeOrder {
++		pr.Grenades[i] = clampU8(me.Loadout.Grenades[id])
++	}
++	if me.Loadout.Primary != "" {
++		pr.OwnedSlots |= OwnedSlotPrimary
++	}
++	if me.Loadout.Secondary != "" {
++		pr.OwnedSlots |= OwnedSlotSecondary
++	}
++	if me.Loadout.HasBlade {
++		pr.OwnedSlots |= OwnedSlotBlade
++	}
++	if totalGrenades(me) > 0 {
++		pr.OwnedSlots |= OwnedSlotGrenade
++	}
++	if me.Loadout.HasBomb {
++		pr.OwnedSlots |= OwnedSlotCharge
++	}
++	snap.You = pr
++	snap.Spotted = s.SpottedFor(me.Team)
++	return snap
++}
+diff --git a/internal/game/snapshot_test.go b/internal/game/snapshot_test.go
+new file mode 100644
+index 0000000..834b137
+--- /dev/null
++++ b/internal/game/snapshot_test.go
+@@ -0,0 +1,263 @@
++package game
++
++import (
++	"errors"
++	"testing"
++)
++
++func snapshotPlayer(t *testing.T, snap Snapshot, id PlayerID) PlayerState {
++	t.Helper()
++	for _, ps := range snap.Players {
++		if ps.ID == id {
++			return ps
++		}
++	}
++	t.Fatalf("snapshot has no player %d (players: %d)", id, len(snap.Players))
++	return PlayerState{}
++}
++
++func TestBuildSnapshotPlayerStateAndSpotted(t *testing.T) {
++	s, cfg := newArenaSim(t, nil)
++	r, w := startLive(t, s, 1, 1)
++	raider, warden := s.Player(r[0]), s.Player(w[0])
++
++	s.equipWeapon(raider, "marauder")
++	placePlayer(raider, Vec3{X: 0, Z: 0})
++	placePlayer(warden, Vec3{X: 0, Z: -300})
++	raider.Yaw, raider.Pitch = 0, 2.5 // faces north (-Z) at the Warden
++	warden.Yaw = 0                    // faces away from the Raider
++	raider.Move.Vel = Vec3{X: 12.5, Z: -4.5}
++	raider.Move.DuckFrac = 0.5
++	raider.Move.DuckHeld = true
++	raider.Move.Stamina = 33.5
++	raider.Health, raider.Armor, raider.Helmet = 86, 92, true
++	raider.Money = 3250
++	raider.Loadout.Grenades = map[string]int{"frag": 1, "flashbang": 2, "smoke": 1, "firebomb": 0, "incendiary": 3}
++	s.spottedUntil = nil // drop any lingering spawn-time spots
++	s.ComputeSpotted()
++
++	snap := s.BuildSnapshot(r[0])
++	if snap.Tick != s.Tick() || snap.Self != r[0] || snap.Phase != PhaseLive {
++		t.Errorf("header = tick %d self %d phase %v, want %d %d live", snap.Tick, snap.Self, snap.Phase, s.Tick(), r[0])
++	}
++	if snap.Round != 1 || snap.FirstTo != cfg.FirstTo || snap.ScoreRaiders != 0 || snap.ScoreWardens != 0 {
++		t.Errorf("round/scores = r%d firstTo %d %d-%d", snap.Round, snap.FirstTo, snap.ScoreRaiders, snap.ScoreWardens)
++	}
++	wantEnds := float64(s.Tick()+uint32(ticksFor(cfg.Round)-s.PhaseTicks())) / TickRate
++	if snap.PhaseEndsAt != wantEnds {
++		t.Errorf("phaseEndsAt = %v, want %v", snap.PhaseEndsAt, wantEnds)
++	}
++	wantYou := PlayerPrivate{
++		Money: 3250, Primary: "marauder", Secondary: "sparrow",
++		Grenades:   [5]uint8{1, 2, 1, 0, 3},
++		HasBomb:    true,
++		OwnedSlots: OwnedSlotPrimary | OwnedSlotSecondary | OwnedSlotBlade | OwnedSlotGrenade | OwnedSlotCharge,
++	}
++	if snap.You != wantYou {
++		t.Errorf("you = %+v, want %+v", snap.You, wantYou)
++	}
++	if len(snap.Players) != 2 {
++		t.Fatalf("players = %d, want 2", len(snap.Players))
++	}
++
++	rs := snapshotPlayer(t, snap, r[0])
++	wantAmmo := uint16(s.Data().Weapons["marauder"].MagSize)
++	wantReserve := uint16(s.Data().Weapons["marauder"].ReserveMax)
++	if rs.Team != TeamRaiders || rs.Pos != (Vec3{X: 0, Z: 0}) || rs.Vel != (Vec3{X: 12.5, Z: -4.5}) || !rs.OnGround {
++		t.Errorf("raider transform = %+v", rs)
++	}
++	if rs.DuckFrac != 0.5 || rs.Stamina != 33.5 || rs.Yaw != 0 || rs.Pitch != 2.5 {
++		t.Errorf("raider move = duck %v stamina %v yaw %v pitch %v", rs.DuckFrac, rs.Stamina, rs.Yaw, rs.Pitch)
++	}
++	if rs.Flags != PlayerFlagAlive|PlayerFlagOnGround|PlayerFlagDucking {
++		t.Errorf("raider flags = %08b, want alive|onGround|ducking", rs.Flags)
++	}
++	if rs.Health != 86 || rs.Armor != 92 || !rs.Helmet || rs.ActiveSlot != SlotPrimary || rs.WeaponID != "marauder" || rs.Ammo != wantAmmo || rs.Reserve != wantReserve || rs.ZoomLevel != 0 {
++		t.Errorf("raider kit = %+v", rs)
++	}
++
++	// Warden holds the silenced default pistol; scoped state comes from the
++	// active weapon runtime.
++	ws := snapshotPlayer(t, snap, w[0])
++	wh := s.Data().Weapons["hush"]
++	if ws.Team != TeamWardens || ws.WeaponID != "hush" || ws.ActiveSlot != SlotSecondary || ws.Ammo != uint16(wh.MagSize) {
++		t.Errorf("warden kit = %+v", ws)
++	}
++	if ws.Flags&PlayerFlagSilenced == 0 || ws.Flags&PlayerFlagScoped != 0 {
++		t.Errorf("warden flags = %08b, want silenced and not scoped", ws.Flags)
++	}
++	s.equipWeapon(warden, "kestrel")
++	kw := s.ActiveWeapon(warden)
++	kw.Scoped, kw.ZoomLevel = true, 1
++	snap = s.BuildSnapshot(r[0])
++	ws = snapshotPlayer(t, snap, w[0])
++	if ws.Flags&PlayerFlagScoped == 0 || ws.WeaponID != "kestrel" || ws.ZoomLevel != 1 {
++		t.Errorf("scoped warden = weapon %q zoom %d flags %08b", ws.WeaponID, ws.ZoomLevel, ws.Flags)
++	}
++
++	// Per-recipient spotted: Raider sees Warden; Warden (facing away) sees nobody.
++	if got := s.BuildSnapshot(r[0]).Spotted; len(got) != 1 || got[0] != w[0] {
++		t.Errorf("raider spotted = %v, want [%d]", got, w[0])
++	}
++	if got := s.BuildSnapshot(w[0]).Spotted; len(got) != 0 {
++		t.Errorf("warden spotted = %v, want empty", got)
++	}
++
++	// Dead players stay in the snapshot with the alive flag cleared, and
++	// carry no spot.
++	killPlayer(t, s, w[0], r[0])
++	snap = s.BuildSnapshot(r[0])
++	if len(snap.Players) != 2 {
++		t.Fatalf("players after kill = %d, want 2", len(snap.Players))
++	}
++	ws = snapshotPlayer(t, snap, w[0])
++	if ws.Flags&PlayerFlagAlive != 0 || ws.Health != 0 {
++		t.Errorf("dead warden flags %08b health %d, want not alive / 0", ws.Flags, ws.Health)
++	}
++	if len(snap.Spotted) != 0 {
++		t.Errorf("spotted after kill = %v, want empty", snap.Spotted)
++	}
++}
++
++func TestBuildSnapshotTimersBombAndUtility(t *testing.T) {
++	s, cfg := newTestSim(t, func(c *MatchConfig) {
++		c.Freeze = 0.5
++		c.Round = 10
++		c.Bomb = 2
++		c.Plant = 0.5
++		c.Defuse = 1
++		c.DefuseKit = 0.5
++		c.RoundEndDelay = 0.5
++	})
++	r, w := setupTeams(t, s, 1, 1)
++	stepTicks(s, 1, nil) // lobby -> freeze
++	if s.Phase() != PhaseFreeze {
++		t.Fatalf("phase = %v, want freeze", s.Phase())
++	}
++	freezeEnds := float64(s.Tick()+uint32(ticksFor(cfg.Freeze))) / TickRate
++	snap := s.BuildSnapshot(r[0])
++	if snap.Phase != PhaseFreeze || snap.PhaseEndsAt != freezeEnds {
++		t.Errorf("freeze phaseEndsAt = %v, want %v", snap.PhaseEndsAt, freezeEnds)
++	}
++	stepTicks(s, 3, nil)
++	if got := s.BuildSnapshot(r[0]).PhaseEndsAt; got != freezeEnds {
++		t.Errorf("freeze phaseEndsAt after 3 ticks = %v, want %v", got, freezeEnds)
++	}
++
++	advanceTo(t, s, PhaseLive, 1000)
++	liveEnds := float64(s.Tick()+uint32(ticksFor(cfg.Round))) / TickRate
++	snap = s.BuildSnapshot(r[0])
++	if snap.Phase != PhaseLive || snap.PhaseEndsAt != liveEnds {
++		t.Errorf("live phaseEndsAt = %v, want %v", snap.PhaseEndsAt, liveEnds)
++	}
++
++	// Planting in progress is visible as PlantProgress.
++	carrier := bombCarrier(s)
++	if carrier == 0 {
++		t.Fatal("no bomb carrier")
++	}
++	placePlayer(s.Player(carrier), testSiteB)
++	stepTicks(s, 2, map[PlayerID]Input{carrier: {Buttons: BtnUse}})
++	snap = s.BuildSnapshot(carrier)
++	plantTicks := ticksFor(cfg.Plant)
++	if snap.Bomb.Planted || snap.Bomb.Carrier != carrier || snap.Bomb.PlantProgress != float32(2)/float32(plantTicks) || snap.Bomb.PlantTick != 0 || snap.Bomb.ExplodeTick != 0 {
++		t.Errorf("planting bomb = %+v, want carrier %d progress %v", snap.Bomb, carrier, float32(2)/float32(plantTicks))
++	}
++
++	stepTicks(s, plantTicks-2, map[PlayerID]Input{carrier: {Buttons: BtnUse}})
++	if s.Bomb.Phase != BombPlanted {
++		t.Fatalf("bomb phase = %v, want planted", s.Bomb.Phase)
++	}
++	plantTick := s.Tick()
++	bombTicks := ticksFor(cfg.Bomb)
++	snap = s.BuildSnapshot(carrier)
++	if !snap.Bomb.Planted || snap.Bomb.Carrier != 0 || snap.Bomb.Pos != testSiteB || snap.Bomb.PlantTick != plantTick || snap.Bomb.ExplodeTick != plantTick+uint32(bombTicks) || snap.Bomb.PlantProgress != 0 {
++		t.Errorf("planted bomb = %+v, want plantTick %d explode %d", snap.Bomb, plantTick, plantTick+uint32(bombTicks))
++	}
++	if want := float64(plantTick+uint32(bombTicks)) / TickRate; snap.PhaseEndsAt != want {
++		t.Errorf("phaseEndsAt with planted charge = %v, want %v", snap.PhaseEndsAt, want)
++	}
++
++	// Defusing in progress exposes Defuser/DefuseEndTick/DefuseProgress.
++	defuser := w[0]
++	placePlayer(s.Player(defuser), testSiteB)
++	stepTicks(s, 10, map[PlayerID]Input{defuser: {Buttons: BtnUse}})
++	defuseTicks := ticksFor(cfg.Defuse)
++	snap = s.BuildSnapshot(carrier)
++	if snap.Bomb.Defuser != defuser || snap.Bomb.DefuseEndTick != s.Tick()+uint32(defuseTicks-10) || snap.Bomb.DefuseProgress != float32(10)/float32(defuseTicks) || snap.Bomb.Defuser == 0 {
++		t.Errorf("defusing bomb = %+v, want defuser %d end %d progress %v", snap.Bomb, defuser, s.Tick()+uint32(defuseTicks-10), float32(10)/float32(defuseTicks))
++	}
++
++	// Late joiners see absolute end ticks for utilities and the same phase end.
++	spawnTestProjectile(s, "frag", Vec3{X: 10, Y: 20, Z: 30}, Vec3{X: 1, Y: 2, Z: 3}, carrier, s.Tick()+40)
++	s.smokes = append(s.smokes, SmokeState{ID: 7, Pos: Vec3{X: 1, Y: 2, Z: 3}, Radius: 144, Owner: defuser, StartTick: s.Tick() - 5, EndTick: s.Tick() + 500})
++	s.fires = append(s.fires, FireState{ID: 9, Kind: "incendiary", Pos: Vec3{X: 4, Y: 0, Z: 5}, Radius: 150, Owner: defuser, StartTick: s.Tick() - 3, EndTick: s.Tick() + 300, NextDamageTick: s.Tick() + 13})
++
++	late := s.AddJoiningPlayer("late")
++	if late == 0 {
++		t.Fatal("AddJoiningPlayer returned 0")
++	}
++	ls := s.BuildSnapshot(late)
++	if len(ls.Projectiles) != 1 || ls.Projectiles[0].EndTick != s.Tick()+40 || len(ls.Smokes) != 1 || ls.Smokes[0].EndTick != s.Tick()+500 || len(ls.Fires) != 1 || ls.Fires[0].EndTick != s.Tick()+300 || ls.Fires[0].NextDamageTick != s.Tick()+13 {
++		t.Errorf("late joiner utility = %+v %+v %+v", ls.Projectiles, ls.Smokes, ls.Fires)
++	}
++	if ls.PhaseEndsAt != s.BuildSnapshot(carrier).PhaseEndsAt || ls.Tick != s.Tick() {
++		t.Errorf("late joiner phaseEndsAt %v tick %d mismatch", ls.PhaseEndsAt, ls.Tick)
++	}
++	if len(ls.Players) != 3 {
++		t.Errorf("late joiner snapshot players = %d, want 3 (all players included)", len(ls.Players))
++	}
++}
++
++func TestAddJoiningPlayerSpectatesUntilNextRound(t *testing.T) {
++	// Lobby: joins normally.
++	lobbySim, _ := newTestSim(t, nil)
++	lid := lobbySim.AddJoiningPlayer("lobby-join")
++	if lid == 0 || !lobbySim.Player(lid).Alive || lobbySim.Player(lid).Health != 100 {
++		t.Fatalf("lobby join = %+v, want alive 100hp", lobbySim.Player(lid))
++	}
++
++	s, cfg := newTestSim(t, func(c *MatchConfig) {
++		c.Round = 10
++		c.RoundEndDelay = 0.25
++	})
++	r, w := startLive(t, s, 1, 1)
++	late := s.AddJoiningPlayer("late")
++	if late == 0 {
++		t.Fatal("AddJoiningPlayer returned 0 mid-match")
++	}
++	p := s.Player(late)
++	if p.Team != TeamRaiders {
++		t.Errorf("late joiner team = %v, want raiders (tie -> raiders)", p.Team)
++	}
++	if p.Alive || p.Health != 0 || p.Loadout.HasBomb {
++		t.Errorf("late joiner mid-round = alive %v health %d bomb %v, want spectator", p.Alive, p.Health, p.Loadout.HasBomb)
++	}
++	ps := snapshotPlayer(t, s.BuildSnapshot(late), late)
++	if ps.Flags&PlayerFlagAlive != 0 || ps.Health != 0 {
++		t.Errorf("spectator state flags %08b health %d, want not alive / 0", ps.Flags, ps.Health)
++	}
++	if err := s.Buy(late, "vest"); !errors.Is(err, ErrBuyClosed) {
++		t.Errorf("spectator Buy err = %v, want ErrBuyClosed", err)
++	}
++
++	// The spectator is revived with a fresh loadout at the next round.
++	winRound(t, s, TeamRaiders)
++	if s.Phase() != PhaseRoundEnd {
++		t.Fatalf("phase after winRound = %v, want round-end", s.Phase())
++	}
++	stepTicks(s, ticksFor(cfg.RoundEndDelay), nil)
++	if s.Phase() != PhaseFreeze {
++		t.Fatalf("phase = %v, want freeze", s.Phase())
++	}
++	if !p.Alive || p.Health != 100 || p.Loadout.HasBomb {
++		t.Errorf("late joiner next round = alive %v health %d bomb %v", p.Alive, p.Health, p.Loadout.HasBomb)
++	}
++	ps = snapshotPlayer(t, s.BuildSnapshot(late), late)
++	if ps.Flags&PlayerFlagAlive == 0 || ps.Health != 100 {
++		t.Errorf("next-round state flags %08b health %d", ps.Flags, ps.Health)
++	}
++	if len(r) != 1 || len(w) != 1 {
++		t.Fatalf("unexpected team setup")
++	}
++}
+diff --git a/internal/lobby/server.go b/internal/lobby/server.go
+new file mode 100644
+index 0000000..1875ab8
+--- /dev/null
++++ b/internal/lobby/server.go
+@@ -0,0 +1,798 @@
++// Package lobby implements the Web-Strike HTTP routes and WebSocket game
++// server: one match room, 64 Hz tick loop, lobby JSON messages and binary
++// snapshots.
++package lobby
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io/fs"
++	"log"
++	"net/http"
++	"net/url"
++	"path"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++	"unicode"
++	"unicode/utf8"
++
++	"github.com/coder/websocket"
++
++	"webstrike/internal/game"
++	proto "webstrike/internal/net"
++)
++
++const (
++	// ProtocolVersion is the JSON protocol version required in hello.
++	ProtocolVersion = 1
++	// MaxPlayers is the hard cap on connected players.
++	MaxPlayers = 10
++
++	maxJSONBytes         = 1024
++	maxWSMessage         = 1 << 20 // hard read limit; >1 KB JSON is rejected in-app
++	outQueueSize         = 64
++	writeTimeout         = 2 * time.Second
++	maxMessagesPerSecond = 128
++	maxNameRunes         = 24
++)
++
++// Config configures a lobby Server. FS is the webroot (built client).
++type Config struct {
++	FS           fs.FS
++	MapJSON      []byte
++	WeaponsJSON  []byte
++	ManifestJSON []byte
++	FirstTo      int
++	Seed         int64
++}
++
++// Server is the single match room: HTTP handler, WebSocket hub and 64 Hz loop.
++type Server struct {
++	cfg  Config
++	sim  *game.Sim
++	mux  *http.ServeMux
++	logf func(format string, args ...any)
++
++	mu      sync.Mutex
++	clients map[game.PlayerID]*client
++	all     map[*client]struct{}
++	closed  bool
++}
++
++// ---- JSON message shapes ----
++
++type welcomeMsg struct {
++	Type     string        `json:"type"`
++	PlayerID game.PlayerID `json:"playerId"`
++	Protocol int           `json:"protocol"`
++	TickRate int           `json:"tickRate"`
++	Host     bool          `json:"host"`
++}
++
++type lobbyPlayer struct {
++	ID        game.PlayerID `json:"id"`
++	Name      string        `json:"name"`
++	Team      string        `json:"team"`
++	Ready     bool          `json:"ready"`
++	Connected bool          `json:"connected"`
++}
++
++type lobbyMsg struct {
++	Type         string        `json:"type"`
++	Host         game.PlayerID `json:"host"`
++	FirstTo      int           `json:"firstTo"`
++	Phase        string        `json:"phase"`
++	Round        int           `json:"round"`
++	ScoreRaiders int           `json:"scoreRaiders"`
++	ScoreWardens int           `json:"scoreWardens"`
++	Players      []lobbyPlayer `json:"players"`
++}
++
++type noticeMsg struct {
++	Type    string `json:"type"`
++	Code    string `json:"code"`
++	Message string `json:"message"`
++}
++
++type errorMsg struct {
++	Type    string `json:"type"`
++	Message string `json:"message"`
++}
++
++// ---- construction & routes ----
++
++// NewServer validates cfg, loads the map and weapon data and wires the HTTP
++// routes. FirstTo values other than 5/8/13 fall back to the default 8.
++func NewServer(cfg Config) (*Server, error) {
++	if cfg.FS == nil {
++		return nil, errors.New("lobby: Config.FS is required")
++	}
++	data, err := game.LoadGameData(cfg.WeaponsJSON)
++	if err != nil {
++		return nil, fmt.Errorf("lobby: weapons JSON: %w", err)
++	}
++	mapData, err := game.LoadMap(cfg.MapJSON)
++	if err != nil {
++		return nil, fmt.Errorf("lobby: map JSON: %w", err)
++	}
++	world, err := game.NewWorld(mapData)
++	if err != nil {
++		return nil, fmt.Errorf("lobby: world: %w", err)
++	}
++	mcfg := game.DefaultMatchConfig()
++	if cfg.FirstTo == 5 || cfg.FirstTo == 8 || cfg.FirstTo == 13 {
++		mcfg.FirstTo = cfg.FirstTo
++	}
++	mcfg.Seed = cfg.Seed
++
++	srv := &Server{
++		cfg:     cfg,
++		sim:     game.NewSim(world, data, mcfg),
++		logf:    log.Printf,
++		clients: map[game.PlayerID]*client{},
++		all:     map[*client]struct{}{},
++	}
++	mux := http.NewServeMux()
++	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
++		serveBytes(w, []byte(`{"ok":true}`))
++	})
++	mux.HandleFunc("GET /api/map", func(w http.ResponseWriter, r *http.Request) { serveBytes(w, cfg.MapJSON) })
++	mux.HandleFunc("GET /api/weapons", func(w http.ResponseWriter, r *http.Request) { serveBytes(w, cfg.WeaponsJSON) })
++	mux.HandleFunc("GET /api/manifest", func(w http.ResponseWriter, r *http.Request) { serveBytes(w, cfg.ManifestJSON) })
++	mux.HandleFunc("GET /api/", apiNotFound)
++	mux.HandleFunc("GET /ws", srv.handleWS)
++	mux.Handle("GET /", staticHandler(cfg.FS))
++	srv.mux = mux
++	return srv, nil
++}
++
++func serveBytes(w http.ResponseWriter, data []byte) {
++	w.Header().Set("Content-Type", "application/json; charset=utf-8")
++	_, _ = w.Write(data)
++}
++
++func apiNotFound(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Content-Type", "application/json; charset=utf-8")
++	w.WriteHeader(http.StatusNotFound)
++	_, _ = w.Write([]byte(`{"error":"not found"}`))
++}
++
++// uncleanPath rejects traversal attempts (dot-dot segments, backslashes, NUL)
++// before the mux can clean or redirect them.
++func uncleanPath(p string) bool {
++	if p == "" {
++		return false
++	}
++	if strings.ContainsAny(p, "\\\x00") {
++		return true
++	}
++	for _, seg := range strings.Split(p, "/") {
++		if seg == ".." {
++			return true
++		}
++	}
++	return false
++}
++
++// Handler returns the HTTP handler for all routes: /, /api/* and /ws.
++func (srv *Server) Handler() http.Handler {
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if uncleanPath(r.URL.Path) {
++			if strings.HasPrefix(r.URL.Path, "/api/") {
++				apiNotFound(w, r)
++				return
++			}
++			http.NotFound(w, r)
++			return
++		}
++		if raw, err := url.PathUnescape(r.URL.EscapedPath()); err == nil && uncleanPath(raw) {
++			if strings.HasPrefix(raw, "/api/") {
++				apiNotFound(w, r)
++				return
++			}
++			http.NotFound(w, r)
++			return
++		}
++		srv.mux.ServeHTTP(w, r)
++	})
++}
++
++// staticHandler serves concrete files from fsys. "/" maps to index.html;
++// directories and paths with trailing slashes are 404 (no directory listing).
++func staticHandler(fsys fs.FS) http.Handler {
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		name := strings.TrimPrefix(r.URL.Path, "/")
++		if name == "" {
++			name = "index.html"
++		}
++		if !fs.ValidPath(name) || strings.HasSuffix(name, "/") {
++			http.NotFound(w, r)
++			return
++		}
++		info, err := fs.Stat(fsys, name)
++		if err != nil || info.IsDir() {
++			http.NotFound(w, r)
++			return
++		}
++		data, err := fs.ReadFile(fsys, name)
++		if err != nil {
++			http.NotFound(w, r)
++			return
++		}
++		http.ServeContent(w, r, path.Base(name), time.Time{}, bytes.NewReader(data))
++	})
++}
++
++// ---- connection hub ----
++
++type outFrame struct {
++	typ         websocket.MessageType
++	data        []byte
++	closeAfter  bool
++	closeCode   websocket.StatusCode
++	closeReason string
++}
++
++type client struct {
++	conn   *websocket.Conn
++	ctx    context.Context
++	cancel context.CancelFunc
++	out    chan outFrame
++
++	// guarded by srv.mu
++	id      game.PlayerID
++	joined  bool
++	ackSeq  uint32
++	maxSeq  uint32
++	seenSeq bool
++	pending *game.Input
++
++	// read loop only
++	rateStart time.Time
++	rateCount int
++}
++
++func (c *client) allow(now time.Time) bool {
++	if c.rateStart.IsZero() || now.Sub(c.rateStart) >= time.Second {
++		c.rateStart = now
++		c.rateCount = 0
++	}
++	c.rateCount++
++	return c.rateCount <= maxMessagesPerSecond
++}
++
++func jsonFrame(v any) outFrame {
++	b, err := json.Marshal(v)
++	if err != nil {
++		b = []byte(`{"type":"error","message":"internal encode error"}`)
++	}
++	return outFrame{typ: websocket.MessageText, data: b}
++}
++
++// errorFrame is a fatal rejection: the error JSON is written, then the socket
++// is closed with code 1008 (policy violation).
++func errorFrame(msg, reason string) outFrame {
++	return outFrame{
++		typ: websocket.MessageText, data: mustJSON(errorMsg{Type: "error", Message: msg}),
++		closeAfter: true, closeCode: websocket.StatusPolicyViolation, closeReason: reason,
++	}
++}
++
++func mustJSON(v any) []byte {
++	b, err := json.Marshal(v)
++	if err != nil {
++		return []byte(`{"type":"error","message":"internal encode error"}`)
++	}
++	return b
++}
++
++func send(c *client, f outFrame) bool {
++	select {
++	case c.out <- f:
++		return true
++	default:
++		return false
++	}
++}
++
++func (srv *Server) handleWS(w http.ResponseWriter, r *http.Request) {
++	// Accept keeps coder/websocket's default origin check: requests without an
++	// Origin header pass; browser pages must be same-origin with Host, which
++	// holds for both localhost and LAN URLs served by this process.
++	conn, err := websocket.Accept(w, r, nil)
++	if err != nil {
++		return
++	}
++	conn.SetReadLimit(maxWSMessage)
++	ctx, cancel := context.WithCancel(context.Background())
++	c := &client{conn: conn, ctx: ctx, cancel: cancel, out: make(chan outFrame, outQueueSize)}
++	srv.mu.Lock()
++	if srv.closed {
++		srv.mu.Unlock()
++		cancel()
++		conn.CloseNow()
++		return
++	}
++	srv.all[c] = struct{}{}
++	srv.mu.Unlock()
++
++	go srv.writeLoop(c)
++	srv.readLoop(c)
++}
++
++func (srv *Server) readLoop(c *client) {
++	defer srv.closeClient(c)
++	for {
++		typ, data, err := c.conn.Read(context.Background())
++		if err != nil {
++			return
++		}
++		if !c.allow(time.Now()) {
++			continue // over 128 messages/s: drop the frame
++		}
++		switch typ {
++		case websocket.MessageText:
++			srv.handleText(c, data)
++		case websocket.MessageBinary:
++			srv.handleBinary(c, data)
++		}
++	}
++}
++
++func (srv *Server) writeLoop(c *client) {
++	for {
++		select {
++		case <-c.ctx.Done():
++			return
++		case f := <-c.out:
++			wctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
++			err := c.conn.Write(wctx, f.typ, f.data)
++			cancel()
++			if err != nil {
++				srv.closeClient(c)
++				return
++			}
++			if f.closeAfter {
++				_ = c.conn.Close(f.closeCode, f.closeReason)
++				srv.closeClient(c)
++				return
++			}
++		}
++	}
++}
++
++func (srv *Server) closeClient(c *client) {
++	srv.mu.Lock()
++	srv.dropLocked(c)
++	srv.mu.Unlock()
++}
++
++// dropLocked closes c and, if joined, removes its player from the simulation
++// and broadcasts the lobby. Caller holds srv.mu.
++func (srv *Server) dropLocked(c *client) { srv.dropListLocked([]*client{c}) }
++
++func (srv *Server) dropListLocked(cs []*client) {
++	srv.dropConns(cs)
++	changed := false
++	for _, c := range cs {
++		if !c.joined {
++			continue
++		}
++		c.joined = false
++		delete(srv.clients, c.id)
++		srv.sim.RemovePlayer(c.id)
++		c.id = 0
++		changed = true
++	}
++	if changed {
++		srv.broadcastLobbyLocked()
++	}
++}
++
++func (srv *Server) dropConns(cs []*client) {
++	for _, c := range cs {
++		c.cancel()
++		c.conn.CloseNow()
++		delete(srv.all, c)
++	}
++}
++
++func (srv *Server) sortedClientsLocked() []*client {
++	ids := make([]game.PlayerID, 0, len(srv.clients))
++	for id := range srv.clients {
++		ids = append(ids, id)
++	}
++	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
++	out := make([]*client, 0, len(ids))
++	for _, id := range ids {
++		out = append(out, srv.clients[id])
++	}
++	return out
++}
++
++// sendLocked queues f for c, dropping c when its queue is full. Caller holds srv.mu.
++func (srv *Server) sendLocked(c *client, f outFrame) {
++	if !send(c, f) {
++		srv.dropLocked(c)
++	}
++}
++
++func (srv *Server) noticeLocked(c *client, code, message string) {
++	srv.sendLocked(c, jsonFrame(noticeMsg{Type: "notice", Code: code, Message: message}))
++}
++
++func (srv *Server) notice(c *client, code, message string) {
++	srv.mu.Lock()
++	srv.noticeLocked(c, code, message)
++	srv.mu.Unlock()
++}
++
++func noticeCode(err error) string {
++	switch {
++	case errors.Is(err, game.ErrNotHost):
++		return "not_host"
++	case errors.Is(err, game.ErrBadSetting):
++		return "bad_setting"
++	case errors.Is(err, game.ErrLobbyOnly):
++		return "lobby_only"
++	case errors.Is(err, game.ErrTeamFull):
++		return "team_full"
++	case errors.Is(err, game.ErrNotAllowed):
++		return "not_allowed"
++	case errors.Is(err, game.ErrNotEnoughMoney):
++		return "not_enough_money"
++	case errors.Is(err, game.ErrBuyClosed):
++		return "buy_closed"
++	case errors.Is(err, game.ErrNotInBuyZone):
++		return "not_in_buy_zone"
++	case errors.Is(err, game.ErrAlreadyOwned):
++		return "already_owned"
++	case errors.Is(err, game.ErrGrenadeLimit):
++		return "grenade_limit"
++	case errors.Is(err, game.ErrNotOwned):
++		return "not_owned"
++	}
++	return "error"
++}
++
++func (srv *Server) noticeErrLocked(c *client, err error) {
++	srv.noticeLocked(c, noticeCode(err), err.Error())
++}
++
++func (srv *Server) lobbyLocked() lobbyMsg {
++	players := make([]lobbyPlayer, 0, MaxPlayers)
++	var host game.PlayerID
++	for _, p := range srv.sim.Players() {
++		if p.Host {
++			host = p.ID
++		}
++		players = append(players, lobbyPlayer{
++			ID: p.ID, Name: p.Name, Team: p.Team.String(), Ready: p.Ready, Connected: p.Connected,
++		})
++	}
++	raiders, wardens := srv.sim.Scores()
++	return lobbyMsg{
++		Type: "lobby", Host: host, FirstTo: srv.sim.Config().FirstTo,
++		Phase: srv.sim.Phase().String(), Round: srv.sim.Round(),
++		ScoreRaiders: raiders, ScoreWardens: wardens, Players: players,
++	}
++}
++
++// broadcastLobbyLocked sends the lobby state to every joined client. Caller
++// holds srv.mu.
++func (srv *Server) broadcastLobbyLocked() {
++	f := jsonFrame(srv.lobbyLocked())
++	var failed []*client
++	for _, c := range srv.sortedClientsLocked() {
++		if !send(c, f) {
++			failed = append(failed, c)
++		}
++	}
++	if len(failed) > 0 {
++		srv.dropListLocked(failed) // recursion shrinks srv.clients each wave
++	}
++}
++
++// truncateRunes keeps at most n runes of s.
++func truncateRunes(s string, n int) string {
++	if n <= 0 {
++		return ""
++	}
++	if utf8.RuneCountInString(s) <= n {
++		return s
++	}
++	r := []rune(s)
++	return string(r[:n])
++}
++
++// sanitizeName trims, strips control characters, truncates to 24 runes,
++// defaults empty names to "Player" and appends " (2)", " (3)"... to duplicates.
++// Markup characters are kept as plain data; the client must escape on render.
++func sanitizeName(raw string, taken func(string) bool) string {
++	var b strings.Builder
++	for _, r := range raw {
++		if unicode.IsControl(r) {
++			continue
++		}
++		b.WriteRune(r)
++	}
++	name := truncateRunes(strings.TrimSpace(b.String()), maxNameRunes)
++	if name == "" {
++		name = "Player"
++	}
++	if !taken(name) {
++		return name
++	}
++	for n := 2; ; n++ {
++		suffix := " (" + strconv.Itoa(n) + ")"
++		cand := truncateRunes(name, maxNameRunes-utf8.RuneCountInString(suffix)) + suffix
++		if !taken(cand) {
++			return cand
++		}
++	}
++}
++
++// ---- client message handling ----
++
++func (srv *Server) handleText(c *client, data []byte) {
++	if len(data) > maxJSONBytes {
++		srv.notice(c, "message_too_large", "JSON message exceeds 1024 bytes")
++		return
++	}
++	var head struct {
++		Type string `json:"type"`
++	}
++	if err := json.Unmarshal(data, &head); err != nil {
++		srv.notice(c, "bad_json", "invalid JSON message")
++		return
++	}
++	srv.mu.Lock()
++	defer srv.mu.Unlock()
++	if !c.joined {
++		if head.Type == "hello" {
++			srv.handleHelloLocked(c, data)
++		}
++		return
++	}
++	switch head.Type {
++	case "hello":
++		// Already joined; ignore a repeated hello.
++	case "team":
++		var m struct {
++			Team string `json:"team"`
++		}
++		if err := json.Unmarshal(data, &m); err != nil {
++			srv.noticeLocked(c, "bad_json", "invalid JSON message")
++			return
++		}
++		var team game.Team
++		switch m.Team {
++		case "raiders":
++			team = game.TeamRaiders
++		case "wardens":
++			team = game.TeamWardens
++		default:
++			srv.noticeLocked(c, "bad_team", "team must be raiders or wardens")
++			return
++		}
++		if err := srv.sim.SetTeam(c.id, team); err != nil {
++			srv.noticeErrLocked(c, err)
++			return
++		}
++		srv.broadcastLobbyLocked()
++	case "ready":
++		var m struct {
++			Ready bool `json:"ready"`
++		}
++		if err := json.Unmarshal(data, &m); err != nil {
++			srv.noticeLocked(c, "bad_json", "invalid JSON message")
++			return
++		}
++		if err := srv.sim.SetReady(c.id, m.Ready); err != nil {
++			srv.noticeErrLocked(c, err)
++			return
++		}
++		srv.broadcastLobbyLocked()
++	case "setting":
++		var m struct {
++			FirstTo int `json:"firstTo"`
++		}
++		if err := json.Unmarshal(data, &m); err != nil {
++			srv.noticeLocked(c, "bad_json", "invalid JSON message")
++			return
++		}
++		if err := srv.sim.SetFirstTo(c.id, m.FirstTo); err != nil {
++			srv.noticeErrLocked(c, err)
++			return
++		}
++		srv.broadcastLobbyLocked()
++	case "buy":
++		var m struct {
++			Item string `json:"item"`
++		}
++		if err := json.Unmarshal(data, &m); err != nil {
++			srv.noticeLocked(c, "bad_json", "invalid JSON message")
++			return
++		}
++		if err := srv.sim.Buy(c.id, m.Item); err != nil {
++			srv.noticeErrLocked(c, err)
++		}
++	case "sell":
++		var m struct {
++			Item string `json:"item"`
++		}
++		if err := json.Unmarshal(data, &m); err != nil {
++			srv.noticeLocked(c, "bad_json", "invalid JSON message")
++			return
++		}
++		if err := srv.sim.Sell(c.id, m.Item); err != nil {
++			srv.noticeErrLocked(c, err)
++		}
++	default:
++		srv.noticeLocked(c, "unknown_type", "unknown message type")
++	}
++}
++
++func (srv *Server) handleHelloLocked(c *client, data []byte) {
++	var m struct {
++		Type     string `json:"type"`
++		Protocol int    `json:"protocol"`
++		Name     string `json:"name"`
++	}
++	if err := json.Unmarshal(data, &m); err != nil {
++		srv.noticeLocked(c, "bad_json", "invalid JSON message")
++		return
++	}
++	if m.Protocol != ProtocolVersion {
++		srv.sendLocked(c, errorFrame("protocol mismatch: server requires protocol 1; refresh the page or rebuild the client", "protocol mismatch"))
++		return
++	}
++	if len(srv.sim.Players()) >= MaxPlayers {
++		srv.sendLocked(c, errorFrame("server full (max 10 players)", "server full"))
++		return
++	}
++	name := sanitizeName(m.Name, func(cand string) bool {
++		for _, p := range srv.sim.Players() {
++			if p.Name == cand {
++				return true
++			}
++		}
++		return false
++	})
++	id := srv.sim.AddJoiningPlayer(name)
++	if id == 0 {
++		srv.sendLocked(c, errorFrame("server full (max 10 players)", "server full"))
++		return
++	}
++	c.id = id
++	c.joined = true
++	srv.clients[id] = c
++	p := srv.sim.Player(id)
++	srv.sendLocked(c, jsonFrame(welcomeMsg{
++		Type: "welcome", PlayerID: id, Protocol: ProtocolVersion, TickRate: game.TickRate, Host: p != nil && p.Host,
++	}))
++	srv.broadcastLobbyLocked()
++}
++
++func (srv *Server) handleBinary(c *client, data []byte) {
++	if len(data) != proto.InputSize {
++		return // wrong-size binary frames are ignored
++	}
++	in, err := proto.DecodeInput(data)
++	if err != nil {
++		return
++	}
++	srv.mu.Lock()
++	defer srv.mu.Unlock()
++	if !c.joined {
++		return
++	}
++	// Out-of-order / duplicate sequence numbers are ignored (wrap-safe compare).
++	if in.Seq != 0 {
++		if c.seenSeq && int32(in.Seq-c.maxSeq) <= 0 {
++			return
++		}
++		c.seenSeq = true
++		c.maxSeq = in.Seq
++	}
++	cp := in
++	c.pending = &cp
++}
++
++// ---- 64 Hz loop ----
++
++// stepOnce advances the simulation one tick: drains the latest queued input
++// per client (at most one per client), steps the sim, broadcasts lobby changes
++// on phase/host transitions and sends every client its own snapshot.
++func (srv *Server) stepOnce() {
++	srv.mu.Lock()
++	if srv.closed {
++		srv.mu.Unlock()
++		return
++	}
++	phaseBefore := srv.sim.Phase()
++	hostBefore := srv.lobbyLocked().Host
++	clients := srv.sortedClientsLocked()
++
++	inputs := make(map[game.PlayerID]game.Input, len(clients))
++	for _, c := range clients {
++		if c.pending == nil {
++			continue
++		}
++		in := *c.pending
++		c.pending = nil
++		c.ackSeq = in.Seq
++		inputs[c.id] = in
++	}
++	srv.sim.Step(inputs)
++	if srv.sim.Phase() != phaseBefore || srv.lobbyLocked().Host != hostBefore {
++		srv.broadcastLobbyLocked()
++	}
++
++	var failed []*client
++	for _, c := range clients {
++		if !c.joined {
++			continue
++		}
++		snap := srv.sim.BuildSnapshot(c.id)
++		snap.AckSeq = c.ackSeq
++		frame := outFrame{typ: websocket.MessageBinary, data: proto.EncodeSnapshot(snap)}
++		if !send(c, frame) {
++			failed = append(failed, c)
++		}
++	}
++	if len(failed) > 0 {
++		srv.dropListLocked(failed)
++	}
++	srv.mu.Unlock()
++}
++
++// Run drives the 64 Hz tick loop until ctx is cancelled, then closes every
++// connection and returns nil. Errors are logged only.
++func (srv *Server) Run(ctx context.Context) error {
++	ticker := time.NewTicker(time.Second / game.TickRate)
++	defer ticker.Stop()
++	for {
++		select {
++		case <-ctx.Done():
++			srv.shutdown()
++			return nil
++		case <-ticker.C:
++			func() {
++				defer func() {
++					if r := recover(); r != nil && srv.logf != nil {
++						srv.logf("lobby: tick panic: %v", r)
++					}
++				}()
++				srv.stepOnce()
++			}()
++		}
++	}
++}
++
++// shutdown marks the server closed and closes every connection.
++func (srv *Server) shutdown() {
++	srv.mu.Lock()
++	srv.closed = true
++	all := make([]*client, 0, len(srv.all))
++	for c := range srv.all {
++		all = append(all, c)
++		if c.joined {
++			c.joined = false
++			c.id = 0
++		}
++	}
++	srv.all = map[*client]struct{}{}
++	srv.clients = map[game.PlayerID]*client{}
++	srv.mu.Unlock()
++	for _, c := range all {
++		c.cancel()
++		c.conn.CloseNow()
++	}
++}
+diff --git a/internal/lobby/server_test.go b/internal/lobby/server_test.go
+new file mode 100644
+index 0000000..3e030e2
+--- /dev/null
++++ b/internal/lobby/server_test.go
+@@ -0,0 +1,971 @@
++package lobby
++
++import (
++	"context"
++	"encoding/json"
++	"io"
++	"io/fs"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"strings"
++	"sync"
++	"testing"
++	"testing/fstest"
++	"time"
++
++	"github.com/coder/websocket"
++
++	"webstrike/internal/game"
++	proto "webstrike/internal/net"
++)
++
++// ---- fixtures & helpers ----
++
++func testData(t *testing.T) (mapJSON, weaponsJSON, manifestJSON []byte) {
++	t.Helper()
++	var err error
++	if mapJSON, err = os.ReadFile("../../shared/map/siesta.json"); err != nil {
++		t.Fatalf("read map: %v", err)
++	}
++	if weaponsJSON, err = os.ReadFile("../game/testdata/weapons.json"); err != nil {
++		t.Fatalf("read weapons: %v", err)
++	}
++	return mapJSON, weaponsJSON, []byte(`{"version":1,"assets":{}}`)
++}
++
++func testFS() fstest.MapFS {
++	return fstest.MapFS{
++		"index.html":       &fstest.MapFile{Data: []byte("<!doctype html><html><body>web-strike-test-index</body></html>")},
++		"static/app.js":    &fstest.MapFile{Data: []byte("console.log('web-strike');")},
++		"static/app.css":   &fstest.MapFile{Data: []byte("body{color:red}")},
++		"nested/page.html": &fstest.MapFile{Data: []byte("<p>nested</p>")},
++	}
++}
++
++func newTestLobby(t *testing.T, firstTo int) *Server {
++	t.Helper()
++	mapJSON, weaponsJSON, manifestJSON := testData(t)
++	srv, err := NewServer(Config{FS: testFS(), MapJSON: mapJSON, WeaponsJSON: weaponsJSON, ManifestJSON: manifestJSON, FirstTo: firstTo, Seed: 1})
++	if err != nil {
++		t.Fatalf("NewServer: %v", err)
++	}
++	return srv
++}
++
++func startTestServer(t *testing.T, firstTo int) (*Server, *httptest.Server) {
++	t.Helper()
++	srv := newTestLobby(t, firstTo)
++	ts := httptest.NewServer(srv.Handler())
++	t.Cleanup(ts.Close)
++	return srv, ts
++}
++
++func simPhase(srv *Server) game.Phase {
++	srv.mu.Lock()
++	defer srv.mu.Unlock()
++	return srv.sim.Phase()
++}
++
++func waitFor(t *testing.T, what string, cond func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(3 * time.Second)
++	for time.Now().Before(deadline) {
++		if cond() {
++			return
++		}
++		time.Sleep(2 * time.Millisecond)
++	}
++	t.Fatalf("timed out waiting for %s", what)
++}
++
++// stepPaced advances one tick after waiting for the per-client write queues to
++// drain, mirroring the real ticker's pacing so tight test loops do not trip
++// the slow-client drop.
++func stepPaced(t *testing.T, srv *Server) {
++	t.Helper()
++	waitFor(t, "client write queues to drain", func() bool {
++		srv.mu.Lock()
++		defer srv.mu.Unlock()
++		for _, c := range srv.clients {
++			if len(c.out) > outQueueSize/2 {
++				return false
++			}
++		}
++		return true
++	})
++	srv.stepOnce()
++}
++
++func advanceToPhase(t *testing.T, srv *Server, want game.Phase, maxSteps int) {
++	t.Helper()
++	for i := 0; i < maxSteps; i++ {
++		if simPhase(srv) == want {
++			return
++		}
++		stepPaced(t, srv)
++	}
++	t.Fatalf("phase = %v after %d steps, want %v", simPhase(srv), maxSteps, want)
++}
++
++// ---- fake websocket client ----
++
++type testClient struct {
++	t      *testing.T
++	conn   *websocket.Conn
++	msgs   chan []byte
++	snaps  chan game.Snapshot
++	closed chan struct{}
++	mu     sync.Mutex
++	err    error
++}
++
++func dialClient(t *testing.T, ts *httptest.Server) *testClient {
++	t.Helper()
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
++	conn, _, err := websocket.Dial(ctx, url, nil)
++	if err != nil {
++		t.Fatalf("dial %s: %v", url, err)
++	}
++	c := &testClient{
++		t: t, conn: conn,
++		msgs:   make(chan []byte, 512),
++		snaps:  make(chan game.Snapshot, 1024),
++		closed: make(chan struct{}),
++	}
++	go c.readLoop()
++	t.Cleanup(func() { conn.CloseNow() })
++	return c
++}
++
++func (c *testClient) readLoop() {
++	defer close(c.closed)
++	for {
++		typ, data, err := c.conn.Read(context.Background())
++		if err != nil {
++			c.mu.Lock()
++			c.err = err
++			c.mu.Unlock()
++			return
++		}
++		switch typ {
++		case websocket.MessageText:
++			c.msgs <- append([]byte(nil), data...)
++		case websocket.MessageBinary:
++			snap, derr := proto.DecodeSnapshot(data)
++			if derr != nil {
++				c.mu.Lock()
++				c.err = derr
++				c.mu.Unlock()
++				return
++			}
++			select {
++			case c.snaps <- snap:
++			default:
++				// keep only the newest snapshots so the reader never blocks
++				select {
++				case <-c.snaps:
++				default:
++				}
++				c.snaps <- snap
++			}
++		}
++	}
++}
++
++func (c *testClient) closeErr() error {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	return c.err
++}
++
++func (c *testClient) write(typ websocket.MessageType, data []byte) {
++	c.t.Helper()
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++	defer cancel()
++	if err := c.conn.Write(ctx, typ, data); err != nil {
++		c.t.Fatalf("ws write: %v", err)
++	}
++}
++
++func (c *testClient) sendText(s string)   { c.write(websocket.MessageText, []byte(s)) }
++func (c *testClient) sendBinary(b []byte) { c.write(websocket.MessageBinary, b) }
++func (c *testClient) sendInput(in game.Input) {
++	c.write(websocket.MessageBinary, proto.EncodeInput(in))
++}
++
++func (c *testClient) sendJSON(v any) {
++	c.t.Helper()
++	b, err := json.Marshal(v)
++	if err != nil {
++		c.t.Fatalf("marshal: %v", err)
++	}
++	c.sendText(string(b))
++}
++
++func jsonType(data []byte) string {
++	var head struct {
++		Type string `json:"type"`
++	}
++	_ = json.Unmarshal(data, &head)
++	return head.Type
++}
++
++// awaitRaw waits for the next JSON message of type want that satisfies match
++// (skipping other JSON messages).
++func (c *testClient) awaitRaw(want string, match func([]byte) bool, timeout time.Duration) []byte {
++	c.t.Helper()
++	timer := time.NewTimer(timeout)
++	defer timer.Stop()
++	var skipped []string
++	for {
++		select {
++		case data := <-c.msgs:
++			if jsonType(data) == want && (match == nil || match(data)) {
++				return data
++			}
++			skipped = append(skipped, jsonType(data)+":"+string(data))
++		case <-c.closed:
++			for {
++				select {
++				case data := <-c.msgs:
++					if jsonType(data) == want && (match == nil || match(data)) {
++						return data
++					}
++				default:
++					c.t.Fatalf("connection closed (err=%v) while waiting for %q (skipped %v)", c.closeErr(), want, skipped)
++				}
++			}
++		case <-timer.C:
++			if len(skipped) > 4 {
++				skipped = skipped[len(skipped)-4:]
++			}
++			c.t.Fatalf("timed out waiting for %q JSON message (skipped %d, last %v)", want, len(skipped), skipped)
++		}
++	}
++}
++
++func (c *testClient) awaitWelcome() welcomeMsg {
++	c.t.Helper()
++	var m welcomeMsg
++	if err := json.Unmarshal(c.awaitRaw("welcome", nil, 3*time.Second), &m); err != nil {
++		c.t.Fatalf("decode welcome: %v", err)
++	}
++	return m
++}
++
++func (c *testClient) awaitLobby(pred func(lobbyMsg) bool) lobbyMsg {
++	c.t.Helper()
++	raw := c.awaitRaw("lobby", func(b []byte) bool {
++		if pred == nil {
++			return true
++		}
++		var l lobbyMsg
++		return json.Unmarshal(b, &l) == nil && pred(l)
++	}, 3*time.Second)
++	var l lobbyMsg
++	if err := json.Unmarshal(raw, &l); err != nil {
++		c.t.Fatalf("decode lobby: %v", err)
++	}
++	return l
++}
++
++func (c *testClient) awaitNotice(code string) noticeMsg {
++	c.t.Helper()
++	raw := c.awaitRaw("notice", func(b []byte) bool {
++		var n noticeMsg
++		return json.Unmarshal(b, &n) == nil && (code == "" || n.Code == code)
++	}, 3*time.Second)
++	var n noticeMsg
++	if err := json.Unmarshal(raw, &n); err != nil {
++		c.t.Fatalf("decode notice: %v", err)
++	}
++	return n
++}
++
++func (c *testClient) awaitError() errorMsg {
++	c.t.Helper()
++	var m errorMsg
++	if err := json.Unmarshal(c.awaitRaw("error", nil, 3*time.Second), &m); err != nil {
++		c.t.Fatalf("decode error: %v", err)
++	}
++	return m
++}
++
++// awaitSnap returns the next binary snapshot satisfying pred, discarding older
++// queued ones.
++func (c *testClient) awaitSnap(pred func(game.Snapshot) bool) game.Snapshot {
++	c.t.Helper()
++	timer := time.NewTimer(3 * time.Second)
++	defer timer.Stop()
++	for {
++		select {
++		case s := <-c.snaps:
++			if pred(s) {
++				return s
++			}
++			continue
++		default:
++		}
++		select {
++		case s := <-c.snaps:
++			if pred(s) {
++				return s
++			}
++		case <-c.closed:
++			for {
++				select {
++				case s := <-c.snaps:
++					if pred(s) {
++						return s
++					}
++				default:
++					c.t.Fatalf("connection closed (err=%v) while waiting for snapshot", c.closeErr())
++				}
++			}
++		case <-timer.C:
++			c.t.Fatalf("timed out waiting for snapshot")
++		}
++	}
++}
++
++func (c *testClient) awaitClosed() error {
++	c.t.Helper()
++	select {
++	case <-c.closed:
++		return c.closeErr()
++	case <-time.After(3 * time.Second):
++		c.t.Fatal("timed out waiting for server to close the connection")
++		return nil
++	}
++}
++
++func (c *testClient) hello(name string) welcomeMsg {
++	c.t.Helper()
++	c.sendJSON(map[string]any{"type": "hello", "protocol": 1, "name": name})
++	return c.awaitWelcome()
++}
++
++func hasLobbyPlayer(l lobbyMsg, id game.PlayerID) (lobbyPlayer, bool) {
++	for _, p := range l.Players {
++		if p.ID == id {
++			return p, true
++		}
++	}
++	return lobbyPlayer{}, false
++}
++
++func allReady(l lobbyMsg) bool {
++	if len(l.Players) == 0 {
++		return false
++	}
++	for _, p := range l.Players {
++		if !p.Ready {
++			return false
++		}
++	}
++	return true
++}
++
++func snapPlayer(s game.Snapshot, id game.PlayerID) (game.PlayerState, bool) {
++	for _, p := range s.Players {
++		if p.ID == id {
++			return p, true
++		}
++	}
++	return game.PlayerState{}, false
++}
++
++func hasEvent(evs []game.Event, typ game.EventType) bool {
++	for _, e := range evs {
++		if e.Type == typ {
++			return true
++		}
++	}
++	return false
++}
++
++// ---- tests ----
++
++func TestStaticAndAPIRoutes(t *testing.T) {
++	_, ts := startTestServer(t, 0)
++	mapJSON, weaponsJSON, manifestJSON := testData(t)
++
++	get := func(path string) (int, http.Header, []byte) {
++		t.Helper()
++		resp, err := http.Get(ts.URL + path)
++		if err != nil {
++			t.Fatalf("GET %s: %v", path, err)
++		}
++		defer resp.Body.Close()
++		body, err := io.ReadAll(resp.Body)
++		if err != nil {
++			t.Fatalf("read %s: %v", path, err)
++		}
++		return resp.StatusCode, resp.Header, body
++	}
++
++	if code, hdr, body := get("/api/health"); code != 200 || string(body) != `{"ok":true}` || !strings.Contains(hdr.Get("Content-Type"), "application/json") {
++		t.Errorf("/api/health = %d %q (%s)", code, body, hdr.Get("Content-Type"))
++	}
++	for path, want := range map[string][]byte{"/api/map": mapJSON, "/api/weapons": weaponsJSON, "/api/manifest": manifestJSON} {
++		code, hdr, body := get(path)
++		if code != 200 || string(body) != string(want) || !strings.Contains(hdr.Get("Content-Type"), "application/json") {
++			t.Errorf("%s = %d, %d bytes (want %d), content-type %q", path, code, len(body), len(want), hdr.Get("Content-Type"))
++		}
++	}
++	if code, hdr, body := get("/"); code != 200 || !strings.Contains(string(body), "web-strike-test-index") || !strings.Contains(hdr.Get("Content-Type"), "text/html") {
++		t.Errorf("GET / = %d %q (%s)", code, body, hdr.Get("Content-Type"))
++	}
++	if code, _, body := get("/static/app.js"); code != 200 || !strings.Contains(string(body), "web-strike") {
++		t.Errorf("GET /static/app.js = %d %q", code, body)
++	}
++	if code, _, body := get("/nested/page.html"); code != 200 || string(body) != "<p>nested</p>" {
++		t.Errorf("GET /nested/page.html = %d %q", code, body)
++	}
++	for _, path := range []string{"/api/nope", "/api/", "/../embed.go", "/%2e%2e/embed.go", "/static/../embed.go", "/static/", "/nested/", "/missing.html", "/ws/extra"} {
++		code, hdr, body := get(path)
++		if code != 404 {
++			t.Errorf("GET %s = %d, want 404", path, code)
++			continue
++		}
++		if strings.HasPrefix(path, "/api/") && !strings.Contains(hdr.Get("Content-Type"), "application/json") {
++			t.Errorf("GET %s 404 content-type = %q, want JSON", path, hdr.Get("Content-Type"))
++		}
++		if strings.Contains(path, "embed.go") && len(body) > 200 {
++			t.Errorf("GET %s leaked body (%d bytes)", path, len(body))
++		}
++	}
++	// Unknown /api/* answers with a JSON error object.
++	if _, _, body := get("/api/nope"); !json.Valid(body) || !strings.Contains(string(body), `"error"`) {
++		t.Errorf("/api/nope body = %q, want JSON error", body)
++	}
++	// Only GET is routed.
++	resp, err := http.Post(ts.URL+"/api/health", "text/plain", strings.NewReader("x"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	resp.Body.Close()
++	if resp.StatusCode != http.StatusMethodNotAllowed {
++		t.Errorf("POST /api/health = %d, want 405", resp.StatusCode)
++	}
++
++	// NewServer validates its config.
++	mapJSON, weaponsJSON, manifestJSON = testData(t)
++	if _, err := NewServer(Config{MapJSON: mapJSON, WeaponsJSON: weaponsJSON, ManifestJSON: manifestJSON}); err == nil {
++		t.Error("NewServer without FS succeeded, want error")
++	}
++	if _, err := NewServer(Config{FS: fs.FS(testFS()), MapJSON: mapJSON, WeaponsJSON: []byte("{"), ManifestJSON: manifestJSON}); err == nil {
++		t.Error("NewServer with bad weapons JSON succeeded, want error")
++	}
++	if _, err := NewServer(Config{FS: fs.FS(testFS()), MapJSON: []byte("{"), WeaponsJSON: weaponsJSON, ManifestJSON: manifestJSON}); err == nil {
++		t.Error("NewServer with bad map JSON succeeded, want error")
++	}
++}
++
++func TestLobbyFlowAndSettings(t *testing.T) {
++	srv, ts := startTestServer(t, 0)
++	a := dialClient(t, ts)
++	wa := a.hello("Alice")
++	if wa.Type != "welcome" || wa.PlayerID != 1 || wa.Protocol != 1 || wa.TickRate != 64 || !wa.Host {
++		t.Errorf("welcome A = %+v, want player 1 protocol 1 tickRate 64 host true", wa)
++	}
++	la := a.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 1 })
++	if la.Host != 1 || la.FirstTo != 8 || la.Phase != "lobby" || la.Round != 0 || la.ScoreRaiders != 0 || la.ScoreWardens != 0 {
++		t.Errorf("lobby after A = %+v", la)
++	}
++	if p := la.Players[0]; p.ID != 1 || p.Name != "Alice" || p.Team != "raiders" || p.Ready || !p.Connected {
++		t.Errorf("lobby player A = %+v", p)
++	}
++
++	b := dialClient(t, ts)
++	wb := b.hello("Bob")
++	if wb.PlayerID != 2 || wb.Host {
++		t.Errorf("welcome B = %+v, want player 2 host false", wb)
++	}
++	for _, c := range []*testClient{a, b} {
++		l := c.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 2 })
++		pa, _ := hasLobbyPlayer(l, 1)
++		pb, _ := hasLobbyPlayer(l, 2)
++		if pa.Team != "raiders" || pb.Team != "wardens" || l.Host != 1 {
++			t.Errorf("auto teams = A %q B %q host %d, want raiders/wardens host 1", pa.Team, pb.Team, l.Host)
++		}
++	}
++
++	// Lobby-only settings: non-host may not change them; the host may.
++	b.sendJSON(map[string]any{"type": "setting", "firstTo": 5})
++	if n := b.awaitNotice("not_host"); n.Type != "notice" || n.Message == "" {
++		t.Errorf("non-host setting notice = %+v", n)
++	}
++	a.sendJSON(map[string]any{"type": "setting", "firstTo": 5})
++	for _, c := range []*testClient{a, b} {
++		if l := c.awaitLobby(func(l lobbyMsg) bool { return l.FirstTo == 5 }); l.FirstTo != 5 {
++			t.Errorf("firstTo = %d, want 5", l.FirstTo)
++		}
++	}
++	if got := srv.sim.Config().FirstTo; got != 5 {
++		t.Errorf("sim firstTo = %d, want 5", got)
++	}
++	b.sendJSON(map[string]any{"type": "setting", "firstTo": 13})
++	b.awaitNotice("not_host")
++
++	// Both ready -> lobby broadcast with both ready, then the next tick starts freeze.
++	a.sendJSON(map[string]any{"type": "ready", "ready": true})
++	b.sendJSON(map[string]any{"type": "ready", "ready": true})
++	a.awaitLobby(allReady)
++	b.awaitLobby(allReady)
++	srv.stepOnce()
++	lf := a.awaitLobby(func(l lobbyMsg) bool { return l.Phase == "freeze" })
++	if lf.Round != 1 || lf.FirstTo != 5 {
++		t.Errorf("freeze lobby = %+v, want round 1 firstTo 5", lf)
++	}
++	b.awaitLobby(func(l lobbyMsg) bool { return l.Phase == "freeze" })
++	// Settings are lobby-only once the match has started.
++	a.sendJSON(map[string]any{"type": "setting", "firstTo": 13})
++	a.awaitNotice("lobby_only")
++
++	// Invalid buy -> notice; valid buy during freeze deducts money.
++	a.sendJSON(map[string]any{"type": "buy", "item": "laser"})
++	if n := a.awaitNotice("not_allowed"); !strings.Contains(n.Message, "laser") {
++		t.Errorf("invalid buy notice = %+v", n)
++	}
++	a.sendJSON(map[string]any{"type": "buy", "item": "vest"})
++	// Same-tick feedback may take a few steps to drain; stepOnce drives the sim.
++	waitFor(t, "vest purchase", func() bool {
++		srv.mu.Lock()
++		defer srv.mu.Unlock()
++		p := srv.sim.Player(1)
++		return p != nil && p.Armor == 100
++	})
++	srv.stepOnce()
++	snap := a.awaitSnap(func(s game.Snapshot) bool { return s.You.Money == 150 })
++	if snap.You.Money != 150 {
++		t.Errorf("money after vest = %d, want 150", snap.You.Money)
++	}
++	ps, _ := snapPlayer(snap, 1)
++	if ps.Armor != 100 {
++		t.Errorf("armor after vest = %d, want 100", ps.Armor)
++	}
++	var buyEv *game.Event
++	for i := range snap.Events {
++		if snap.Events[i].Type == game.EvBuy {
++			buyEv = &snap.Events[i]
++		}
++	}
++	if buyEv == nil || buyEv.Actor != 1 || buyEv.Weapon != "vest" || buyEv.Value != 650 {
++		t.Errorf("buy event = %+v, want actor 1 vest 650", buyEv)
++	}
++	// Team switches and ready toggles only work in the lobby.
++	a.sendJSON(map[string]any{"type": "team", "team": "wardens"})
++	a.awaitNotice("lobby_only")
++	a.sendJSON(map[string]any{"type": "buy", "item": "vest"})
++	a.awaitNotice("already_owned")
++}
++
++func TestSnapshotsAndPredictionAck(t *testing.T) {
++	srv, ts := startTestServer(t, 0)
++	a := dialClient(t, ts)
++	b := dialClient(t, ts)
++	a.hello("A")
++	b.hello("B")
++	a.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 2 && l.Phase == "lobby" })
++	b.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 2 && l.Phase == "lobby" })
++	a.sendJSON(map[string]any{"type": "ready", "ready": true})
++	b.sendJSON(map[string]any{"type": "ready", "ready": true})
++	a.awaitLobby(allReady)
++	b.awaitLobby(allReady)
++
++	srv.stepOnce()
++	freeze := a.awaitSnap(func(s game.Snapshot) bool { return s.Phase == game.PhaseFreeze })
++	if !hasEvent(freeze.Events, game.EvRoundStart) {
++		t.Errorf("freeze snapshot events = %+v, want EvRoundStart", freeze.Events)
++	}
++	if freeze.Self != 1 || freeze.Round != 1 || freeze.Tick == 0 {
++		t.Errorf("freeze snapshot header = %+v", freeze)
++	}
++	advanceToPhase(t, srv, game.PhaseLive, 1000)
++	live := a.awaitSnap(func(s game.Snapshot) bool { return s.Phase == game.PhaseLive })
++	if live.Self != 1 || live.Round != 1 || live.PhaseEndsAt <= float64(live.Tick)/game.TickRate {
++		t.Errorf("live snapshot = tick %d self %d phaseEndsAt %v", live.Tick, live.Self, live.PhaseEndsAt)
++	}
++	remote, ok := snapPlayer(live, 2)
++	if !ok || len(live.Players) != 2 || remote.Team != game.TeamWardens {
++		t.Errorf("remote players = %+v", live.Players)
++	}
++	selfBefore, _ := snapPlayer(live, 1)
++
++	a.sendInput(game.Input{Seq: 1, Tick: 1, Forward: 1, Yaw: 0})
++	a.sendInput(game.Input{Seq: 2, Tick: 2, Forward: 1, Yaw: 0})
++	a.sendInput(game.Input{Seq: 3, Tick: 3, Forward: 1, Yaw: 0})
++	waitFor(t, "input seq 3 queued", func() bool {
++		srv.mu.Lock()
++		defer srv.mu.Unlock()
++		c := srv.clients[1]
++		return c != nil && c.pending != nil && c.pending.Seq == 3
++	})
++	srv.stepOnce()
++	snap := a.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 3 && s.Phase == game.PhaseLive })
++	if snap.AckSeq != 3 {
++		t.Fatalf("AckSeq = %d, want 3", snap.AckSeq)
++	}
++	selfAfter, _ := snapPlayer(snap, 1)
++	if selfAfter.Pos.Z >= selfBefore.Pos.Z {
++		t.Errorf("predicted move not applied: z before %v after %v (forward at yaw 0 must decrease z)", selfBefore.Pos.Z, selfAfter.Pos.Z)
++	}
++	if remote, ok := snapPlayer(snap, 2); !ok || remote.WeaponID != "hush" {
++		t.Errorf("remote player after input = %+v", remote)
++	}
++	bsnap := b.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 0 && s.Phase == game.PhaseLive && s.Tick == snap.Tick })
++	if bsnap.Self != 2 {
++		t.Errorf("B snapshot self = %d, want 2", bsnap.Self)
++	}
++
++	// Jumping emits EvJumped, delivered in the same tick's snapshot.
++	a.sendInput(game.Input{Seq: 4, Tick: 4, Yaw: 0, Buttons: game.BtnJump})
++	waitFor(t, "input seq 4 queued", func() bool {
++		srv.mu.Lock()
++		defer srv.mu.Unlock()
++		c := srv.clients[1]
++		return c != nil && c.pending != nil && c.pending.Seq == 4
++	})
++	srv.stepOnce()
++	jump := a.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 4 })
++	if !hasEvent(jump.Events, game.EvJumped) {
++		t.Errorf("jump snapshot events = %+v, want EvJumped", jump.Events)
++	}
++	selfJump, _ := snapPlayer(jump, 1)
++	if selfJump.Vel.Y <= 0 || selfJump.OnGround || selfJump.Flags&game.PlayerFlagOnGround != 0 {
++		t.Errorf("jump state = vel %+v onGround %v flags %08b", selfJump.Vel, selfJump.OnGround, selfJump.Flags)
++	}
++}
++
++func TestMalformedAndRateLimit(t *testing.T) {
++	srv, ts := startTestServer(t, 0)
++	c := dialClient(t, ts)
++	// Name is trimmed, control chars stripped, and XSS characters stay inert data.
++	rawName := "  \u0001\u0007 <b>Alice</b>\u001b  "
++	c.sendJSON(map[string]any{"type": "hello", "protocol": 1, "name": rawName})
++	w := c.awaitWelcome()
++	if w.PlayerID != 1 {
++		t.Fatalf("welcome = %+v", w)
++	}
++	l := c.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 1 })
++	if l.Players[0].Name != "<b>Alice</b>" {
++		t.Errorf("sanitized name = %q, want %q", l.Players[0].Name, "<b>Alice</b>")
++	}
++
++	// 10 KB JSON is rejected with a notice and does not join or disconnect.
++	big := dialClient(t, ts)
++	big.sendJSON(map[string]any{"type": "hello", "protocol": 1, "name": strings.Repeat("x", 10000)})
++	if n := big.awaitNotice("message_too_large"); n.Type != "notice" {
++		t.Errorf("oversized hello notice = %+v", n)
++	}
++	wb := big.hello("Bob")
++	if wb.PlayerID != 2 || wb.Host {
++		t.Errorf("B after oversized hello = %+v", wb)
++	}
++	// Duplicate names get numeric suffixes; long names are cut to 24 runes.
++	c3 := dialClient(t, ts)
++	w3 := c3.hello("Bob")
++	l3 := c3.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 3 })
++	if p, _ := hasLobbyPlayer(l3, w3.PlayerID); p.Name != "Bob (2)" {
++		t.Errorf("duplicate name = %q, want %q", p.Name, "Bob (2)")
++	}
++	c4 := dialClient(t, ts)
++	w4 := c4.hello(strings.Repeat("y", 40))
++	l4 := c4.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 4 })
++	if p, _ := hasLobbyPlayer(l4, w4.PlayerID); p.Name != strings.Repeat("y", 24) {
++		t.Errorf("long name = %q, want 24 runes", p.Name)
++	}
++	// Three players share a 24-rune base: the duplicate suffix keeps 24 runes.
++	c5 := dialClient(t, ts)
++	w5 := c5.hello(strings.Repeat("z", 24))
++	c5.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 5 })
++	c6 := dialClient(t, ts)
++	w6 := c6.hello(strings.Repeat("z", 24))
++	l6 := c6.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 6 })
++	if p, _ := hasLobbyPlayer(l6, w6.PlayerID); p.Name != strings.Repeat("z", 20)+" (2)" || len([]rune(p.Name)) != 24 {
++		t.Errorf("duplicate long name = %q", p.Name)
++	}
++	if _, _ = w5, w6; w5 == w6 {
++		t.Fatal("unexpected duplicate player ids")
++	}
++
++	// Malformed frames: wrong-size binary, garbage JSON, unknown type, bad team
++	// and oversized JSON -> ignored or notice, never a disconnect.
++	c.sendBinary(make([]byte, 23))
++	c.sendBinary(make([]byte, 25))
++	c.sendText("{not json")
++	c.sendText(`{"type":"nope"}`)
++	c.sendJSON(map[string]any{"type": "team", "team": "pirates"})
++	c.sendText(`{"type":"buy","item":"` + strings.Repeat("a", 2000) + `"}`)
++	if n := c.awaitNotice("bad_json"); n.Code != "bad_json" {
++		t.Errorf("garbage JSON notice = %+v", n)
++	}
++	if n := c.awaitNotice("unknown_type"); n.Code != "unknown_type" {
++		t.Errorf("unknown type notice = %+v", n)
++	}
++	if n := c.awaitNotice("bad_team"); n.Code != "bad_team" {
++		t.Errorf("bad team notice = %+v", n)
++	}
++	if n := c.awaitNotice("message_too_large"); n.Code != "message_too_large" {
++		t.Errorf("oversized JSON notice = %+v", n)
++	}
++
++	// Spam 200 frames instantly: frames beyond 128/s are dropped, including the
++	// ready request that follows them in the same window. Sleep first so the
++	// 1 s rate window restarts on the first spam frame.
++	time.Sleep(1100 * time.Millisecond)
++	for i := 1; i <= 200; i++ {
++		c.sendInput(game.Input{Seq: uint32(i), Tick: uint32(i), Forward: 1})
++	}
++	c.sendJSON(map[string]any{"type": "ready", "ready": true})
++	// Wait until the spam has been consumed by the server's read loop.
++	waitFor(t, "spam drained", func() bool {
++		srv.mu.Lock()
++		defer srv.mu.Unlock()
++		cl := srv.clients[1]
++		return cl != nil && cl.pending != nil && cl.pending.Seq == 128
++	})
++	srv.mu.Lock()
++	readyAfterSpam := srv.sim.Player(1).Ready
++	pendingSeq := srv.clients[1].pending.Seq
++	srv.mu.Unlock()
++	if readyAfterSpam {
++		t.Errorf("ready message inside the spam window was not rate limited")
++	}
++	if pendingSeq != 128 {
++		t.Errorf("last accepted spam seq = %d, want 128", pendingSeq)
++	}
++	srv.stepOnce()
++	c.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 128 })
++
++	// After the 1 s window resets the connection still works.
++	time.Sleep(1100 * time.Millisecond)
++	c.sendInput(game.Input{Seq: 999, Tick: 300, Forward: 1})
++	big.sendInput(game.Input{Seq: 5, Tick: 300, Forward: 1})
++	waitFor(t, "post-spam inputs", func() bool {
++		srv.mu.Lock()
++		defer srv.mu.Unlock()
++		cl, bl := srv.clients[1], srv.clients[2]
++		return cl != nil && cl.pending != nil && cl.pending.Seq == 999 &&
++			bl != nil && bl.pending != nil && bl.pending.Seq == 5
++	})
++	srv.stepOnce()
++	snap := c.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 999 })
++	if snap.Phase != game.PhaseLobby {
++		t.Errorf("phase = %v, want lobby (server still alive)", snap.Phase)
++	}
++	bb := big.awaitSnap(func(s game.Snapshot) bool { return s.AckSeq == 5 })
++	if bb.Self != 2 {
++		t.Errorf("B snapshot self = %d, want 2", bb.Self)
++	}
++}
++
++func TestFullServerHostPassAndDisconnect(t *testing.T) {
++	srv, ts := startTestServer(t, 0)
++	clients := make([]*testClient, 0, 10)
++	byID := map[game.PlayerID]*testClient{}
++	for i := 1; i <= 10; i++ {
++		c := dialClient(t, ts)
++		w := c.hello("P" + string(rune('0'+i/10)) + string(rune('0'+i%10)))
++		if int(w.PlayerID) != i || w.Host != (i == 1) {
++			t.Fatalf("welcome %d = %+v, want playerId %d host %v", i, w, i, i == 1)
++		}
++		clients = append(clients, c)
++		byID[w.PlayerID] = c
++	}
++	// First joined player is host; teams alternate starting with Raiders.
++	for _, c := range []*testClient{clients[0], clients[9]} {
++		l := c.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 10 })
++		if l.Host != 1 {
++			t.Errorf("host = %d, want 1", l.Host)
++		}
++		teams := map[string]int{}
++		for _, p := range l.Players {
++			teams[p.Team]++
++		}
++		if teams["raiders"] != 5 || teams["wardens"] != 5 {
++			t.Errorf("auto-balanced teams = %v, want 5/5", teams)
++		}
++		if p, _ := hasLobbyPlayer(l, 1); p.Team != "raiders" {
++			t.Errorf("first player team = %q, want raiders", p.Team)
++		}
++		if p, _ := hasLobbyPlayer(l, 2); p.Team != "wardens" {
++			t.Errorf("second player team = %q, want wardens", p.Team)
++		}
++	}
++
++	// 11th player: error then close 1008.
++	extra := dialClient(t, ts)
++	extra.sendJSON(map[string]any{"type": "hello", "protocol": 1, "name": "Eleventh"})
++	if e := extra.awaitError(); e.Type != "error" || !strings.Contains(strings.ToLower(e.Message), "full") {
++		t.Errorf("11th player error = %+v, want server full", e)
++	}
++	if err := extra.awaitClosed(); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
++		t.Errorf("11th player close = %v (status %v), want 1008", err, websocket.CloseStatus(err))
++	}
++
++	// Host leaves: host passes to the lowest-ID connected player (id 2).
++	p1 := clients[0]
++	if err := p1.conn.Close(websocket.StatusNormalClosure, "bye"); err != nil {
++		t.Fatalf("close host: %v", err)
++	}
++	for _, c := range clients[1:] {
++		l := c.awaitLobby(func(l lobbyMsg) bool { return l.Host == 2 && len(l.Players) == 9 })
++		if l.Host != 2 {
++			t.Errorf("host after pass = %d, want 2", l.Host)
++		}
++	}
++
++	// A new client may join the freed slot (teams 4 raiders / 5 wardens -> raiders).
++	joined := dialClient(t, ts)
++	wj := joined.hello("Joined")
++	if wj.PlayerID != 11 || wj.Host {
++		t.Fatalf("joined welcome = %+v, want player 11 host false", wj)
++	}
++	lj := joined.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 10 })
++	if p, _ := hasLobbyPlayer(lj, 11); p.Team != "raiders" {
++		t.Errorf("rejoin team = %q, want raiders (smaller team)", p.Team)
++	}
++	byID[wj.PlayerID] = joined
++
++	// Everyone readies up and the match starts.
++	for _, p := range lj.Players {
++		byID[p.ID].sendJSON(map[string]any{"type": "ready", "ready": true})
++	}
++	joined.awaitLobby(allReady)
++	advanceToPhase(t, srv, game.PhaseLive, 1000)
++
++	// Disconnect the bomb carrier during the live round: the Charge drops.
++	srv.mu.Lock()
++	carrier := srv.sim.Bomb.Carrier
++	if carrier == 0 || srv.sim.Bomb.Phase != game.BombCarried {
++		srv.mu.Unlock()
++		t.Fatalf("live bomb state = %+v, want carried", srv.sim.Bomb)
++	}
++	carrierPos := srv.sim.Player(carrier).Move.Pos
++	srv.mu.Unlock()
++	carrierClient := byID[carrier]
++	if err := carrierClient.conn.Close(websocket.StatusNormalClosure, "gone"); err != nil {
++		t.Fatalf("close carrier: %v", err)
++	}
++	waitFor(t, "carrier removed and bomb dropped", func() bool {
++		srv.mu.Lock()
++		defer srv.mu.Unlock()
++		return srv.sim.Player(carrier) == nil && srv.sim.Bomb.Phase == game.BombDropped
++	})
++	srv.stepOnce()
++	observer := joined
++	if observer == carrierClient {
++		t.Fatalf("joined client was the carrier")
++	}
++	snap := observer.awaitSnap(func(s game.Snapshot) bool {
++		return len(s.Events) > 0 && hasEvent(s.Events, game.EvBombDrop)
++	})
++	if snap.Bomb.Carrier != 0 || snap.Bomb.Planted || snap.Bomb.Pos.X != float64(float32(carrierPos.X)) || snap.Bomb.Pos.Y != float64(float32(carrierPos.Y)) || snap.Bomb.Pos.Z != float64(float32(carrierPos.Z)) {
++		t.Errorf("bomb after carrier disconnect = %+v, want dropped at %+v", snap.Bomb, carrierPos)
++	}
++	for _, e := range snap.Events {
++		if e.Type == game.EvBombDrop && (e.Actor != carrier || e.Pos != carrierPos) {
++			t.Errorf("bomb drop event = %+v, want actor %d at %+v", e, carrier, carrierPos)
++		}
++	}
++	if _, ok := snapPlayer(snap, carrier); ok {
++		t.Errorf("disconnected carrier %d still present in snapshot", carrier)
++	}
++
++	// Reconnect mid-round: placed on the smaller team as a spectator.
++	re := dialClient(t, ts)
++	wr := re.hello("Reconnect")
++	if wr.Host {
++		t.Errorf("reconnect got host")
++	}
++	lr := re.awaitLobby(func(l lobbyMsg) bool { return len(l.Players) == 10 })
++	rp, _ := hasLobbyPlayer(lr, wr.PlayerID)
++	if rp.Team != "raiders" {
++		t.Errorf("reconnect team = %q, want raiders (smaller team)", rp.Team)
++	}
++	srv.stepOnce()
++	spect := re.awaitSnap(func(s game.Snapshot) bool { return s.Self == wr.PlayerID && s.Phase == game.PhaseLive })
++	sp, ok := snapPlayer(spect, wr.PlayerID)
++	if !ok || sp.Flags&game.PlayerFlagAlive != 0 || sp.Health != 0 || sp.Team != game.TeamRaiders {
++		t.Errorf("reconnect mid-round state = %+v (ok=%v), want dead spectator on raiders", sp, ok)
++	}
++
++	// Next round: the spectator is revived with full health.
++	srv.mu.Lock()
++	for _, p := range srv.sim.Players() {
++		if p.Team == game.TeamWardens && p.Alive {
++			srv.sim.ApplyDamage(p, 500, 0, 0, "marauder", false)
++		}
++	}
++	srv.mu.Unlock()
++	if simPhase(srv) != game.PhaseRoundEnd {
++		t.Fatalf("phase after wiping wardens = %v, want round-end", simPhase(srv))
++	}
++	advanceToPhase(t, srv, game.PhaseFreeze, 1000)
++	next := re.awaitSnap(func(s game.Snapshot) bool {
++		p, ok := snapPlayer(s, wr.PlayerID)
++		return ok && s.Phase == game.PhaseFreeze && p.Flags&game.PlayerFlagAlive != 0
++	})
++	if p, _ := snapPlayer(next, wr.PlayerID); p.Health != 100 {
++		t.Errorf("revived spectator health = %d, want 100", p.Health)
++	}
++}
++
++func TestTickLoopRuns64Hz(t *testing.T) {
++	srv, ts := startTestServer(t, 0)
++	c := dialClient(t, ts)
++	c.hello("Ticker")
++
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan error, 1)
++	go func() { done <- srv.Run(ctx) }()
++
++	start := time.Now()
++	var ticks []uint32
++	deadline := time.After(2 * time.Second)
++	for len(ticks) < 20 {
++		select {
++		case s := <-c.snaps:
++			ticks = append(ticks, s.Tick)
++		case <-deadline:
++			cancel()
++			t.Fatalf("only %d snapshots in 2 s, want >= 20", len(ticks))
++		}
++	}
++	elapsed := time.Since(start)
++	for i := 1; i < len(ticks); i++ {
++		if ticks[i] <= ticks[i-1] {
++			t.Errorf("tick not strictly increasing: %v", ticks)
++			break
++		}
++	}
++	// 64 Hz -> 20 snapshots take ~312 ms; allow generous scheduling slack.
++	if elapsed > 1200*time.Millisecond {
++		t.Errorf("20 snapshots took %v, want ~312 ms at 64 Hz", elapsed)
++	}
++	if simPhase(srv) != game.PhaseLobby {
++		t.Errorf("phase = %v, want lobby", simPhase(srv))
++	}
++
++	cancel()
++	select {
++	case err := <-done:
++		if err != nil {
++			t.Errorf("Run returned %v, want nil on cancel", err)
++		}
++	case <-time.After(3 * time.Second):
++		t.Fatal("Run did not return after cancel")
++	}
++	// The lobby tick loop keeps ticking the simulation.
++	srv.mu.Lock()
++	tick := srv.sim.Tick()
++	srv.mu.Unlock()
++	if tick < 20 {
++		t.Errorf("sim tick = %d, want >= 20", tick)
++	}
++}
+diff --git a/internal/net/protocol.go b/internal/net/protocol.go
+new file mode 100644
+index 0000000..c351f1a
+--- /dev/null
++++ b/internal/net/protocol.go
+@@ -0,0 +1,574 @@
++// Package net holds the Web-Strike wire formats: 24-byte input frames and
++// versioned binary snapshots ("WSS1"). All multi-byte values are little-endian.
++package net
++
++import (
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"math"
++
++	"webstrike/internal/game"
++)
++
++const (
++	// InputSize is the exact size of a binary client input frame.
++	InputSize = 24
++	// SnapshotMagic prefixes every binary snapshot frame.
++	SnapshotMagic = "WSS1"
++	// SnapshotVersion is the snapshot format version byte after the magic.
++	SnapshotVersion = 1
++)
++
++var (
++	ErrBadInputSize = errors.New("input: frame must be 24 bytes")
++	ErrBadMagic     = errors.New("snapshot: bad magic (want WSS1)")
++	ErrBadVersion   = errors.New("snapshot: unsupported version")
++	ErrTruncated    = errors.New("snapshot: truncated frame")
++	ErrTrailingData = errors.New("snapshot: trailing bytes")
++)
++
++// EncodeInput encodes one tick of input into the pinned 24-byte layout:
++// seq u32, tick u32, buttons u32, yaw f32, pitch f32, forward i8, side i8,
++// slot u8, pad u8.
++func EncodeInput(in game.Input) []byte {
++	b := make([]byte, InputSize)
++	le := binary.LittleEndian
++	le.PutUint32(b[0:4], in.Seq)
++	le.PutUint32(b[4:8], in.Tick)
++	le.PutUint32(b[8:12], in.Buttons)
++	le.PutUint32(b[12:16], math.Float32bits(in.Yaw))
++	le.PutUint32(b[16:20], math.Float32bits(in.Pitch))
++	b[20] = byte(in.Forward)
++	b[21] = byte(in.Side)
++	b[22] = in.Slot
++	b[23] = 0
++	return b
++}
++
++// DecodeInput decodes a 24-byte input frame; any other length is rejected.
++func DecodeInput(b []byte) (game.Input, error) {
++	if len(b) != InputSize {
++		return game.Input{}, fmt.Errorf("%w: got %d", ErrBadInputSize, len(b))
++	}
++	le := binary.LittleEndian
++	return game.Input{
++		Seq:     le.Uint32(b[0:4]),
++		Tick:    le.Uint32(b[4:8]),
++		Buttons: le.Uint32(b[8:12]),
++		Yaw:     math.Float32frombits(le.Uint32(b[12:16])),
++		Pitch:   math.Float32frombits(le.Uint32(b[16:20])),
++		Forward: int8(b[20]),
++		Side:    int8(b[21]),
++		Slot:    b[22],
++	}, nil
++}
++
++// ---- encoding buffer ----
++
++type bufWriter struct{ b []byte }
++
++func (w *bufWriter) u8(v uint8)   { w.b = append(w.b, v) }
++func (w *bufWriter) u16(v uint16) { w.b = binary.LittleEndian.AppendUint16(w.b, v) }
++func (w *bufWriter) u32(v uint32) { w.b = binary.LittleEndian.AppendUint32(w.b, v) }
++func (w *bufWriter) i32(v int32)  { w.u32(uint32(v)) }
++func (w *bufWriter) f32(v float32) {
++	w.u32(math.Float32bits(v))
++}
++func (w *bufWriter) f64(v float64) {
++	w.b = binary.LittleEndian.AppendUint64(w.b, math.Float64bits(v))
++}
++func (w *bufWriter) bool(v bool) {
++	if v {
++		w.u8(1)
++	} else {
++		w.u8(0)
++	}
++}
++
++// str writes a u16 byte length followed by the UTF-8 bytes (max 65535 bytes).
++func (w *bufWriter) str(s string) {
++	if len(s) > math.MaxUint16 {
++		s = s[:math.MaxUint16]
++	}
++	w.u16(uint16(len(s)))
++	w.b = append(w.b, s...)
++}
++
++func (w *bufWriter) vec(v game.Vec3) {
++	w.f32(float32(v.X))
++	w.f32(float32(v.Y))
++	w.f32(float32(v.Z))
++}
++
++func clamp16(v int) uint16 {
++	if v <= 0 {
++		return 0
++	}
++	if v > math.MaxUint16 {
++		return math.MaxUint16
++	}
++	return uint16(v)
++}
++
++func clamp8(v int) uint8 {
++	if v <= 0 {
++		return 0
++	}
++	if v > math.MaxUint8 {
++		return math.MaxUint8
++	}
++	return uint8(v)
++}
++
++// ---- decoding buffer ----
++
++type bufReader struct {
++	b   []byte
++	off int
++	err error
++}
++
++func (r *bufReader) need(n int) bool {
++	if r.err != nil {
++		return false
++	}
++	if n < 0 || len(r.b)-r.off < n {
++		r.err = ErrTruncated
++		return false
++	}
++	return true
++}
++
++func (r *bufReader) u8() uint8 {
++	if !r.need(1) {
++		return 0
++	}
++	v := r.b[r.off]
++	r.off++
++	return v
++}
++
++func (r *bufReader) u16() uint16 {
++	if !r.need(2) {
++		return 0
++	}
++	v := binary.LittleEndian.Uint16(r.b[r.off:])
++	r.off += 2
++	return v
++}
++
++func (r *bufReader) u32() uint32 {
++	if !r.need(4) {
++		return 0
++	}
++	v := binary.LittleEndian.Uint32(r.b[r.off:])
++	r.off += 4
++	return v
++}
++
++func (r *bufReader) i32() int32 { return int32(r.u32()) }
++
++func (r *bufReader) f32() float32 { return math.Float32frombits(r.u32()) }
++
++func (r *bufReader) f64() float64 {
++	if !r.need(8) {
++		return 0
++	}
++	v := math.Float64frombits(binary.LittleEndian.Uint64(r.b[r.off:]))
++	r.off += 8
++	return v
++}
++
++func (r *bufReader) bool() bool { return r.u8() != 0 }
++
++func (r *bufReader) str() string {
++	n := int(r.u16())
++	if !r.need(n) {
++		return ""
++	}
++	s := string(r.b[r.off : r.off+n])
++	r.off += n
++	return s
++}
++
++func (r *bufReader) bytes(n int) []byte {
++	if !r.need(n) {
++		return nil
++	}
++	v := r.b[r.off : r.off+n]
++	r.off += n
++	return v
++}
++
++func (r *bufReader) vec() game.Vec3 {
++	x := r.f32()
++	y := r.f32()
++	z := r.f32()
++	return game.Vec3{X: float64(x), Y: float64(y), Z: float64(z)}
++}
++
++// ---- snapshot codec ----
++
++// Event field mask bits: an event is a u8 type, a u16 mask and then only the
++// fields whose bit is set, in bit order.
++const (
++	evMaskActor uint16 = 1 << iota
++	evMaskTarget
++	evMaskPos
++	evMaskPos2
++	evMaskWeapon
++	evMaskValue
++	evMaskFlags
++	evMaskDir
++	evMaskGroup
++	evMaskRadius
++)
++
++func (w *bufWriter) event(e game.Event) {
++	var mask uint16
++	if e.Actor != 0 {
++		mask |= evMaskActor
++	}
++	if e.Target != 0 {
++		mask |= evMaskTarget
++	}
++	if e.Pos != (game.Vec3{}) {
++		mask |= evMaskPos
++	}
++	if e.Pos2 != (game.Vec3{}) {
++		mask |= evMaskPos2
++	}
++	if e.Weapon != "" {
++		mask |= evMaskWeapon
++	}
++	if e.Value != 0 {
++		mask |= evMaskValue
++	}
++	if e.Flags != 0 {
++		mask |= evMaskFlags
++	}
++	if e.Dir != (game.Vec3{}) {
++		mask |= evMaskDir
++	}
++	if e.Group != 0 {
++		mask |= evMaskGroup
++	}
++	if e.Radius != 0 {
++		mask |= evMaskRadius
++	}
++	w.u8(uint8(e.Type))
++	w.u16(mask)
++	if mask&evMaskActor != 0 {
++		w.u32(uint32(e.Actor))
++	}
++	if mask&evMaskTarget != 0 {
++		w.u32(uint32(e.Target))
++	}
++	if mask&evMaskPos != 0 {
++		w.vec(e.Pos)
++	}
++	if mask&evMaskPos2 != 0 {
++		w.vec(e.Pos2)
++	}
++	if mask&evMaskWeapon != 0 {
++		w.str(e.Weapon)
++	}
++	if mask&evMaskValue != 0 {
++		w.i32(e.Value)
++	}
++	if mask&evMaskFlags != 0 {
++		w.u8(e.Flags)
++	}
++	if mask&evMaskDir != 0 {
++		w.vec(e.Dir)
++	}
++	if mask&evMaskGroup != 0 {
++		w.u8(uint8(e.Group))
++	}
++	if mask&evMaskRadius != 0 {
++		w.f32(float32(e.Radius))
++	}
++}
++
++func (r *bufReader) event() game.Event {
++	var e game.Event
++	e.Type = game.EventType(r.u8())
++	mask := r.u16()
++	if r.err != nil {
++		return e
++	}
++	// Unknown higher mask bits are never produced by this version; the fields
++	// below are read in bit order.
++	if mask&evMaskActor != 0 {
++		e.Actor = game.PlayerID(r.u32())
++	}
++	if mask&evMaskTarget != 0 {
++		e.Target = game.PlayerID(r.u32())
++	}
++	if mask&evMaskPos != 0 {
++		e.Pos = r.vec()
++	}
++	if mask&evMaskPos2 != 0 {
++		e.Pos2 = r.vec()
++	}
++	if mask&evMaskWeapon != 0 {
++		e.Weapon = r.str()
++	}
++	if mask&evMaskValue != 0 {
++		e.Value = r.i32()
++	}
++	if mask&evMaskFlags != 0 {
++		e.Flags = r.u8()
++	}
++	if mask&evMaskDir != 0 {
++		e.Dir = r.vec()
++	}
++	if mask&evMaskGroup != 0 {
++		e.Group = game.HitGroup(r.u8())
++	}
++	if mask&evMaskRadius != 0 {
++		e.Radius = float64(r.f32())
++	}
++	return e
++}
++
++func (r *bufReader) player() game.PlayerState {
++	var p game.PlayerState
++	p.ID = game.PlayerID(r.u32())
++	p.Team = game.Team(r.u8())
++	p.Pos = r.vec()
++	p.Vel = r.vec()
++	p.OnGround = r.bool()
++	p.DuckFrac = r.f32()
++	p.Stamina = r.f32()
++	p.Yaw = r.f32()
++	p.Pitch = r.f32()
++	p.Flags = r.u8()
++	p.Health = r.u16()
++	p.Armor = r.u16()
++	p.Helmet = r.bool()
++	p.ActiveSlot = r.u8()
++	p.WeaponID = r.str()
++	p.Ammo = r.u16()
++	p.Reserve = r.u16()
++	p.ZoomLevel = r.u8()
++	return p
++}
++
++// EncodeSnapshot encodes a snapshot as: magic "WSS1" (4 bytes), version u8,
++// then the fields of game.Snapshot in struct order. Integer counts are clamped
++// to their wire width (players/spotted u8, everything else u16).
++func EncodeSnapshot(s game.Snapshot) []byte {
++	w := &bufWriter{b: make([]byte, 0, 512)}
++	w.b = append(w.b, SnapshotMagic...)
++	w.u8(SnapshotVersion)
++	w.u32(s.Tick)
++	w.u32(s.AckSeq)
++	w.u32(uint32(s.Self))
++	w.u8(uint8(s.Phase))
++	w.f64(s.PhaseEndsAt)
++	w.u16(clamp16(s.Round))
++	w.u16(clamp16(s.ScoreRaiders))
++	w.u16(clamp16(s.ScoreWardens))
++	w.u8(clamp8(s.FirstTo))
++
++	// You: PlayerPrivate
++	w.i32(s.You.Money)
++	w.str(s.You.Primary)
++	w.str(s.You.Secondary)
++	w.b = append(w.b, s.You.Grenades[:]...)
++	w.bool(s.You.HasBomb)
++	w.bool(s.You.DefuseKit)
++	w.u8(s.You.OwnedSlots)
++
++	// Players
++	w.u8(clamp8(len(s.Players)))
++	for _, p := range s.Players {
++		w.u32(uint32(p.ID))
++		w.u8(uint8(p.Team))
++		w.vec(p.Pos)
++		w.vec(p.Vel)
++		w.bool(p.OnGround)
++		w.f32(p.DuckFrac)
++		w.f32(p.Stamina)
++		w.f32(p.Yaw)
++		w.f32(p.Pitch)
++		w.u8(p.Flags)
++		w.u16(p.Health)
++		w.u16(p.Armor)
++		w.bool(p.Helmet)
++		w.u8(p.ActiveSlot)
++		w.str(p.WeaponID)
++		w.u16(p.Ammo)
++		w.u16(p.Reserve)
++		w.u8(p.ZoomLevel)
++	}
++
++	// Projectiles
++	w.u16(clamp16(len(s.Projectiles)))
++	for _, p := range s.Projectiles {
++		w.u32(p.ID)
++		w.str(p.Kind)
++		w.vec(p.Pos)
++		w.vec(p.Vel)
++		w.u32(uint32(p.Owner))
++		w.u32(p.StartTick)
++		w.u32(p.EndTick)
++		w.f32(float32(p.Radius))
++		w.bool(p.Grounded)
++		w.bool(p.Resting)
++	}
++
++	// Smokes
++	w.u16(clamp16(len(s.Smokes)))
++	for _, sm := range s.Smokes {
++		w.u32(sm.ID)
++		w.vec(sm.Pos)
++		w.f32(float32(sm.Radius))
++		w.u32(uint32(sm.Owner))
++		w.u32(sm.StartTick)
++		w.u32(sm.EndTick)
++	}
++
++	// Fires
++	w.u16(clamp16(len(s.Fires)))
++	for _, f := range s.Fires {
++		w.u32(f.ID)
++		w.str(f.Kind)
++		w.vec(f.Pos)
++		w.f32(float32(f.Radius))
++		w.u32(uint32(f.Owner))
++		w.u32(f.StartTick)
++		w.u32(f.EndTick)
++		w.u32(f.NextDamageTick)
++	}
++
++	// Bomb
++	w.u32(uint32(s.Bomb.Carrier))
++	w.bool(s.Bomb.Planted)
++	w.vec(s.Bomb.Pos)
++	w.u32(s.Bomb.PlantTick)
++	w.u32(s.Bomb.ExplodeTick)
++	w.u32(uint32(s.Bomb.Defuser))
++	w.u32(s.Bomb.DefuseEndTick)
++	w.f32(s.Bomb.PlantProgress)
++	w.f32(s.Bomb.DefuseProgress)
++
++	// Spotted enemy IDs for the recipient's team
++	w.u8(clamp8(len(s.Spotted)))
++	for _, id := range s.Spotted {
++		w.u32(uint32(id))
++	}
++
++	// Events
++	w.u16(clamp16(len(s.Events)))
++	for _, e := range s.Events {
++		w.event(e)
++	}
++	return w.b
++}
++
++// DecodeSnapshot decodes and validates a binary snapshot frame. Zero-length
++// lists decode as nil slices; trailing bytes are rejected.
++func DecodeSnapshot(data []byte) (game.Snapshot, error) {
++	if len(data) < 5 {
++		return game.Snapshot{}, ErrTruncated
++	}
++	if string(data[:4]) != SnapshotMagic {
++		return game.Snapshot{}, ErrBadMagic
++	}
++	if data[4] != SnapshotVersion {
++		return game.Snapshot{}, fmt.Errorf("%w: %d", ErrBadVersion, data[4])
++	}
++	r := &bufReader{b: data, off: 5}
++	var s game.Snapshot
++	s.Tick = r.u32()
++	s.AckSeq = r.u32()
++	s.Self = game.PlayerID(r.u32())
++	s.Phase = game.Phase(r.u8())
++	s.PhaseEndsAt = r.f64()
++	s.Round = int(r.u16())
++	s.ScoreRaiders = int(r.u16())
++	s.ScoreWardens = int(r.u16())
++	s.FirstTo = int(r.u8())
++
++	s.You.Money = r.i32()
++	s.You.Primary = r.str()
++	s.You.Secondary = r.str()
++	if g := r.bytes(5); g != nil {
++		copy(s.You.Grenades[:], g)
++	}
++	s.You.HasBomb = r.bool()
++	s.You.DefuseKit = r.bool()
++	s.You.OwnedSlots = r.u8()
++
++	if n := int(r.u8()); n > 0 && r.err == nil {
++		s.Players = make([]game.PlayerState, 0, n)
++		for i := 0; i < n && r.err == nil; i++ {
++			s.Players = append(s.Players, r.player())
++		}
++	}
++
++	if n := int(r.u16()); n > 0 && r.err == nil {
++		s.Projectiles = make([]game.ProjectileState, 0, n)
++		for i := 0; i < n && r.err == nil; i++ {
++			s.Projectiles = append(s.Projectiles, game.ProjectileState{
++				ID: r.u32(), Kind: r.str(), Pos: r.vec(), Vel: r.vec(),
++				Owner: game.PlayerID(r.u32()), StartTick: r.u32(), EndTick: r.u32(),
++				Radius: float64(r.f32()), Grounded: r.bool(), Resting: r.bool(),
++			})
++		}
++	}
++
++	if n := int(r.u16()); n > 0 && r.err == nil {
++		s.Smokes = make([]game.SmokeState, 0, n)
++		for i := 0; i < n && r.err == nil; i++ {
++			s.Smokes = append(s.Smokes, game.SmokeState{
++				ID: r.u32(), Pos: r.vec(), Radius: float64(r.f32()), Owner: game.PlayerID(r.u32()),
++				StartTick: r.u32(), EndTick: r.u32(),
++			})
++		}
++	}
++
++	if n := int(r.u16()); n > 0 && r.err == nil {
++		s.Fires = make([]game.FireState, 0, n)
++		for i := 0; i < n && r.err == nil; i++ {
++			s.Fires = append(s.Fires, game.FireState{
++				ID: r.u32(), Kind: r.str(), Pos: r.vec(), Radius: float64(r.f32()),
++				Owner: game.PlayerID(r.u32()), StartTick: r.u32(), EndTick: r.u32(), NextDamageTick: r.u32(),
++			})
++		}
++	}
++
++	s.Bomb.Carrier = game.PlayerID(r.u32())
++	s.Bomb.Planted = r.bool()
++	s.Bomb.Pos = r.vec()
++	s.Bomb.PlantTick = r.u32()
++	s.Bomb.ExplodeTick = r.u32()
++	s.Bomb.Defuser = game.PlayerID(r.u32())
++	s.Bomb.DefuseEndTick = r.u32()
++	s.Bomb.PlantProgress = r.f32()
++	s.Bomb.DefuseProgress = r.f32()
++
++	if n := int(r.u8()); n > 0 && r.err == nil {
++		s.Spotted = make([]game.PlayerID, 0, n)
++		for i := 0; i < n && r.err == nil; i++ {
++			s.Spotted = append(s.Spotted, game.PlayerID(r.u32()))
++		}
++	}
++
++	if n := int(r.u16()); n > 0 && r.err == nil {
++		s.Events = make([]game.Event, 0, n)
++		for i := 0; i < n && r.err == nil; i++ {
++			s.Events = append(s.Events, r.event())
++		}
++	}
++	if r.err != nil {
++		return game.Snapshot{}, r.err
++	}
++	if r.off != len(data) {
++		return game.Snapshot{}, ErrTrailingData
++	}
++	return s, nil
++}
+diff --git a/internal/net/protocol_test.go b/internal/net/protocol_test.go
+new file mode 100644
+index 0000000..f7934fb
+--- /dev/null
++++ b/internal/net/protocol_test.go
+@@ -0,0 +1,461 @@
++package net
++
++import (
++	"bytes"
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"reflect"
++	"testing"
++
++	"webstrike/internal/game"
++)
++
++func TestInputRoundTrip(t *testing.T) {
++	cases := []game.Input{
++		{},
++		{Seq: 1, Tick: 2, Buttons: game.BtnJump | game.BtnFire | game.BtnUse | game.BtnDrop, Yaw: 45.5, Pitch: -12.25, Forward: 1, Side: -1, Slot: 1},
++		{Seq: 0xdeadbeef, Tick: 0x01020304, Buttons: game.BtnAlt | game.BtnReload | game.BtnWalk | game.BtnDuck | game.BtnCycleGrenade | game.BtnLastWeapon, Yaw: 0.1, Pitch: -89.75, Forward: -1, Side: 1, Slot: 5},
++		{Seq: 7, Tick: 99, Buttons: 0xffffffff, Yaw: -179.5, Pitch: 89.5, Forward: -1, Side: -1, Slot: 4},
++	}
++	for i, in := range cases {
++		b := EncodeInput(in)
++		if len(b) != InputSize || InputSize != 24 {
++			t.Fatalf("case %d: len(EncodeInput) = %d, want 24", i, len(b))
++		}
++		got, err := DecodeInput(b)
++		if err != nil {
++			t.Fatalf("case %d: DecodeInput: %v", i, err)
++		}
++		if got != in {
++			t.Errorf("case %d: round trip = %+v, want %+v", i, got, in)
++		}
++	}
++
++	// Pinned little-endian layout: seq u32, tick u32, buttons u32, yaw f32,
++	// pitch f32, forward i8, side i8, slot u8, pad u8.
++	in := game.Input{Seq: 0x01020304, Tick: 0x05060708, Buttons: 0x090a0b0c, Yaw: 1.5, Pitch: -2.25, Forward: -1, Side: 1, Slot: 5}
++	want := []byte{
++		0x04, 0x03, 0x02, 0x01,
++		0x08, 0x07, 0x06, 0x05,
++		0x0c, 0x0b, 0x0a, 0x09,
++		0x00, 0x00, 0xc0, 0x3f, // 1.5 f32
++		0x00, 0x00, 0x10, 0xc0, // -2.25 f32
++		0xff, 0x01, 0x05, 0x00,
++	}
++	if got := EncodeInput(in); !reflect.DeepEqual(got, want) {
++		t.Errorf("EncodeInput bytes = % x, want % x", got, want)
++	}
++
++	for _, n := range []int{0, 1, 23, 25, 48} {
++		if _, err := DecodeInput(make([]byte, n)); err == nil {
++			t.Errorf("DecodeInput(%d bytes) succeeded, want error", n)
++		}
++	}
++}
++
++func TestSnapshotRoundTrip(t *testing.T) {
++	snaps := []game.Snapshot{
++		{},
++		fixtureSnapshot(),
++		{
++			Tick: 64, AckSeq: 9, Self: 2, Phase: game.PhaseRoundEnd, PhaseEndsAt: 12.125,
++			Round: 13, ScoreRaiders: 7, ScoreWardens: 6, FirstTo: 13,
++			Players: []game.PlayerState{{ID: 2, Team: game.TeamWardens, Flags: game.PlayerFlagAlive, Health: 100, ActiveSlot: game.SlotBlade, WeaponID: "blade"}},
++			Bomb:    game.BombState{Planted: true, Pos: game.Vec3{X: 1150, Y: 24, Z: -1100}, PlantTick: 10, ExplodeTick: 2570},
++		},
++	}
++	for i, want := range snaps {
++		enc := EncodeSnapshot(want)
++		if len(enc) < 5 || string(enc[:4]) != SnapshotMagic || enc[4] != SnapshotVersion {
++			t.Fatalf("case %d: header = % x, want magic WSS1 + version %d", i, enc[:min(5, len(enc))], SnapshotVersion)
++		}
++		got, err := DecodeSnapshot(enc)
++		if err != nil {
++			t.Fatalf("case %d: DecodeSnapshot: %v", i, err)
++		}
++		if !reflect.DeepEqual(got, want) {
++			t.Errorf("case %d: round trip mismatch\n got = %+v\nwant = %+v", i, got, want)
++		}
++	}
++
++	// Malformed frames are rejected.
++	valid := EncodeSnapshot(fixtureSnapshot())
++	bad := map[string][]byte{
++		"empty":     nil,
++		"short":     []byte("WSS"),
++		"bad magic": append([]byte("WSS2"), valid[4:]...),
++		"bad ver":   append(append([]byte{}, valid[:4]...), append([]byte{SnapshotVersion + 1}, valid[5:]...)...),
++		"truncated": valid[:len(valid)-1],
++		"trailing":  append(append([]byte{}, valid...), 0),
++	}
++	for name, b := range bad {
++		if _, err := DecodeSnapshot(b); err == nil {
++			t.Errorf("DecodeSnapshot(%s) succeeded, want error", name)
++		}
++	}
++}
++
++func fixtureSnapshot() game.Snapshot {
++	flags := game.PlayerFlagAlive | game.PlayerFlagOnGround | game.PlayerFlagScoped | game.PlayerFlagSilenced
++	return game.Snapshot{
++		Tick: 7488, AckSeq: 314, Self: 1, Phase: game.PhaseLive, PhaseEndsAt: 175.5,
++		Round: 3, ScoreRaiders: 1, ScoreWardens: 1, FirstTo: 8,
++		You: game.PlayerPrivate{
++			Money: 3250, Primary: "marauder", Secondary: "sparrow",
++			Grenades:   [5]uint8{1, 2, 1, 0, 0},
++			HasBomb:    false,
++			DefuseKit:  false,
++			OwnedSlots: game.OwnedSlotPrimary | game.OwnedSlotSecondary | game.OwnedSlotBlade | game.OwnedSlotGrenade,
++		},
++		Players: []game.PlayerState{
++			{
++				ID: 1, Team: game.TeamRaiders,
++				Pos: game.Vec3{X: 1024.5, Y: 0, Z: -512.25}, Vel: game.Vec3{X: -128.5, Y: 0, Z: 64.25},
++				OnGround: true, DuckFrac: 0.25, Stamina: 48.5, Yaw: 45.5, Pitch: -12.25,
++				Flags:  game.PlayerFlagAlive | game.PlayerFlagOnGround,
++				Health: 86, Armor: 92, Helmet: true, ActiveSlot: game.SlotPrimary,
++				WeaponID: "marauder", Ammo: 27, Reserve: 90, ZoomLevel: 0,
++			},
++			{
++				ID: 2, Team: game.TeamWardens,
++				Pos: game.Vec3{X: -256.25, Y: 0, Z: 1536.75}, Vel: game.Vec3{},
++				OnGround: true, DuckFrac: 0, Stamina: 0, Yaw: -90, Pitch: 3.5,
++				Flags:  flags,
++				Health: 74, Armor: 88, Helmet: false, ActiveSlot: game.SlotPrimary,
++				WeaponID: "kestrel", Ammo: 5, Reserve: 30, ZoomLevel: 1,
++			},
++		},
++		Projectiles: []game.ProjectileState{{
++			ID: 1, Kind: "frag", Pos: game.Vec3{X: 128.5, Y: 40.25, Z: -64.5}, Vel: game.Vec3{X: -100.5, Y: 40.25, Z: -200},
++			Owner: 1, StartTick: 7400, EndTick: 7496, Radius: 4, Grounded: false, Resting: false,
++		}},
++		Smokes: []game.SmokeState{{
++			ID: 1, Pos: game.Vec3{X: -512.5, Y: 8, Z: 1024.25}, Radius: 144, Owner: 2, StartTick: 7200, EndTick: 8352,
++		}},
++		Fires: []game.FireState{{
++			ID: 1, Kind: "incendiary", Pos: game.Vec3{X: -1370, Y: 0, Z: -1200}, Radius: 150,
++			Owner: 2, StartTick: 7450, EndTick: 7898, NextDamageTick: 7482,
++		}},
++		Bomb: game.BombState{
++			Carrier: 0, Planted: true, Pos: game.Vec3{X: 1150, Y: 24, Z: -1100},
++			PlantTick: 7480, ExplodeTick: 10040, Defuser: 2, DefuseEndTick: 8088,
++			PlantProgress: 0, DefuseProgress: 0.0625,
++		},
++		Spotted: []game.PlayerID{2},
++		Events: []game.Event{
++			{
++				Type: game.EvShot, Actor: 1, Target: 2,
++				Pos: game.Vec3{X: 1024.5, Y: 64, Z: -512.25}, Pos2: game.Vec3{X: -256.25, Y: 56, Z: 1536.75},
++				Weapon: "marauder", Value: 28, Flags: 0, Dir: game.Vec3{X: 0.5, Y: 0, Z: -0.5}, Group: game.HitChest,
++			},
++			{
++				Type: game.EvKill, Actor: 1, Target: 2, Pos: game.Vec3{X: -256.25, Y: 0, Z: 1536.75},
++				Weapon: "marauder", Value: 300, Flags: game.FlagHeadshot, Group: game.HitHead,
++			},
++			{
++				Type: game.EvGrenadeThrown, Actor: 2, Pos: game.Vec3{X: -480.25, Y: 56, Z: 1180.5},
++				Dir: game.Vec3{X: 0.25, Y: 0.5, Z: -0.75}, Weapon: "smoke", Value: 2, Flags: game.FlagUnderhand,
++			},
++			{Type: game.EvSmokeBloom, Actor: 2, Pos: game.Vec3{X: -512.5, Y: 8, Z: 1024.25}, Weapon: "smoke", Value: 1, Radius: 144},
++			{Type: game.EvFlash, Actor: 2, Target: 1, Pos: game.Vec3{X: -500, Y: 20, Z: 1000}, Weapon: "flashbang", Value: 192, Radius: 1024},
++			{Type: game.EvExplosion, Actor: 1, Pos: game.Vec3{X: 128.5, Y: 0, Z: -64.5}, Weapon: "frag", Value: 1, Radius: 350},
++			{Type: game.EvRoundStart},
++			{Type: game.EvRoundEnd, Value: 1},
++			{Type: game.EvZoom, Actor: 2, Pos: game.Vec3{X: -256.25, Y: 0, Z: 1536.75}, Weapon: "kestrel", Value: 1},
++		},
++	}
++}
++
++// ---- JSON fixture view (documented lowerCamelCase shape) ----
++
++type jsonVec struct {
++	X float64 `json:"x"`
++	Y float64 `json:"y"`
++	Z float64 `json:"z"`
++}
++
++// jvec widens the f32 that the binary format stores so JSON numbers equal what
++// a decoder (Go or TypeScript) produces from the bytes.
++func jvec(v game.Vec3) jsonVec {
++	return jsonVec{X: float64(float32(v.X)), Y: float64(float32(v.Y)), Z: float64(float32(v.Z))}
++}
++
++type jsonPlayerPrivate struct {
++	Money      int32    `json:"money"`
++	Primary    string   `json:"primary"`
++	Secondary  string   `json:"secondary"`
++	Grenades   [5]uint8 `json:"grenades"`
++	HasBomb    bool     `json:"hasBomb"`
++	DefuseKit  bool     `json:"defuseKit"`
++	OwnedSlots uint8    `json:"ownedSlots"`
++}
++
++type jsonPlayer struct {
++	ID         uint32  `json:"id"`
++	Team       string  `json:"team"`
++	Pos        jsonVec `json:"pos"`
++	Vel        jsonVec `json:"vel"`
++	OnGround   bool    `json:"onGround"`
++	DuckFrac   float64 `json:"duckFrac"`
++	Stamina    float64 `json:"stamina"`
++	Yaw        float64 `json:"yaw"`
++	Pitch      float64 `json:"pitch"`
++	Flags      uint8   `json:"flags"`
++	Health     uint16  `json:"health"`
++	Armor      uint16  `json:"armor"`
++	Helmet     bool    `json:"helmet"`
++	ActiveSlot uint8   `json:"activeSlot"`
++	WeaponID   string  `json:"weaponId"`
++	Ammo       uint16  `json:"ammo"`
++	Reserve    uint16  `json:"reserve"`
++	ZoomLevel  uint8   `json:"zoomLevel"`
++}
++
++type jsonProjectile struct {
++	ID        uint32  `json:"id"`
++	Kind      string  `json:"kind"`
++	Pos       jsonVec `json:"pos"`
++	Vel       jsonVec `json:"vel"`
++	Owner     uint32  `json:"owner"`
++	StartTick uint32  `json:"startTick"`
++	EndTick   uint32  `json:"endTick"`
++	Radius    float64 `json:"radius"`
++	Grounded  bool    `json:"grounded"`
++	Resting   bool    `json:"resting"`
++}
++
++type jsonSmoke struct {
++	ID        uint32  `json:"id"`
++	Pos       jsonVec `json:"pos"`
++	Radius    float64 `json:"radius"`
++	Owner     uint32  `json:"owner"`
++	StartTick uint32  `json:"startTick"`
++	EndTick   uint32  `json:"endTick"`
++}
++
++type jsonFire struct {
++	ID             uint32  `json:"id"`
++	Kind           string  `json:"kind"`
++	Pos            jsonVec `json:"pos"`
++	Radius         float64 `json:"radius"`
++	Owner          uint32  `json:"owner"`
++	StartTick      uint32  `json:"startTick"`
++	EndTick        uint32  `json:"endTick"`
++	NextDamageTick uint32  `json:"nextDamageTick"`
++}
++
++type jsonBomb struct {
++	Carrier        uint32  `json:"carrier"`
++	Planted        bool    `json:"planted"`
++	Pos            jsonVec `json:"pos"`
++	PlantTick      uint32  `json:"plantTick"`
++	ExplodeTick    uint32  `json:"explodeTick"`
++	Defuser        uint32  `json:"defuser"`
++	DefuseEndTick  uint32  `json:"defuseEndTick"`
++	PlantProgress  float64 `json:"plantProgress"`
++	DefuseProgress float64 `json:"defuseProgress"`
++}
++
++type jsonEvent struct {
++	Type   string  `json:"type"`
++	Actor  uint32  `json:"actor"`
++	Target uint32  `json:"target"`
++	Pos    jsonVec `json:"pos"`
++	Pos2   jsonVec `json:"pos2"`
++	Weapon string  `json:"weapon"`
++	Value  int32   `json:"value"`
++	Flags  uint8   `json:"flags"`
++	Dir    jsonVec `json:"dir"`
++	Group  string  `json:"group"`
++	Radius float64 `json:"radius"`
++}
++
++type jsonSnapshot struct {
++	Tick         uint32            `json:"tick"`
++	AckSeq       uint32            `json:"ackSeq"`
++	Self         uint32            `json:"self"`
++	Phase        string            `json:"phase"`
++	PhaseEndsAt  float64           `json:"phaseEndsAt"`
++	Round        int               `json:"round"`
++	ScoreRaiders int               `json:"scoreRaiders"`
++	ScoreWardens int               `json:"scoreWardens"`
++	FirstTo      int               `json:"firstTo"`
++	You          jsonPlayerPrivate `json:"you"`
++	Players      []jsonPlayer      `json:"players"`
++	Projectiles  []jsonProjectile  `json:"projectiles"`
++	Smokes       []jsonSmoke       `json:"smokes"`
++	Fires        []jsonFire        `json:"fires"`
++	Bomb         jsonBomb          `json:"bomb"`
++	Spotted      []uint32          `json:"spotted"`
++	Events       []jsonEvent       `json:"events"`
++}
++
++var eventTypeNames = map[game.EventType]string{
++	game.EvShot: "shot", game.EvImpact: "impact", game.EvDryFire: "dry-fire",
++	game.EvReloadStart: "reload-start", game.EvReloadEnd: "reload-end", game.EvSwitch: "switch",
++	game.EvZoom: "zoom", game.EvHitConfirm: "hit-confirm", game.EvDamage: "damage",
++	game.EvKill: "kill", game.EvFootstep: "footstep", game.EvLanded: "landed",
++	game.EvJumped: "jumped", game.EvGrenadeThrown: "grenade-thrown", game.EvGrenadeBounce: "grenade-bounce",
++	game.EvExplosion: "explosion", game.EvFlash: "flash", game.EvSmokeBloom: "smoke-bloom",
++	game.EvSmokeEnd: "smoke-end", game.EvFireStart: "fire-start", game.EvFireEnd: "fire-end",
++	game.EvPlantStart: "plant-start", game.EvPlanted: "planted", game.EvDefuseStart: "defuse-start",
++	game.EvDefused: "defused", game.EvBombPickup: "bomb-pickup", game.EvBombDrop: "bomb-drop",
++	game.EvRoundStart: "round-start", game.EvRoundEnd: "round-end", game.EvMatchEnd: "match-end",
++	game.EvBuy: "buy", game.EvSell: "sell", game.EvPickup: "pickup", game.EvDrop: "drop",
++}
++
++func hitGroupName(g game.HitGroup) string {
++	switch g {
++	case game.HitChest:
++		return "chest"
++	case game.HitHead:
++		return "head"
++	case game.HitStomach:
++		return "stomach"
++	case game.HitLeg:
++		return "legs"
++	}
++	return "unknown"
++}
++
++func snapshotJSONView(s game.Snapshot) jsonSnapshot {
++	out := jsonSnapshot{
++		Tick: s.Tick, AckSeq: s.AckSeq, Self: uint32(s.Self), Phase: s.Phase.String(),
++		PhaseEndsAt: s.PhaseEndsAt, Round: s.Round, ScoreRaiders: s.ScoreRaiders,
++		ScoreWardens: s.ScoreWardens, FirstTo: s.FirstTo,
++		You: jsonPlayerPrivate{
++			Money: s.You.Money, Primary: s.You.Primary, Secondary: s.You.Secondary,
++			Grenades: s.You.Grenades, HasBomb: s.You.HasBomb, DefuseKit: s.You.DefuseKit,
++			OwnedSlots: s.You.OwnedSlots,
++		},
++		Players:     make([]jsonPlayer, 0, len(s.Players)),
++		Projectiles: make([]jsonProjectile, 0, len(s.Projectiles)),
++		Smokes:      make([]jsonSmoke, 0, len(s.Smokes)),
++		Fires:       make([]jsonFire, 0, len(s.Fires)),
++		Bomb: jsonBomb{
++			Carrier: uint32(s.Bomb.Carrier), Planted: s.Bomb.Planted, Pos: jvec(s.Bomb.Pos),
++			PlantTick: s.Bomb.PlantTick, ExplodeTick: s.Bomb.ExplodeTick, Defuser: uint32(s.Bomb.Defuser),
++			DefuseEndTick: s.Bomb.DefuseEndTick, PlantProgress: float64(s.Bomb.PlantProgress),
++			DefuseProgress: float64(s.Bomb.DefuseProgress),
++		},
++		Spotted: make([]uint32, 0, len(s.Spotted)),
++		Events:  make([]jsonEvent, 0, len(s.Events)),
++	}
++	for _, p := range s.Players {
++		out.Players = append(out.Players, jsonPlayer{
++			ID: uint32(p.ID), Team: p.Team.String(), Pos: jvec(p.Pos), Vel: jvec(p.Vel),
++			OnGround: p.OnGround, DuckFrac: float64(p.DuckFrac), Stamina: float64(p.Stamina),
++			Yaw: float64(p.Yaw), Pitch: float64(p.Pitch), Flags: p.Flags, Health: p.Health,
++			Armor: p.Armor, Helmet: p.Helmet, ActiveSlot: p.ActiveSlot, WeaponID: p.WeaponID,
++			Ammo: p.Ammo, Reserve: p.Reserve, ZoomLevel: p.ZoomLevel,
++		})
++	}
++	for _, p := range s.Projectiles {
++		out.Projectiles = append(out.Projectiles, jsonProjectile{
++			ID: p.ID, Kind: p.Kind, Pos: jvec(p.Pos), Vel: jvec(p.Vel), Owner: uint32(p.Owner),
++			StartTick: p.StartTick, EndTick: p.EndTick, Radius: float64(float32(p.Radius)),
++			Grounded: p.Grounded, Resting: p.Resting,
++		})
++	}
++	for _, sm := range s.Smokes {
++		out.Smokes = append(out.Smokes, jsonSmoke{
++			ID: sm.ID, Pos: jvec(sm.Pos), Radius: float64(float32(sm.Radius)), Owner: uint32(sm.Owner),
++			StartTick: sm.StartTick, EndTick: sm.EndTick,
++		})
++	}
++	for _, f := range s.Fires {
++		out.Fires = append(out.Fires, jsonFire{
++			ID: f.ID, Kind: f.Kind, Pos: jvec(f.Pos), Radius: float64(float32(f.Radius)),
++			Owner: uint32(f.Owner), StartTick: f.StartTick, EndTick: f.EndTick, NextDamageTick: f.NextDamageTick,
++		})
++	}
++	for _, id := range s.Spotted {
++		out.Spotted = append(out.Spotted, uint32(id))
++	}
++	for _, e := range s.Events {
++		out.Events = append(out.Events, jsonEvent{
++			Type: eventTypeNames[e.Type], Actor: uint32(e.Actor), Target: uint32(e.Target),
++			Pos: jvec(e.Pos), Pos2: jvec(e.Pos2), Weapon: e.Weapon, Value: e.Value,
++			Flags: e.Flags, Dir: jvec(e.Dir), Group: hitGroupName(e.Group), Radius: float64(float32(e.Radius)),
++		})
++	}
++	return out
++}
++
++func TestSnapshotFixture(t *testing.T) {
++	want := fixtureSnapshot()
++	internalDir := "testdata"
++	sharedDir := filepath.Join("..", "..", "shared", "testdata")
++	names := []string{"snapshot_v1.bin", "snapshot_v1.json"}
++
++	if os.Getenv("UPDATE_FIXTURES") == "1" {
++		bin := EncodeSnapshot(want)
++		dec, err := DecodeSnapshot(bin)
++		if err != nil {
++			t.Fatalf("DecodeSnapshot(fixture): %v", err)
++		}
++		if !reflect.DeepEqual(dec, want) {
++			t.Fatalf("fixture does not survive the binary round trip; use f32-exact values")
++		}
++		js, err := json.MarshalIndent(snapshotJSONView(dec), "", "  ")
++		if err != nil {
++			t.Fatal(err)
++		}
++		js = append(js, '\n')
++		for _, dir := range []string{internalDir, sharedDir} {
++			if err := os.MkdirAll(dir, 0o755); err != nil {
++				t.Fatal(err)
++			}
++			if err := os.WriteFile(filepath.Join(dir, names[0]), bin, 0o644); err != nil {
++				t.Fatal(err)
++			}
++			if err := os.WriteFile(filepath.Join(dir, names[1]), js, 0o644); err != nil {
++				t.Fatal(err)
++			}
++		}
++		t.Logf("wrote %s and %s to %s and %s (%d binary bytes)", names[0], names[1], internalDir, sharedDir, len(bin))
++		return
++	}
++
++	read := func(dir, name string) []byte {
++		b, err := os.ReadFile(filepath.Join(dir, name))
++		if err != nil {
++			t.Fatalf("read %s: %v (run UPDATE_FIXTURES=1 go test ./internal/net -run TestSnapshotFixture)", filepath.Join(dir, name), err)
++		}
++		return b
++	}
++	bin := read(internalDir, names[0])
++	js := read(internalDir, names[1])
++	for _, name := range names {
++		if got := read(sharedDir, name); !reflect.DeepEqual(got, read(internalDir, name)) {
++			t.Errorf("shared/testdata/%s differs from internal/net/testdata/%s", name, name)
++		}
++	}
++	dec, err := DecodeSnapshot(bin)
++	if err != nil {
++		t.Fatalf("DecodeSnapshot(testdata/snapshot_v1.bin): %v", err)
++	}
++	if !reflect.DeepEqual(dec, want) {
++		t.Errorf("decoded fixture differs from fixtureSnapshot()")
++	}
++	canonical, err := json.MarshalIndent(snapshotJSONView(dec), "", "  ")
++	if err != nil {
++		t.Fatal(err)
++	}
++	canonical = append(canonical, '\n')
++	// Git checkouts on Windows may rewrite JSON fixtures to CRLF; compare line-ending-neutral.
++	normEOL := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")) }
++	if !reflect.DeepEqual(normEOL(js), normEOL(canonical)) {
++		t.Errorf("snapshot_v1.json does not match the decoded snapshot; regenerate with UPDATE_FIXTURES=1")
++	}
++	// Every event type and hit group has a JSON name.
++	for et := game.EvShot; et <= game.EvDrop; et++ {
++		if _, ok := eventTypeNames[et]; !ok {
++			t.Errorf("no JSON name for event type %d", et)
++		}
++	}
++	if len(eventTypeNames) != int(game.EvDrop)+1 {
++		t.Errorf("eventTypeNames has %d entries, want %d", len(eventTypeNames), int(game.EvDrop)+1)
++	}
++}
+diff --git a/internal/net/testdata/snapshot_v1.bin b/internal/net/testdata/snapshot_v1.bin
+new file mode 100644
+index 0000000..6d55db0
+Binary files /dev/null and b/internal/net/testdata/snapshot_v1.bin differ
+diff --git a/internal/net/testdata/snapshot_v1.json b/internal/net/testdata/snapshot_v1.json
+new file mode 100644
+index 0000000..14e65ca
+--- /dev/null
++++ b/internal/net/testdata/snapshot_v1.json
+@@ -0,0 +1,381 @@
++{
++  "tick": 7488,
++  "ackSeq": 314,
++  "self": 1,
++  "phase": "live",
++  "phaseEndsAt": 175.5,
++  "round": 3,
++  "scoreRaiders": 1,
++  "scoreWardens": 1,
++  "firstTo": 8,
++  "you": {
++    "money": 3250,
++    "primary": "marauder",
++    "secondary": "sparrow",
++    "grenades": [
++      1,
++      2,
++      1,
++      0,
++      0
++    ],
++    "hasBomb": false,
++    "defuseKit": false,
++    "ownedSlots": 15
++  },
++  "players": [
++    {
++      "id": 1,
++      "team": "raiders",
++      "pos": {
++        "x": 1024.5,
++        "y": 0,
++        "z": -512.25
++      },
++      "vel": {
++        "x": -128.5,
++        "y": 0,
++        "z": 64.25
++      },
++      "onGround": true,
++      "duckFrac": 0.25,
++      "stamina": 48.5,
++      "yaw": 45.5,
++      "pitch": -12.25,
++      "flags": 3,
++      "health": 86,
++      "armor": 92,
++      "helmet": true,
++      "activeSlot": 1,
++      "weaponId": "marauder",
++      "ammo": 27,
++      "reserve": 90,
++      "zoomLevel": 0
++    },
++    {
++      "id": 2,
++      "team": "wardens",
++      "pos": {
++        "x": -256.25,
++        "y": 0,
++        "z": 1536.75
++      },
++      "vel": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "onGround": true,
++      "duckFrac": 0,
++      "stamina": 0,
++      "yaw": -90,
++      "pitch": 3.5,
++      "flags": 27,
++      "health": 74,
++      "armor": 88,
++      "helmet": false,
++      "activeSlot": 1,
++      "weaponId": "kestrel",
++      "ammo": 5,
++      "reserve": 30,
++      "zoomLevel": 1
++    }
++  ],
++  "projectiles": [
++    {
++      "id": 1,
++      "kind": "frag",
++      "pos": {
++        "x": 128.5,
++        "y": 40.25,
++        "z": -64.5
++      },
++      "vel": {
++        "x": -100.5,
++        "y": 40.25,
++        "z": -200
++      },
++      "owner": 1,
++      "startTick": 7400,
++      "endTick": 7496,
++      "radius": 4,
++      "grounded": false,
++      "resting": false
++    }
++  ],
++  "smokes": [
++    {
++      "id": 1,
++      "pos": {
++        "x": -512.5,
++        "y": 8,
++        "z": 1024.25
++      },
++      "radius": 144,
++      "owner": 2,
++      "startTick": 7200,
++      "endTick": 8352
++    }
++  ],
++  "fires": [
++    {
++      "id": 1,
++      "kind": "incendiary",
++      "pos": {
++        "x": -1370,
++        "y": 0,
++        "z": -1200
++      },
++      "radius": 150,
++      "owner": 2,
++      "startTick": 7450,
++      "endTick": 7898,
++      "nextDamageTick": 7482
++    }
++  ],
++  "bomb": {
++    "carrier": 0,
++    "planted": true,
++    "pos": {
++      "x": 1150,
++      "y": 24,
++      "z": -1100
++    },
++    "plantTick": 7480,
++    "explodeTick": 10040,
++    "defuser": 2,
++    "defuseEndTick": 8088,
++    "plantProgress": 0,
++    "defuseProgress": 0.0625
++  },
++  "spotted": [
++    2
++  ],
++  "events": [
++    {
++      "type": "shot",
++      "actor": 1,
++      "target": 2,
++      "pos": {
++        "x": 1024.5,
++        "y": 64,
++        "z": -512.25
++      },
++      "pos2": {
++        "x": -256.25,
++        "y": 56,
++        "z": 1536.75
++      },
++      "weapon": "marauder",
++      "value": 28,
++      "flags": 0,
++      "dir": {
++        "x": 0.5,
++        "y": 0,
++        "z": -0.5
++      },
++      "group": "chest",
++      "radius": 0
++    },
++    {
++      "type": "kill",
++      "actor": 1,
++      "target": 2,
++      "pos": {
++        "x": -256.25,
++        "y": 0,
++        "z": 1536.75
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "marauder",
++      "value": 300,
++      "flags": 1,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "head",
++      "radius": 0
++    },
++    {
++      "type": "grenade-thrown",
++      "actor": 2,
++      "target": 0,
++      "pos": {
++        "x": -480.25,
++        "y": 56,
++        "z": 1180.5
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "smoke",
++      "value": 2,
++      "flags": 4,
++      "dir": {
++        "x": 0.25,
++        "y": 0.5,
++        "z": -0.75
++      },
++      "group": "chest",
++      "radius": 0
++    },
++    {
++      "type": "smoke-bloom",
++      "actor": 2,
++      "target": 0,
++      "pos": {
++        "x": -512.5,
++        "y": 8,
++        "z": 1024.25
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "smoke",
++      "value": 1,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 144
++    },
++    {
++      "type": "flash",
++      "actor": 2,
++      "target": 1,
++      "pos": {
++        "x": -500,
++        "y": 20,
++        "z": 1000
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "flashbang",
++      "value": 192,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 1024
++    },
++    {
++      "type": "explosion",
++      "actor": 1,
++      "target": 0,
++      "pos": {
++        "x": 128.5,
++        "y": 0,
++        "z": -64.5
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "frag",
++      "value": 1,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 350
++    },
++    {
++      "type": "round-start",
++      "actor": 0,
++      "target": 0,
++      "pos": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "",
++      "value": 0,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 0
++    },
++    {
++      "type": "round-end",
++      "actor": 0,
++      "target": 0,
++      "pos": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "",
++      "value": 1,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 0
++    },
++    {
++      "type": "zoom",
++      "actor": 2,
++      "target": 0,
++      "pos": {
++        "x": -256.25,
++        "y": 0,
++        "z": 1536.75
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "kestrel",
++      "value": 1,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 0
++    }
++  ]
++}
+diff --git a/shared/testdata/snapshot_v1.bin b/shared/testdata/snapshot_v1.bin
+new file mode 100644
+index 0000000..6d55db0
+Binary files /dev/null and b/shared/testdata/snapshot_v1.bin differ
+diff --git a/shared/testdata/snapshot_v1.json b/shared/testdata/snapshot_v1.json
+new file mode 100644
+index 0000000..14e65ca
+--- /dev/null
++++ b/shared/testdata/snapshot_v1.json
+@@ -0,0 +1,381 @@
++{
++  "tick": 7488,
++  "ackSeq": 314,
++  "self": 1,
++  "phase": "live",
++  "phaseEndsAt": 175.5,
++  "round": 3,
++  "scoreRaiders": 1,
++  "scoreWardens": 1,
++  "firstTo": 8,
++  "you": {
++    "money": 3250,
++    "primary": "marauder",
++    "secondary": "sparrow",
++    "grenades": [
++      1,
++      2,
++      1,
++      0,
++      0
++    ],
++    "hasBomb": false,
++    "defuseKit": false,
++    "ownedSlots": 15
++  },
++  "players": [
++    {
++      "id": 1,
++      "team": "raiders",
++      "pos": {
++        "x": 1024.5,
++        "y": 0,
++        "z": -512.25
++      },
++      "vel": {
++        "x": -128.5,
++        "y": 0,
++        "z": 64.25
++      },
++      "onGround": true,
++      "duckFrac": 0.25,
++      "stamina": 48.5,
++      "yaw": 45.5,
++      "pitch": -12.25,
++      "flags": 3,
++      "health": 86,
++      "armor": 92,
++      "helmet": true,
++      "activeSlot": 1,
++      "weaponId": "marauder",
++      "ammo": 27,
++      "reserve": 90,
++      "zoomLevel": 0
++    },
++    {
++      "id": 2,
++      "team": "wardens",
++      "pos": {
++        "x": -256.25,
++        "y": 0,
++        "z": 1536.75
++      },
++      "vel": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "onGround": true,
++      "duckFrac": 0,
++      "stamina": 0,
++      "yaw": -90,
++      "pitch": 3.5,
++      "flags": 27,
++      "health": 74,
++      "armor": 88,
++      "helmet": false,
++      "activeSlot": 1,
++      "weaponId": "kestrel",
++      "ammo": 5,
++      "reserve": 30,
++      "zoomLevel": 1
++    }
++  ],
++  "projectiles": [
++    {
++      "id": 1,
++      "kind": "frag",
++      "pos": {
++        "x": 128.5,
++        "y": 40.25,
++        "z": -64.5
++      },
++      "vel": {
++        "x": -100.5,
++        "y": 40.25,
++        "z": -200
++      },
++      "owner": 1,
++      "startTick": 7400,
++      "endTick": 7496,
++      "radius": 4,
++      "grounded": false,
++      "resting": false
++    }
++  ],
++  "smokes": [
++    {
++      "id": 1,
++      "pos": {
++        "x": -512.5,
++        "y": 8,
++        "z": 1024.25
++      },
++      "radius": 144,
++      "owner": 2,
++      "startTick": 7200,
++      "endTick": 8352
++    }
++  ],
++  "fires": [
++    {
++      "id": 1,
++      "kind": "incendiary",
++      "pos": {
++        "x": -1370,
++        "y": 0,
++        "z": -1200
++      },
++      "radius": 150,
++      "owner": 2,
++      "startTick": 7450,
++      "endTick": 7898,
++      "nextDamageTick": 7482
++    }
++  ],
++  "bomb": {
++    "carrier": 0,
++    "planted": true,
++    "pos": {
++      "x": 1150,
++      "y": 24,
++      "z": -1100
++    },
++    "plantTick": 7480,
++    "explodeTick": 10040,
++    "defuser": 2,
++    "defuseEndTick": 8088,
++    "plantProgress": 0,
++    "defuseProgress": 0.0625
++  },
++  "spotted": [
++    2
++  ],
++  "events": [
++    {
++      "type": "shot",
++      "actor": 1,
++      "target": 2,
++      "pos": {
++        "x": 1024.5,
++        "y": 64,
++        "z": -512.25
++      },
++      "pos2": {
++        "x": -256.25,
++        "y": 56,
++        "z": 1536.75
++      },
++      "weapon": "marauder",
++      "value": 28,
++      "flags": 0,
++      "dir": {
++        "x": 0.5,
++        "y": 0,
++        "z": -0.5
++      },
++      "group": "chest",
++      "radius": 0
++    },
++    {
++      "type": "kill",
++      "actor": 1,
++      "target": 2,
++      "pos": {
++        "x": -256.25,
++        "y": 0,
++        "z": 1536.75
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "marauder",
++      "value": 300,
++      "flags": 1,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "head",
++      "radius": 0
++    },
++    {
++      "type": "grenade-thrown",
++      "actor": 2,
++      "target": 0,
++      "pos": {
++        "x": -480.25,
++        "y": 56,
++        "z": 1180.5
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "smoke",
++      "value": 2,
++      "flags": 4,
++      "dir": {
++        "x": 0.25,
++        "y": 0.5,
++        "z": -0.75
++      },
++      "group": "chest",
++      "radius": 0
++    },
++    {
++      "type": "smoke-bloom",
++      "actor": 2,
++      "target": 0,
++      "pos": {
++        "x": -512.5,
++        "y": 8,
++        "z": 1024.25
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "smoke",
++      "value": 1,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 144
++    },
++    {
++      "type": "flash",
++      "actor": 2,
++      "target": 1,
++      "pos": {
++        "x": -500,
++        "y": 20,
++        "z": 1000
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "flashbang",
++      "value": 192,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 1024
++    },
++    {
++      "type": "explosion",
++      "actor": 1,
++      "target": 0,
++      "pos": {
++        "x": 128.5,
++        "y": 0,
++        "z": -64.5
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "frag",
++      "value": 1,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 350
++    },
++    {
++      "type": "round-start",
++      "actor": 0,
++      "target": 0,
++      "pos": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "",
++      "value": 0,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 0
++    },
++    {
++      "type": "round-end",
++      "actor": 0,
++      "target": 0,
++      "pos": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "",
++      "value": 1,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 0
++    },
++    {
++      "type": "zoom",
++      "actor": 2,
++      "target": 0,
++      "pos": {
++        "x": -256.25,
++        "y": 0,
++        "z": 1536.75
++      },
++      "pos2": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "weapon": "kestrel",
++      "value": 1,
++      "flags": 0,
++      "dir": {
++        "x": 0,
++        "y": 0,
++        "z": 0
++      },
++      "group": "chest",
++      "radius": 0
++    }
++  ]
++}

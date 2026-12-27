@@ -1,0 +1,2858 @@
+# Review package: 9b0913b..dc6a644
+
+## Commits
+commit dc6a644977727ee5eb55955a33a25e97955132c7
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 21:20:48 2026 +0700
+
+    feat: add weapons hitscan recoil armor and lag compensation
+
+## Files changed
+ internal/game/buy.go         |  11 +
+ internal/game/buy_test.go    |  41 ++-
+ internal/game/combat.go      | 173 ++++++++++
+ internal/game/combat_test.go | 439 ++++++++++++++++++++++++
+ internal/game/history.go     |  84 +++++
+ internal/game/hitbox.go      | 105 ++++++
+ internal/game/round.go       |  21 +-
+ internal/game/sim.go         |  81 +++--
+ internal/game/weapon.go      | 782 +++++++++++++++++++++++++++++++++++++++++++
+ internal/game/weapon_test.go | 635 +++++++++++++++++++++++++++++++++++
+ 10 files changed, 2340 insertions(+), 32 deletions(-)
+
+## Diff
+diff --git a/internal/game/buy.go b/internal/game/buy.go
+index fa571ea..05c2eb4 100644
+--- a/internal/game/buy.go
++++ b/internal/game/buy.go
+@@ -133,23 +133,28 @@ func (s *Sim) Buy(id PlayerID, item string) error {
+ 	p.Money -= it.price
+ 	if it.kind == kindGrenade && p.Loadout.Grenades == nil {
+ 		p.Loadout.Grenades = map[string]int{}
+ 	}
+ 	switch it.kind {
+ 	case kindWeapon:
+ 		switch it.slot {
+ 		case "primary":
+ 			p.Loadout.Primary = item
+ 			p.ActiveSlot = SlotPrimary
++			s.installWeapon(p, item, SlotPrimary)
+ 		case "secondary":
++			if old := p.Loadout.Secondary; old != "" && old != item {
++				delete(p.Weapons, old)
++			}
+ 			p.Loadout.Secondary = item
+ 			p.ActiveSlot = SlotSecondary
++			s.installWeapon(p, item, SlotSecondary)
+ 		}
+ 	case kindGear:
+ 		switch item {
+ 		case "vest":
+ 			p.Armor = 100
+ 		case "vest_helmet":
+ 			p.Armor = 100
+ 			p.Helmet = true
+ 		case "defuse_kit":
+ 			p.Loadout.DefuseKit = true
+@@ -177,25 +182,31 @@ func (s *Sim) Sell(id PlayerID, item string) error {
+ 		return ErrBuyClosed
+ 	}
+ 	if !s.inOwnBuyZone(p) {
+ 		return ErrNotInBuyZone
+ 	}
+ 	switch it.kind {
+ 	case kindWeapon:
+ 		switch {
+ 		case it.slot == "primary" && p.Loadout.Primary == item:
+ 			p.Loadout.Primary = ""
++			delete(p.Weapons, item)
+ 			if p.ActiveSlot == SlotPrimary {
+ 				p.ActiveSlot = SlotSecondary
+ 			}
++			if p.Loadout.Secondary != "" {
++				s.ensureWeapon(p, p.Loadout.Secondary, SlotSecondary)
++			}
+ 		case it.slot == "secondary" && p.Loadout.Secondary == item && item != defaultPistol(p.Team):
++			delete(p.Weapons, item)
+ 			p.Loadout.Secondary = defaultPistol(p.Team)
++			s.installWeapon(p, p.Loadout.Secondary, SlotSecondary)
+ 		default:
+ 			return ErrNotOwned
+ 		}
+ 	case kindGrenade:
+ 		if p.Loadout.Grenades[item] <= 0 {
+ 			return ErrNotOwned
+ 		}
+ 		p.Loadout.Grenades[item]--
+ 		if p.Loadout.Grenades[item] <= 0 {
+ 			delete(p.Loadout.Grenades, item)
+diff --git a/internal/game/buy_test.go b/internal/game/buy_test.go
+index ec1b507..42d546c 100644
+--- a/internal/game/buy_test.go
++++ b/internal/game/buy_test.go
+@@ -315,20 +315,34 @@ func TestLoadoutPersistenceWithinHalf(t *testing.T) {
+ 	for _, item := range []string{"sentinel", "vest_helmet", "defuse_kit", "smoke"} {
+ 		if err := s.Buy(w[1], item); err != nil {
+ 			t.Fatalf("Buy warden %s: %v", item, err)
+ 		}
+ 	}
+ 	if err := s.Buy(r[0], "marauder"); !errors.Is(err, ErrAlreadyOwned) {
+ 		t.Fatalf("sanity: duplicate buy err = %v", err)
+ 	}
+ 
+ 	advanceTo(t, s, PhaseLive, 100000)
++	// Fire a few rounds so the round reset must refill magazines.
++	shootUp := func(p *Player, ticks int) {
++		for i := 0; i < ticks; i++ {
++			s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Pitch: 89, Buttons: BtnFire}})
++		}
++	}
++	shootUp(raiderA, 15) // marauder cycle 0.1 s: shots at 0, 7, 14 ticks -> 3 shots
++	shootUp(wardenB, 8)  // sentinel cycle 0.09 s: shots at 0, 6 ticks -> 2 shots
++	if am := s.ActiveWeapon(raiderA); am == nil || am.ID != "marauder" || am.Ammo != 27 {
++		t.Fatalf("raiderA marauder after firing = %+v, want 27 ammo", am)
++	}
++	if am := s.ActiveWeapon(wardenB); am == nil || am.ID != "sentinel" || am.Ammo != 28 {
++		t.Fatalf("wardenB sentinel after firing = %+v, want 28 ammo", am)
++	}
+ 	// raiderB and wardenA (no purchases) die.
+ 	killPlayer(t, s, r[1], w[1])
+ 	killPlayer(t, s, w[0], r[0])
+ 	if s.Phase() != PhaseLive {
+ 		t.Fatalf("round ended too early: %v", s.Phase())
+ 	}
+ 	// Raider A takes some armor damage and survives.
+ 	s.ApplyDamage(raiderA, 5, 30, w[1], "hush", false)
+ 	if raiderA.Armor != 70 || raiderA.Health != 95 || !raiderA.Alive {
+ 		t.Fatalf("after armor damage: armor=%d hp=%d alive=%v", raiderA.Armor, raiderA.Health, raiderA.Alive)
+@@ -387,12 +401,37 @@ func TestLoadoutPersistenceWithinHalf(t *testing.T) {
+ 		t.Errorf("dead raiderB money = %d, want %d", raiderB.Money, 800+1400+800)
+ 	}
+ 	if !wardenA.Alive || wardenA.Armor != 0 || wardenA.Helmet || wardenA.Loadout.Primary != "" ||
+ 		wardenA.Loadout.Secondary != "hush" || !wardenA.Loadout.HasBlade ||
+ 		len(wardenA.Loadout.Grenades) != 0 || wardenA.Loadout.DefuseKit || wardenA.Loadout.HasBomb {
+ 		t.Errorf("dead wardenA kept gear: %+v", wardenA)
+ 	}
+ 	if wardenA.Money != 800+3250 {
+ 		t.Errorf("dead wardenA money = %d, want %d", wardenA.Money, 800+3250)
+ 	}
+-	// shortcut: full-ammo-refill assertion lands in Task 8 with WeaponInstance.
++	// Survivors get full magazines/reserve for their kept weapons at round reset.
++	if am := s.ActiveWeapon(raiderA); am == nil || am.ID != "marauder" || am.Ammo != 30 || am.Reserve != 90 {
++		t.Errorf("raiderA ammo not refilled: %+v, want marauder 30/90", am)
++	}
++	if am := s.ActiveWeapon(wardenB); am == nil || am.ID != "sentinel" || am.Ammo != 30 || am.Reserve != 90 {
++		t.Errorf("wardenB ammo not refilled: %+v, want sentinel 30/90", am)
++	}
++	// Dead players lose all weapons except a fresh default pistol and blade.
++	for _, tc := range []struct {
++		p      *Player
++		pistol string
++	}{
++		{raiderB, "sparrow"},
++		{wardenA, "hush"},
++	} {
++		pd := s.Data().Weapons[tc.pistol]
++		if len(tc.p.Weapons) != 2 {
++			t.Errorf("dead player %d weapons = %d entries, want pistol+blade only", tc.p.ID, len(tc.p.Weapons))
++		}
++		if _, ok := tc.p.Weapons["blade"]; !ok {
++			t.Errorf("dead player %d missing blade", tc.p.ID)
++		}
++		if am := s.ActiveWeapon(tc.p); am == nil || am.ID != tc.pistol || am.Ammo != pd.MagSize || am.Reserve != pd.ReserveMax {
++			t.Errorf("dead player %d weapon = %+v, want fresh %s %d/%d", tc.p.ID, am, tc.pistol, pd.MagSize, pd.ReserveMax)
++		}
++	}
+ }
+diff --git a/internal/game/combat.go b/internal/game/combat.go
+new file mode 100644
+index 0000000..f62e388
+--- /dev/null
++++ b/internal/game/combat.go
+@@ -0,0 +1,173 @@
++package game
++
++import "math"
++
++// Event flags shared with the client (Task 11/12 mirror these bits):
++//
++//	bit 0 (FlagHeadshot, sim.go) = headshot
++//	bit 1 (FlagSilenced)         = shot fired with an active silencer
++//	bit 2 (FlagUnderhand)        = local/self or underhand (grenades, Task 9)
++const (
++	FlagSilenced  uint8 = 1 << 1
++	FlagUnderhand uint8 = 1 << 2
++)
++
++// Hitscan damage tuning.
++const (
++	HeadshotMultiplier     = 4.0
++	StomachMultiplier      = 1.25
++	LegMultiplier          = 0.75
++	RangeFalloffStep       = 500.0
++	MeleeRange             = 80.0
++	PenetrationLayersMax   = 2
++	PenetrationDamageScale = 0.5
++)
++
++// RangeModified applies per-500-unit range falloff:
++// damage * rangeModifier^(dist/500).
++func RangeModified(def WeaponDef, dist float64) float64 {
++	mod := def.RangeModifier
++	if mod <= 0 || mod > 1 {
++		mod = 1
++	}
++	if dist < 0 {
++		dist = 0
++	}
++	return def.Damage * math.Pow(mod, dist/RangeFalloffStep)
++}
++
++// ComputeDamage returns the health and armor damage for one weapon hit.
++// Hit-group multipliers: head x4, chest x1, stomach x1.25, legs x0.75. When
++// armor > 0 and the hit is not an unhelmeted headshot, health takes
++// round(raw * armorRatio * 0.5) and armor takes
++// round((raw - raw*armorRatio*0.5) * 0.5).
++func ComputeDamage(def WeaponDef, group HitGroup, dist float64, armor int, helmet bool) (healthDmg, armorDmg int) {
++	raw := RangeModified(def, dist)
++	switch group {
++	case HitHead:
++		raw *= HeadshotMultiplier
++	case HitStomach:
++		raw *= StomachMultiplier
++	case HitLeg:
++		raw *= LegMultiplier
++	}
++	if armor > 0 && (group != HitHead || helmet) {
++		health := raw * def.ArmorRatio * 0.5
++		armorDmg = int(math.Round((raw - health) * 0.5))
++		healthDmg = int(math.Round(health))
++		return healthDmg, armorDmg
++	}
++	return int(math.Round(raw)), 0
++}
++
++func scaleDamageForLayers(healthDmg, armorDmg, layers int) (int, int) {
++	if layers <= 0 {
++		return healthDmg, armorDmg
++	}
++	scale := math.Pow(PenetrationDamageScale, float64(layers))
++	return int(math.Round(float64(healthDmg) * scale)), int(math.Round(float64(armorDmg) * scale))
++}
++
++type impactInfo struct {
++	Point  Vec3
++	Normal Vec3
++}
++
++type shotResult struct {
++	Dir      Vec3
++	HitPoint Vec3
++	Distance float64
++	Target   *Player
++	Group    HitGroup
++	Layers   int
++	Impacts  []impactInfo
++}
++
++// traceHitscan finds the nearest enemy hull along the ray (rewound when
++// hasView) and walks solids in front of it. Non-penetrable solids block; up to
++// min(round(def.Penetration), 2) penetrable layers are pierced with damage
++// scaled by 0.5 per layer; the next layer (or 3rd) blocks.
++func (s *Sim) traceHitscan(shooter *Player, def *WeaponDef, origin, dir Vec3, maxDist float64, viewTick uint32, hasView bool) shotResult {
++	res := shotResult{Dir: dir, Distance: maxDist, HitPoint: origin.Add(dir.Mul(maxDist))}
++
++	var target *Player
++	var targetT float64
++	var targetGroup HitGroup
++	found := false
++	now := s.tick
++	for _, id := range s.sortedIDs() {
++		q := s.players[id]
++		if q == nil || !q.Alive || !q.Connected || q.ID == shooter.ID || q.Team == shooter.Team {
++			continue
++		}
++		pos, duck := q.Move.Pos, q.Move.DuckFrac
++		if hasView {
++			pos, duck = s.rewindSample(q.ID, viewTick, now)
++		}
++		t, g, ok := rayHull(origin, dir, pos, duck)
++		if !ok || t > maxDist {
++			continue
++		}
++		if !found || t < targetT || (t == targetT && q.ID < target.ID) {
++			target, targetT, targetGroup, found = q, t, g, true
++		}
++	}
++
++	maxLayers := PenetrationLayersMax
++	if pen := int(math.Round(def.Penetration)); pen < maxLayers {
++		maxLayers = pen
++	}
++	if maxLayers < 0 || isMeleeWeapon(def) {
++		maxLayers = 0
++	}
++
++	layers := 0
++	blocked := false
++	var blockedPoint Vec3
++	if s.world != nil {
++		cur := origin
++		curT := 0.0
++		for curT < maxDist {
++			hit, ok := s.world.Raycast(cur, dir, maxDist-curT)
++			if !ok {
++				break
++			}
++			hitDist := curT + hit.T
++			if found && targetT <= hitDist+1e-6 {
++				break // the enemy hull is in front of this wall
++			}
++			res.Impacts = append(res.Impacts, impactInfo{Point: hit.Point, Normal: hit.Normal})
++			if !hit.Penetrable || layers >= maxLayers {
++				blocked = true
++				blockedPoint = hit.Point
++				break
++			}
++			layers++
++			skip := hit.Thickness
++			if skip < 1 {
++				skip = 1
++			}
++			// Traverse the slab along the ray, not just its normal thickness.
++			cos := math.Abs(hit.Normal.Dot(dir))
++			if cos < 0.05 {
++				cos = 0.05
++			}
++			advance := skip/cos + 1.0
++			cur = hit.Point.Add(dir.Mul(advance))
++			curT = hitDist + advance
++		}
++	}
++
++	if blocked {
++		res.HitPoint = blockedPoint
++		return res
++	}
++	if found {
++		res.Target = target
++		res.Group = targetGroup
++		res.Distance = targetT
++		res.HitPoint = origin.Add(dir.Mul(targetT))
++		res.Layers = layers
++	}
++	return res
++}
+diff --git a/internal/game/combat_test.go b/internal/game/combat_test.go
+new file mode 100644
+index 0000000..418be07
+--- /dev/null
++++ b/internal/game/combat_test.go
+@@ -0,0 +1,439 @@
++package game
++
++import (
++	"math"
++	"testing"
++)
++
++// ---- synthetic open arena for weapon/combat tests ----
++
++func arenaWorld(extra ...Solid) *World {
++	solids := []Solid{
++		{ID: "floor", Kind: "box", Min: Vec3{X: -3000, Y: -16, Z: -3000}, Max: Vec3{X: 3000, Y: 0, Z: 3000}, Material: "concrete"},
++		{ID: "wall", Kind: "box", Min: Vec3{X: 1000, Y: 0, Z: -400}, Max: Vec3{X: 1160, Y: 400, Z: 400}, Material: "concrete", Thickness: 160},
++	}
++	solids = append(solids, extra...)
++	w, err := buildWorld(&MapData{Version: 1, Name: "arena", Solids: solids})
++	if err != nil {
++		panic(err)
++	}
++	return w
++}
++
++func newArenaSimWorld(t *testing.T, w *World, mut func(*MatchConfig)) (*Sim, MatchConfig) {
++	t.Helper()
++	cfg := testConfig(func(c *MatchConfig) {
++		c.Round = 3600
++		if mut != nil {
++			mut(c)
++		}
++	})
++	return NewSim(w, testData(t), cfg), cfg
++}
++
++func newArenaSim(t *testing.T, mut func(*MatchConfig)) (*Sim, MatchConfig) {
++	t.Helper()
++	return newArenaSimWorld(t, arenaWorld(), mut)
++}
++
++func eyePos(p *Player) Vec3 {
++	return p.Move.Pos.Add(Vec3{Y: EyeHeight(p.Move.DuckFrac)})
++}
++
++func aimAngles(from, to Vec3) (yaw, pitch float64) {
++	d := to.Sub(from)
++	yaw = math.Atan2(-d.X, -d.Z) * 180 / math.Pi
++	pitch = math.Atan2(d.Y, math.Hypot(d.X, d.Z)) * 180 / math.Pi
++	return
++}
++
++func chestPoint(feet Vec3, duck float64) Vec3 {
++	return feet.Add(Vec3{Y: HullHeight(duck) * 0.66})
++}
++
++func headPoint(feet Vec3, duck float64) Vec3 {
++	h := HullHeight(duck)
++	return feet.Add(Vec3{Y: h - h*0.17/2})
++}
++
++func TestComputeDamage(t *testing.T) {
++	def := testData(t).Weapons["marauder"]
++	cases := []struct {
++		name       string
++		group      HitGroup
++		dist       float64
++		armor      int
++		helmet     bool
++		wantHealth int
++		wantArmor  int
++	}{
++		{"unarmored chest", HitChest, 0, 0, false, 36, 0},
++		{"armored chest no helmet", HitChest, 0, 100, false, 28, 4},
++		{"armored helmeted headshot", HitHead, 0, 100, true, 112, 16},
++		{"unhelmeted headshot", HitHead, 0, 100, false, 144, 0},
++		{"legs", HitLeg, 0, 0, false, 27, 0},
++		{"stomach", HitStomach, 0, 0, false, 45, 0},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			h, a := ComputeDamage(def, tc.group, tc.dist, tc.armor, tc.helmet)
++			if h != tc.wantHealth || a != tc.wantArmor {
++				t.Errorf("ComputeDamage = %d/%d, want %d/%d", h, a, tc.wantHealth, tc.wantArmor)
++			}
++		})
++	}
++	if rm := RangeModified(def, 500); math.Abs(rm-36*math.Pow(0.98, 500.0/500.0)) > 1e-9 {
++		t.Errorf("RangeModified(500) = %v, want %v", rm, 36*math.Pow(0.98, 1))
++	}
++	if rm := RangeModified(def, 0); rm != 36 {
++		t.Errorf("RangeModified(0) = %v, want 36", rm)
++	}
++}
++
++func TestHitGroupAt(t *testing.T) {
++	stances := []struct {
++		name    string
++		duck    float64
++		heights map[HitGroup]float64
++	}{
++		{"standing", 0, map[HitGroup]float64{HitHead: 66, HitChest: 48, HitStomach: 30, HitLeg: 12}},
++		{"crouched", 1, map[HitGroup]float64{HitHead: 50, HitChest: 36, HitStomach: 23, HitLeg: 9}},
++	}
++	for _, st := range stances {
++		for group, y := range st.heights {
++			origin := Vec3{X: 0, Y: y, Z: -80}
++			got, ok := HitGroupAt(origin, Vec3{Z: 1}, Vec3{}, st.duck)
++			if !ok || got != group {
++				t.Errorf("%s y=%v: HitGroupAt = %v/%v, want %v/true", st.name, y, got, ok, group)
++			}
++		}
++	}
++	// A ray passing above the standing head and the same ray low misses / hits legs.
++	if _, ok := HitGroupAt(Vec3{X: 0, Y: 90, Z: -80}, Vec3{Z: 1}, Vec3{}, 0); ok {
++		t.Errorf("ray above head reported a hit")
++	}
++}
++
++func TestLagCompensation(t *testing.T) {
++	s, _ := newArenaSim(t, nil)
++	r, w := startLive(t, s, 1, 1)
++	shooter, target := s.Player(r[0]), s.Player(w[0])
++	s.equipWeapon(shooter, "marauder")
++	placePlayer(shooter, Vec3{X: -200})
++
++	// Record the target at the old position, then move it 64 u over 6 ticks.
++	oldFeet := Vec3{}
++	placePlayer(target, oldFeet)
++	s.Step(nil)
++	for i := 1; i <= 6; i++ {
++		placePlayer(target, Vec3{Z: 64 * float64(i) / 6})
++		s.Step(nil)
++	}
++	now := s.Tick()
++	if target.Move.Pos.Z != 64 {
++		t.Fatalf("target z = %v, want 64", target.Move.Pos.Z)
++	}
++	yaw, pitch := aimAngles(eyePos(shooter), chestPoint(oldFeet, 0))
++	evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: float32(yaw), Pitch: float32(pitch), Buttons: BtnFire, Tick: now - 6}})
++	ev, ok := findEvent(evs, EvShot)
++	if !ok {
++		t.Fatalf("no EvShot")
++	}
++	if ev.Target != w[0] {
++		t.Fatalf("lag-compensated shot target = %d, want %d (events %+v)", ev.Target, w[0], evs)
++	}
++	if target.Health >= 100 {
++		t.Errorf("target health = %d, want damage from rewound hit", target.Health)
++	}
++
++	// Older than 13 ticks (200 ms) clamps to now-13.
++	placePlayer(target, Vec3{})
++	s.Step(nil)
++	for i := 1; i <= 20; i++ {
++		placePlayer(target, Vec3{Z: 10 * float64(i)})
++		s.Step(nil)
++	}
++	now2 := s.Tick()
++	pOld := s.RewindPos(w[0], now2-30, now2)
++	pCap := s.RewindPos(w[0], now2-13, now2)
++	pRecent := s.RewindPos(w[0], now2-2, now2)
++	if pOld != pCap {
++		t.Errorf("RewindPos older than 13 ticks = %+v, want clamped %+v", pOld, pCap)
++	}
++	if math.Abs(pCap.Z-70) > 1e-6 {
++		t.Errorf("clamped rewind z = %v, want 70 (now-13)", pCap.Z)
++	}
++	if math.Abs(pRecent.Z-180) > 1e-6 {
++		t.Errorf("recent rewind z = %v, want 180 (now-2)", pRecent.Z)
++	}
++	if pOld == pRecent {
++		t.Errorf("old rewind unexpectedly equals recent position")
++	}
++}
++
++func TestWallPenetration(t *testing.T) {
++	crate := func(id string, x float64) Solid {
++		return Solid{ID: id, Kind: "box", Min: Vec3{X: x, Y: 0, Z: -100}, Max: Vec3{X: x + 32, Y: 120, Z: 100}, Material: "wood", Penetrable: true, Thickness: 32}
++	}
++	run := func(t *testing.T, crates []Solid, targetX float64) (victim *Player, evs []Event) {
++		t.Helper()
++		s, _ := newArenaSimWorld(t, arenaWorld(crates...), nil)
++		r, w := startLive(t, s, 1, 1)
++		shooter, target := s.Player(r[0]), s.Player(w[0])
++		s.equipWeapon(shooter, "marauder")
++		placePlayer(shooter, Vec3{X: -100})
++		placePlayer(target, Vec3{X: targetX})
++		yaw, pitch := aimAngles(eyePos(shooter), chestPoint(target.Move.Pos, 0))
++		evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: float32(yaw), Pitch: float32(pitch), Buttons: BtnFire}})
++		return target, evs
++	}
++
++	t.Run("penetrable crate reduces damage and hits", func(t *testing.T) {
++		victim, evs := run(t, []Solid{crate("crate1", 100)}, 300)
++		lost := 100 - victim.Health
++		if lost <= 0 || lost >= 35 {
++			t.Fatalf("damage through crate = %d, want reduced but > 0 (health %d)", lost, victim.Health)
++		}
++		ev, ok := findEvent(evs, EvShot)
++		if !ok || ev.Target != victim.ID || ev.Flags&FlagHeadshot != 0 {
++			t.Errorf("EvShot = %+v (ok=%v), want target %d", ev, ok, victim.ID)
++		}
++		if !hasEvent(evs, EvHitConfirm) || !hasEvent(evs, EvImpact) {
++			t.Errorf("missing EvHitConfirm/EvImpact through crate: %+v", evs)
++		}
++	})
++
++	t.Run("two penetrable layers hit with less damage", func(t *testing.T) {
++		victim, _ := run(t, []Solid{crate("crate1", 100), crate("crate2", 200)}, 400)
++		lost := 100 - victim.Health
++		if lost <= 0 || lost >= 18 {
++			t.Fatalf("damage through two layers = %d, want reduced below one-layer damage", lost)
++		}
++	})
++
++	t.Run("three penetrable layers stop after two", func(t *testing.T) {
++		victim, evs := run(t, []Solid{crate("crate1", 100), crate("crate2", 200), crate("crate3", 300)}, 500)
++		if victim.Health != 100 {
++			t.Errorf("victim health = %d, want 100 after three penetrable layers", victim.Health)
++		}
++		if hasEvent(evs, EvHitConfirm) {
++			t.Errorf("unexpected EvHitConfirm")
++		}
++		if ev, _ := findEvent(evs, EvShot); ev.Target != 0 {
++			t.Errorf("EvShot target = %d, want 0", ev.Target)
++		}
++		if n := countEvents(evs, EvImpact); n != 3 {
++			t.Errorf("EvImpact count = %d, want 3 (two passed layers + blocking layer)", n)
++		}
++	})
++
++	t.Run("non-penetrable 160u wall blocks", func(t *testing.T) {
++		block := Solid{ID: "block", Kind: "box", Min: Vec3{X: 100, Y: 0, Z: -100}, Max: Vec3{X: 260, Y: 200, Z: 100}, Material: "metal", Thickness: 160}
++		victim, evs := run(t, []Solid{block}, 500)
++		if victim.Health != 100 {
++			t.Errorf("victim health = %d, want 100 behind solid wall", victim.Health)
++		}
++		if hasEvent(evs, EvHitConfirm) {
++			t.Errorf("unexpected EvHitConfirm behind wall")
++		}
++		if ev, _ := findEvent(evs, EvShot); ev.Target != 0 {
++			t.Errorf("EvShot target = %d, want 0", ev.Target)
++		}
++	})
++}
++
++func TestWeaponSwitchDropPickup(t *testing.T) {
++	s, _ := newArenaSim(t, nil)
++	r, w := startLive(t, s, 2, 1)
++	picker, victim, killer := s.Player(r[0]), s.Player(r[1]), s.Player(w[0])
++	placePlayer(picker, Vec3{X: -200, Z: 40})
++	placePlayer(victim, Vec3{X: -200})
++	placePlayer(killer, Vec3{X: 500, Z: 500})
++	marauder := s.equipWeapon(victim, "marauder")
++
++	// Fire two real shots so the drop carries a used magazine.
++	for i := 0; i < 8; i++ {
++		s.Step(map[PlayerID]Input{victim.ID: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++	}
++	if marauder.Ammo != 28 || marauder.ShotsFired != 2 {
++		t.Fatalf("victim marauder ammo=%d shots=%d, want 28/2", marauder.Ammo, marauder.ShotsFired)
++	}
++
++	// Kill the victim: primary drops at their feet with carried ammo.
++	killEvs := s.ApplyDamage(victim, 500, 0, killer.ID, "hush", false)
++	if !hasEvent(killEvs, EvDrop) {
++		t.Errorf("no EvDrop on primary-carrying death")
++	}
++	if victim.Loadout.Primary != "" {
++		t.Errorf("victim still owns primary %q after death", victim.Loadout.Primary)
++	}
++	if len(s.Drops) != 1 {
++		t.Fatalf("drops = %d, want 1", len(s.Drops))
++	}
++	drop := s.Drops[0]
++	if drop.Instance.ID != "marauder" || drop.Instance.Ammo != 28 || drop.Instance.Reserve != 90 {
++		t.Fatalf("drop = %+v, want marauder 28/90", drop)
++	}
++
++	// Nearby living player holding Use picks it up with ammo carried over.
++	evs := s.Step(map[PlayerID]Input{picker.ID: {Yaw: float32(picker.Yaw), Buttons: BtnUse}})
++	if ev, ok := findEvent(evs, EvPickup); !ok || ev.Weapon != "marauder" || ev.Actor != picker.ID {
++		t.Fatalf("EvPickup = %+v (ok=%v), want marauder pickup by %d", ev, ok, picker.ID)
++	}
++	if picker.Loadout.Primary != "marauder" || picker.ActiveSlot != SlotPrimary {
++		t.Fatalf("picker primary=%q slot=%d, want marauder/primary", picker.Loadout.Primary, picker.ActiveSlot)
++	}
++	aw := s.ActiveWeapon(picker)
++	if aw == nil || aw.ID != "marauder" || aw.Ammo != 28 || aw.Reserve != 90 {
++		t.Fatalf("picked-up weapon = %+v, want marauder 28/90", aw)
++	}
++	if len(s.Drops) != 0 {
++		t.Errorf("drops after pickup = %d, want 0", len(s.Drops))
++	}
++
++	// Dropping the active primary swaps to the pistol.
++	evs = s.Step(map[PlayerID]Input{picker.ID: {Yaw: float32(picker.Yaw), Buttons: BtnDrop}})
++	if ev, ok := findEvent(evs, EvDrop); !ok || ev.Weapon != "marauder" {
++		t.Errorf("EvDrop = %+v (ok=%v), want marauder", ev, ok)
++	}
++	if picker.Loadout.Primary != "" || picker.ActiveSlot != SlotSecondary {
++		t.Errorf("after dropping primary: primary=%q slot=%d, want empty/secondary", picker.Loadout.Primary, picker.ActiveSlot)
++	}
++	if aw := s.ActiveWeapon(picker); aw == nil || aw.ID != "sparrow" {
++		t.Errorf("active after primary drop = %+v, want sparrow", aw)
++	}
++	if len(s.Drops) != 1 {
++		t.Fatalf("drops after BtnDrop = %d, want 1", len(s.Drops))
++	}
++	// Dropping the active pistol swaps to the blade.
++	s.Step(nil)
++	evs = s.Step(map[PlayerID]Input{picker.ID: {Yaw: float32(picker.Yaw), Buttons: BtnDrop}})
++	if ev, ok := findEvent(evs, EvDrop); !ok || ev.Weapon != "sparrow" {
++		t.Errorf("second EvDrop = %+v (ok=%v), want sparrow", ev, ok)
++	}
++	if picker.Loadout.Secondary != "" || picker.ActiveSlot != SlotBlade {
++		t.Errorf("after dropping pistol: secondary=%q slot=%d, want empty/blade", picker.Loadout.Secondary, picker.ActiveSlot)
++	}
++	if aw := s.ActiveWeapon(picker); aw == nil || aw.ID != "blade" {
++		t.Errorf("active after pistol drop = %+v, want blade", aw)
++	}
++}
++
++func TestAllGunsFireAndReload(t *testing.T) {
++	ids := make([]string, 0, len(testData(t).Weapons))
++	for id := range testData(t).Weapons {
++		ids = append(ids, id)
++	}
++	// Deterministic order.
++	for i := 0; i < len(ids); i++ {
++		for j := i + 1; j < len(ids); j++ {
++			if ids[j] < ids[i] {
++				ids[i], ids[j] = ids[j], ids[i]
++			}
++		}
++	}
++	for _, id := range ids {
++		t.Run(id, func(t *testing.T) {
++			s, _ := newArenaSim(t, nil)
++			r, w := startLive(t, s, 1, 1)
++			shooter, other := s.Player(r[0]), s.Player(w[0])
++			placePlayer(other, Vec3{X: 0, Z: 2500})
++			def := s.Data().Weapons[id]
++			inst := s.equipWeapon(shooter, id)
++			placePlayer(shooter, Vec3{X: -100})
++			shooter.Yaw, shooter.Pitch = -90, 0
++			if inst.Ammo != def.MagSize || inst.Reserve != def.ReserveMax {
++				t.Fatalf("initial ammo = %d/%d, want %d/%d", inst.Ammo, inst.Reserve, def.MagSize, def.ReserveMax)
++			}
++			if got := s.weaponMaxSpeed(shooter); got != def.MaxSpeed {
++				t.Errorf("weapon max speed = %v, want %v (data)", got, def.MaxSpeed)
++			}
++
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			ev, ok := findEvent(evs, EvShot)
++			if !ok || ev.Weapon != id || ev.Actor != r[0] {
++				t.Fatalf("EvShot = %+v (ok=%v), want weapon %s by %d", ev, ok, id, r[0])
++			}
++
++			if id == "blade" {
++				if inst.Ammo != 0 || inst.ShotsFired != 1 {
++					t.Errorf("blade ammo=%d shots=%d, want 0/1", inst.Ammo, inst.ShotsFired)
++				}
++				stepTicks(s, 1, nil)
++				evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnReload}})
++				if inst.Reloading || hasEvent(evs, EvReloadStart) || hasEvent(evs, EvReloadEnd) {
++					t.Errorf("blade must skip reload: %+v", evs)
++				}
++				return
++			}
++			if inst.Ammo != def.MagSize-1 || inst.ShotsFired != 1 {
++				t.Fatalf("after shot ammo=%d shots=%d, want %d/1", inst.Ammo, inst.ShotsFired, def.MagSize-1)
++			}
++			if inst.NextFireTick != s.Tick()+uint32(ticksFor(def.CycleTime)) {
++				t.Errorf("NextFireTick = %d, want %d", inst.NextFireTick, s.Tick()+uint32(ticksFor(def.CycleTime)))
++			}
++
++			// Reload completes exactly at reloadTime from the press tick.
++			stepTicks(s, 1, nil)
++			evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnReload}})
++			if !hasEvent(evs, EvReloadStart) || !inst.Reloading {
++				t.Fatalf("reload did not start: reloading=%v events=%+v", inst.Reloading, evs)
++			}
++			startTick := s.Tick()
++			rt := ticksFor(def.ReloadTime)
++			if inst.ReloadEndTick != startTick+uint32(rt) {
++				t.Fatalf("ReloadEndTick = %d, want %d", inst.ReloadEndTick, startTick+uint32(rt))
++			}
++			if early := stepTicks(s, rt-1, nil); hasEvent(early, EvReloadEnd) || !inst.Reloading {
++				t.Fatalf("reload ended early at tick %d (reloading=%v)", s.Tick(), inst.Reloading)
++			}
++			evs = stepTicks(s, 1, nil)
++			if !hasEvent(evs, EvReloadEnd) || inst.Reloading {
++				t.Fatalf("reload did not end at reloadTime: reloading=%v events=%+v", inst.Reloading, evs)
++			}
++			if inst.Ammo != def.MagSize || inst.Reserve != def.ReserveMax-1 {
++				t.Errorf("ammo after reload = %d/%d, want %d/%d", inst.Ammo, inst.Reserve, def.MagSize, def.ReserveMax-1)
++			}
++			if inst.ReloadEndTick != 0 {
++				t.Errorf("ReloadEndTick = %d after reload, want 0", inst.ReloadEndTick)
++			}
++		})
++	}
++}
++
++func TestFriendlyFireOff(t *testing.T) {
++	s, _ := newArenaSim(t, nil)
++	r, w := startLive(t, s, 2, 1)
++	shooter, friend, enemy := s.Player(r[0]), s.Player(r[1]), s.Player(w[0])
++	s.equipWeapon(shooter, "marauder")
++	placePlayer(shooter, Vec3{X: -100})
++	placePlayer(friend, Vec3{X: 200})
++	placePlayer(enemy, Vec3{X: 0, Z: 2500})
++	friend.Armor = 100
++
++	// Raider shoots Raider: no health or armor damage.
++	yaw, pitch := aimAngles(eyePos(shooter), chestPoint(friend.Move.Pos, 0))
++	evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: float32(yaw), Pitch: float32(pitch), Buttons: BtnFire}})
++	if !hasEvent(evs, EvShot) {
++		t.Fatalf("friendly shot emitted no EvShot")
++	}
++	if hasEvent(evs, EvDamage) || hasEvent(evs, EvKill) || hasEvent(evs, EvHitConfirm) {
++		t.Errorf("friendly fire produced damage events: %+v", evs)
++	}
++	if friend.Health != 100 || friend.Armor != 100 {
++		t.Errorf("friendly target health/armor = %d/%d, want 100/100", friend.Health, friend.Armor)
++	}
++
++	// Raider shoots Warden: armored chest takes 28 health / 4 armor at ~300 u.
++	placePlayer(enemy, Vec3{X: 200})
++	enemy.Armor = 100
++	stepTicks(s, 40, nil) // let recoil/fire inaccuracy settle
++	yaw, pitch = aimAngles(eyePos(shooter), chestPoint(enemy.Move.Pos, 0))
++	evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: float32(yaw), Pitch: float32(pitch), Buttons: BtnFire}})
++	if !hasEvent(evs, EvHitConfirm) || !hasEvent(evs, EvDamage) {
++		t.Fatalf("enemy shot missing EvHitConfirm/EvDamage: %+v", evs)
++	}
++	if enemy.Health != 72 || enemy.Armor != 96 {
++		t.Errorf("armored enemy health/armor = %d/%d, want 72/96", enemy.Health, enemy.Armor)
++	}
++}
+diff --git a/internal/game/history.go b/internal/game/history.go
+new file mode 100644
+index 0000000..ca51646
+--- /dev/null
++++ b/internal/game/history.go
+@@ -0,0 +1,84 @@
++package game
++
++const (
++	// HistoryTicks is the size of the per-tick position ring buffer.
++	HistoryTicks = 64
++	// LagCompMaxTicks caps rewinds at 200 ms (13 ticks at 64 Hz).
++	LagCompMaxTicks = 13
++)
++
++type historySample struct {
++	ID       PlayerID
++	Pos      Vec3
++	DuckFrac float64
++	Alive    bool
++}
++
++type historyFrame struct {
++	Tick    uint32
++	Valid   bool
++	Samples []historySample
++}
++
++// RecordHistory snapshots every player's feet position and crouch fraction
++// for tick now into the history ring. It is called at the end of each Step.
++func (s *Sim) RecordHistory(now uint32) {
++	ids := s.sortedIDs()
++	f := historyFrame{Tick: now, Valid: true, Samples: make([]historySample, 0, len(ids))}
++	for _, id := range ids {
++		p := s.players[id]
++		f.Samples = append(f.Samples, historySample{ID: id, Pos: p.Move.Pos, DuckFrac: p.Move.DuckFrac, Alive: p.Alive})
++	}
++	s.history[now%HistoryTicks] = f
++}
++
++// rewindSample returns the recorded feet position and crouch fraction for id
++// at viewTick, clamped to [now-LagCompMaxTicks, now]. Falls back to the nearest
++// recorded earlier frame, then to the player's current state.
++func (s *Sim) rewindSample(id PlayerID, viewTick, now uint32) (Vec3, float64) {
++	clamped := viewTick
++	if clamped > now {
++		clamped = now
++	}
++	if now > LagCompMaxTicks && clamped < now-LagCompMaxTicks {
++		clamped = now - LagCompMaxTicks
++	}
++	for _, f := range []*historyFrame{&s.history[clamped%HistoryTicks]} {
++		if f.Valid && f.Tick == clamped {
++			for _, sm := range f.Samples {
++				if sm.ID == id {
++					return sm.Pos, sm.DuckFrac
++				}
++			}
++		}
++	}
++	bestAge := ^uint32(0)
++	var best *historyFrame
++	for i := range s.history {
++		cand := &s.history[i]
++		if !cand.Valid || cand.Tick > clamped {
++			continue
++		}
++		if age := clamped - cand.Tick; age < bestAge {
++			bestAge, best = age, cand
++		}
++	}
++	if best != nil {
++		for _, sm := range best.Samples {
++			if sm.ID == id {
++				return sm.Pos, sm.DuckFrac
++			}
++		}
++	}
++	if p := s.players[id]; p != nil {
++		return p.Move.Pos, p.Move.DuckFrac
++	}
++	return Vec3{}, 0
++}
++
++// RewindPos returns player id's feet position at viewTick, clamped to the
++// 200 ms lag-compensation window [now-LagCompMaxTicks, now].
++func (s *Sim) RewindPos(id PlayerID, viewTick, now uint32) Vec3 {
++	pos, _ := s.rewindSample(id, viewTick, now)
++	return pos
++}
+diff --git a/internal/game/hitbox.go b/internal/game/hitbox.go
+new file mode 100644
+index 0000000..4cb1b51
+--- /dev/null
++++ b/internal/game/hitbox.go
+@@ -0,0 +1,105 @@
++package game
++
++import "math"
++
++// HitGroup identifies the body region a hitscan ray struck. The zero value is
++// the neutral chest group so an unset group never becomes a headshot.
++type HitGroup uint8
++
++const (
++	HitChest HitGroup = iota
++	HitHead
++	HitStomach
++	HitLeg
++)
++
++func (g HitGroup) String() string {
++	switch g {
++	case HitHead:
++		return "head"
++	case HitChest:
++		return "chest"
++	case HitStomach:
++		return "stomach"
++	case HitLeg:
++		return "legs"
++	}
++	return "unknown"
++}
++
++// Vertical hit-group bands as fractions of the hull height (72 standing /
++// 54 crouched): legs below 34%, stomach 34-50%, chest 50-83%, head top 17%.
++const (
++	hitLegTopFrac     = 0.34
++	hitStomachTopFrac = 0.50
++	hitHeadBottomFrac = 0.83
++)
++
++func hitGroupForY(y, feetY, height float64) HitGroup {
++	rel := y - feetY
++	switch {
++	case rel >= height*hitHeadBottomFrac:
++		return HitHead
++	case rel >= height*hitStomachTopFrac:
++		return HitChest
++	case rel >= height*hitLegTopFrac:
++		return HitStomach
++	default:
++		return HitLeg
++	}
++}
++
++// rayHull intersects a ray with a player's axis-aligned hull (feet center,
++// 32x32 footprint, height from duckFrac) and reports hit distance, body group
++// and whether it hit.
++func rayHull(origin, dir, feet Vec3, duckFrac float64) (float64, HitGroup, bool) {
++	if dir.Len() == 0 {
++		return 0, HitChest, false
++	}
++	dir = dir.Normalize()
++	h := HullHeight(duckFrac)
++	hw := PlayerHalfWidth
++	minP := Vec3{X: feet.X - hw, Y: feet.Y, Z: feet.Z - hw}
++	maxP := Vec3{X: feet.X + hw, Y: feet.Y + h, Z: feet.Z + hw}
++	tNear, tFar := math.Inf(-1), math.Inf(1)
++	for axis := 0; axis < 3; axis++ {
++		oo := axisVal(origin, axis)
++		dd := axisVal(dir, axis)
++		lo, hi := axisVal(minP, axis), axisVal(maxP, axis)
++		if math.Abs(dd) < 1e-12 {
++			if oo < lo || oo > hi {
++				return 0, HitChest, false
++			}
++			continue
++		}
++		t1, t2 := (lo-oo)/dd, (hi-oo)/dd
++		if t1 > t2 {
++			t1, t2 = t2, t1
++		}
++		if t1 > tNear {
++			tNear = t1
++		}
++		if t2 < tFar {
++			tFar = t2
++		}
++		if tNear > tFar {
++			return 0, HitChest, false
++		}
++	}
++	if tFar < 0 {
++		return 0, HitChest, false
++	}
++	t := tNear
++	if t < 0 {
++		t = 0
++	}
++	p := origin.Add(dir.Mul(t))
++	return t, hitGroupForY(p.Y, feet.Y, h), true
++}
++
++// HitGroupAt returns the hit group of a ray against a player hull at feet with
++// the given crouch fraction (0 standing, 1 fully crouched).
++func HitGroupAt(origin, dir, feet Vec3, duckFrac float64) (HitGroup, bool) {
++	_, g, ok := rayHull(origin, dir, feet, duckFrac)
++	return g, ok
++}
+diff --git a/internal/game/round.go b/internal/game/round.go
+index 8f07376..d6a6eda 100644
+--- a/internal/game/round.go
++++ b/internal/game/round.go
+@@ -3,20 +3,21 @@ package game
+ // startMatch resets scores and players and enters the first freeze period.
+ func (s *Sim) startMatch() []Event {
+ 	s.scoreRaiders, s.scoreWardens = 0, 0
+ 	s.lossStreak = [3]int{}
+ 	s.roundsPlayed = 0
+ 	s.swapped = false
+ 	s.roundWinner = 0
+ 	s.bombPlanted = false
+ 	s.exploding = false
+ 	s.Bomb = BombInfo{}
++	s.Drops = nil
+ 	for _, id := range s.sortedIDs() {
+ 		p := s.players[id]
+ 		s.resetPlayerFull(p)
+ 		p.Ready = false
+ 	}
+ 	s.assignCharge()
+ 	s.phase = PhaseFreeze
+ 	s.phaseTicks = 0
+ 	return []Event{{Type: EvRoundStart}}
+ }
+@@ -68,42 +69,50 @@ func (s *Sim) afterRoundEnd() []Event {
+ }
+ 
+ func (s *Sim) startNextRound() []Event {
+ 	s.resetRound()
+ 	s.phase = PhaseFreeze
+ 	s.phaseTicks = 0
+ 	return []Event{{Type: EvRoundStart}}
+ }
+ 
+ // resetRound respawns everyone at their team spawn. Survivors keep their
+-// weapons, remaining armor, grenades, kit and Charge; dead players fall back
+-// to the default pistol and blade. Ammo refill belongs to Task 8.
++// weapons, remaining armor, grenades, kit and Charge with full magazines and
++// reserve; dead players fall back to the default pistol and blade. Ammo refill
++// rebuilds every kept weapon runtime full.
+ func (s *Sim) resetRound() {
+ 	s.Bomb = BombInfo{}
+ 	s.bombPlanted = false
+ 	s.roundWinner = 0
+ 	s.exploding = false
++	s.Drops = nil
+ 	for _, id := range s.sortedIDs() {
+ 		p := s.players[id]
+ 		if !p.Alive {
+-			s.giveDefaultLoadout(p)
++			s.giveDefaultLoadout(p) // rebuilds fresh default weapons
+ 			p.Armor = 0
+ 			p.Helmet = false
++		} else {
++			s.rebuildWeapons(p) // survivors keep loadout, full mag/reserve
+ 		}
+ 		p.Alive = true
+ 		p.Health = 100
+ 		s.placeAtSpawn(p)
+ 		p.Pitch = 0
+-		if p.Loadout.Primary != "" {
++		p.prevButtons = 0
++		switch {
++		case p.Loadout.Primary != "":
+ 			p.ActiveSlot = SlotPrimary
+-		} else {
++		case p.Loadout.Secondary != "":
+ 			p.ActiveSlot = SlotSecondary
++		default:
++			p.ActiveSlot = SlotBlade
+ 		}
+ 	}
+ 	s.assignCharge()
+ }
+ 
+ // assignCharge gives the Charge to the surviving Raider carrier if there is
+ // one, otherwise to the lowest-ID living Raider.
+ func (s *Sim) assignCharge() {
+ 	var carrier PlayerID
+ 	for _, id := range s.sortedIDs() {
+@@ -144,39 +153,41 @@ func (s *Sim) halftimeReset() {
+ 		}
+ 	}
+ 	s.scoreRaiders, s.scoreWardens = s.scoreWardens, s.scoreRaiders
+ 	s.lossStreak = [3]int{}
+ 	s.swapped = true
+ 	s.reindexTeams()
+ 	s.Bomb = BombInfo{}
+ 	s.bombPlanted = false
+ 	s.roundWinner = 0
+ 	s.exploding = false
++	s.Drops = nil
+ 	for _, id := range s.sortedIDs() {
+ 		s.resetPlayerFull(s.players[id])
+ 	}
+ 	s.assignCharge()
+ }
+ 
+ // returnToLobby ends a finished match: teams are kept, scores and loadouts
+ // reset and everyone is unready so a rematch can start.
+ func (s *Sim) returnToLobby() {
+ 	s.phase = PhaseLobby
+ 	s.phaseTicks = 0
+ 	s.scoreRaiders, s.scoreWardens = 0, 0
+ 	s.lossStreak = [3]int{}
+ 	s.roundsPlayed = 0
+ 	s.swapped = false
+ 	s.roundWinner = 0
+ 	s.exploding = false
+ 	s.Bomb = BombInfo{}
+ 	s.bombPlanted = false
++	s.Drops = nil
+ 	s.reindexTeams()
+ 	for _, id := range s.sortedIDs() {
+ 		p := s.players[id]
+ 		s.resetPlayerFull(p)
+ 		p.Ready = false
+ 	}
+ }
+ 
+ // checkElimination ends a live round when a team is wiped. All Raiders dead
+ // only loses the round when the Charge is not planted.
+diff --git a/internal/game/sim.go b/internal/game/sim.go
+index 5b3c1ad..0a4a721 100644
+--- a/internal/game/sim.go
++++ b/internal/game/sim.go
+@@ -90,39 +90,41 @@ func DefaultMatchConfig() MatchConfig {
+ // Loadout is the carried equipment. HasBomb mirrors the Charge carrier flag.
+ type Loadout struct {
+ 	Primary   string
+ 	Secondary string
+ 	HasBlade  bool
+ 	DefuseKit bool
+ 	HasBomb   bool
+ 	Grenades  map[string]int
+ }
+ 
+-// Player is the authoritative per-player state. Task 8 adds weapon runtimes.
++// Player is the authoritative per-player state.
+ type Player struct {
+-	ID         PlayerID
+-	Name       string
+-	Team       Team
+-	Slot       int
+-	Connected  bool
+-	Ready      bool
+-	Host       bool
+-	Alive      bool
+-	Move       MoveState
+-	Yaw        float64
+-	Pitch      float64
+-	Health     int
+-	Armor      int
+-	Helmet     bool
+-	Money      int
+-	Loadout    Loadout
+-	ActiveSlot uint8
++	ID          PlayerID
++	Name        string
++	Team        Team
++	Slot        int
++	Connected   bool
++	Ready       bool
++	Host        bool
++	Alive       bool
++	Move        MoveState
++	Yaw         float64
++	Pitch       float64
++	Health      int
++	Armor       int
++	Helmet      bool
++	Money       int
++	Loadout     Loadout
++	ActiveSlot  uint8
++	Weapons     map[string]*WeaponInstance
++	prevButtons uint32
+ }
+ 
+ type EventType uint8
+ 
+ const (
+ 	EvShot EventType = iota
+ 	EvImpact
+ 	EvDryFire
+ 	EvReloadStart
+ 	EvReloadEnd
+@@ -147,36 +149,42 @@ const (
+ 	EvDefuseStart
+ 	EvDefused
+ 	EvBombPickup
+ 	EvBombDrop
+ 	EvRoundStart
+ 	EvRoundEnd
+ 	EvMatchEnd
+ 	EvBuy
+ 	EvSell
+ 	EvPickup
++	EvDrop
+ )
+ 
+-// Event flags.
++// Event flags. Bit 0 = headshot (FlagHeadshot); bits 1 and 2 are FlagSilenced
++// and FlagUnderhand in combat.go.
+ const FlagHeadshot uint8 = 1 << 0
+ 
+ // Event is one discrete simulation event. Value carries the team for
+-// round/match events, the money amount for buy/sell/kill, and damage for hits.
++// round/match events, the money amount for buy/sell/kill, damage for hits,
++// zoom level for EvZoom and 1/0 for the burst toggle on EvSwitch. Dir is the
++// aim direction of EvShot; Group is the body region of a player hit.
+ type Event struct {
+ 	Type   EventType
+ 	Actor  PlayerID
+ 	Target PlayerID
+ 	Pos    Vec3
+ 	Pos2   Vec3
+ 	Weapon string
+ 	Value  int32
+ 	Flags  uint8
++	Dir    Vec3
++	Group  HitGroup
+ }
+ 
+ var (
+ 	ErrNotEnoughMoney = errors.New("not enough money")
+ 	ErrBuyClosed      = errors.New("buy window closed")
+ 	ErrNotInBuyZone   = errors.New("not in own buy zone")
+ 	ErrNotAllowed     = errors.New("not allowed")
+ 	ErrAlreadyOwned   = errors.New("already owned")
+ 	ErrGrenadeLimit   = errors.New("grenade limit reached")
+ 	ErrNotOwned       = errors.New("not owned")
+@@ -242,20 +250,22 @@ type Sim struct {
+ 	scoreRaiders int
+ 	scoreWardens int
+ 	lossStreak   [3]int
+ 	roundsPlayed int
+ 	swapped      bool
+ 	roundWinner  Team
+ 	exploding    bool
+ 	Bomb         BombInfo
+ 	bombPlanted  bool // Charge was planted during the current round
+ 	pending      []Event
++	Drops        []DroppedWeapon
++	history      [HistoryTicks]historyFrame
+ }
+ 
+ func NewSim(w *World, data *GameData, cfg MatchConfig) *Sim {
+ 	def := DefaultMatchConfig()
+ 	if cfg.FirstTo != 5 && cfg.FirstTo != 8 && cfg.FirstTo != 13 {
+ 		cfg.FirstTo = def.FirstTo
+ 	}
+ 	for _, f := range []struct {
+ 		dst *float64
+ 		def float64
+@@ -370,20 +380,21 @@ func defaultPistol(team Team) string {
+ 	}
+ 	return "hush"
+ }
+ 
+ func (s *Sim) giveDefaultLoadout(p *Player) {
+ 	p.Loadout = Loadout{
+ 		Secondary: defaultPistol(p.Team),
+ 		HasBlade:  true,
+ 		Grenades:  map[string]int{},
+ 	}
++	s.rebuildWeapons(p)
+ }
+ 
+ func (s *Sim) placeAtSpawn(p *Player) {
+ 	p.Move = MoveState{OnGround: true}
+ 	if s.world == nil {
+ 		return
+ 	}
+ 	spawns := s.world.Map().Spawns[teamKey(p.Team)]
+ 	if len(spawns) == 0 {
+ 		return
+@@ -397,20 +408,21 @@ func (s *Sim) placeAtSpawn(p *Player) {
+ // start money, full health and team spawn.
+ func (s *Sim) resetPlayerFull(p *Player) {
+ 	s.giveDefaultLoadout(p)
+ 	p.Alive = true
+ 	p.Health = 100
+ 	p.Armor = 0
+ 	p.Helmet = false
+ 	p.Money = s.data.Economy.StartMoney
+ 	p.ActiveSlot = SlotSecondary
+ 	p.Pitch = 0
++	p.prevButtons = 0
+ 	s.placeAtSpawn(p)
+ }
+ 
+ // AddPlayer adds a player in the lobby, auto-balancing onto the smaller team.
+ // A valid team is honoured on ties or when that team is the smaller one; team
+ // 0 picks Raiders on a tie. Returns 0 when both teams are full (10 players).
+ func (s *Sim) AddPlayer(name string, team Team) PlayerID {
+ 	r, w := s.teamCounts()
+ 	if r+w >= maxPlayers {
+ 		return 0
+@@ -604,20 +616,21 @@ func (s *Sim) Step(inputs map[PlayerID]Input) []Event {
+ 		s.phaseTicks++
+ 		if s.phaseTicks >= ticksFor(s.cfg.RoundEndDelay) {
+ 			evs = append(evs, s.afterRoundEnd()...)
+ 		}
+ 	case PhaseMatchEnd:
+ 		s.phaseTicks++
+ 		if s.phaseTicks >= ticksFor(s.cfg.RoundEndDelay) {
+ 			s.returnToLobby()
+ 		}
+ 	}
++	s.RecordHistory(s.tick)
+ 	return evs
+ }
+ 
+ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
+ 	s.phaseTicks++
+ 	var evs []Event
+ 	ids := s.sortedIDs()
+ 	plantedThisTick := false
+ 
+ 	for _, id := range ids {
+@@ -635,21 +648,23 @@ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
+ 
+ 		// Dropped Charge: any living Raider holding Use nearby picks it up.
+ 		if s.Bomb.Phase == BombDropped && p.Team == TeamRaiders && held &&
+ 			p.Move.Pos.Distance(s.Bomb.Pos) <= BombPickupRange {
+ 			pos := s.Bomb.Pos
+ 			s.Bomb.Phase = BombCarried
+ 			s.Bomb.Carrier = p.ID
+ 			s.Bomb.Pos = Vec3{}
+ 			p.Loadout.HasBomb = true
+ 			evs = append(evs, Event{Type: EvBombPickup, Actor: p.ID, Pos: pos})
++			evs = append(evs, s.stepWeapon(p, in)...)
+ 			evs = append(evs, s.movePlayer(p, in)...)
++			p.prevButtons = in.Buttons
+ 			continue
+ 		}
+ 
+ 		// Planting: carrier holding Use inside a bombsite; movement is locked.
+ 		locked := false
+ 		if s.Bomb.Phase == BombCarried && s.Bomb.Carrier == p.ID && p.Team == TeamRaiders {
+ 			if held && s.bombsiteAt(p.Move.Pos) != "" {
+ 				if s.Bomb.PlantTicks == 0 {
+ 					s.Bomb.PlantTicks = 1
+ 					evs = append(evs, Event{Type: EvPlantStart, Actor: p.ID, Pos: p.Move.Pos})
+@@ -704,23 +719,26 @@ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
+ 					}
+ 				}
+ 				defusing = true
+ 			} else if s.Bomb.Defuser == p.ID {
+ 				s.Bomb.Defuser = 0
+ 				s.Bomb.DefuseTicks = 0
+ 			}
+ 		}
+ 
+ 		if locked || defusing {
++			p.prevButtons = in.Buttons
+ 			continue
+ 		}
++		evs = append(evs, s.stepWeapon(p, in)...)
+ 		evs = append(evs, s.movePlayer(p, in)...)
++		p.prevButtons = in.Buttons
+ 	}
+ 
+ 	// Planted Charge countdown and explosion.
+ 	if s.Bomb.Phase == BombPlanted && !plantedThisTick {
+ 		s.Bomb.TicksLeft--
+ 		if s.Bomb.TicksLeft <= 0 {
+ 			evs = append(evs, s.explodeBomb(ids)...)
+ 			return evs
+ 		}
+ 	}
+@@ -730,33 +748,43 @@ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
+ 		return evs
+ 	}
+ 	// Round timer only expires before a plant; once planted the Charge decides.
+ 	if s.Bomb.Phase != BombPlanted && s.phaseTicks >= ticksFor(s.cfg.Round) {
+ 		evs = append(evs, s.finishRound(TeamWardens)...)
+ 	}
+ 	return evs
+ }
+ 
+ func (s *Sim) weaponMaxSpeed(p *Player) float64 {
++	var def *WeaponDef
+ 	switch p.ActiveSlot {
+ 	case SlotPrimary:
+-		if w, ok := s.data.Weapons[p.Loadout.Primary]; ok {
+-			return w.MaxSpeed
++		if d, ok := s.data.Weapons[p.Loadout.Primary]; ok {
++			def = &d
+ 		}
+ 	case SlotSecondary:
+-		if w, ok := s.data.Weapons[p.Loadout.Secondary]; ok {
+-			return w.MaxSpeed
++		if d, ok := s.data.Weapons[p.Loadout.Secondary]; ok {
++			def = &d
+ 		}
+ 	case SlotBlade:
+-		return s.data.Weapons["blade"].MaxSpeed
++		if d, ok := s.data.Weapons["blade"]; ok {
++			def = &d
++		}
++	}
++	if def == nil {
++		return RunSpeed
++	}
++	speed := def.MaxSpeed
++	if w := s.ActiveWeapon(p); w != nil && w.Scoped {
++		speed *= ScopedSpeedFactor
+ 	}
+-	return RunSpeed
++	return speed
+ }
+ 
+ func (s *Sim) movePlayer(p *Player, in Input) []Event {
+ 	var evs []Event
+ 	me := StepMovement(s.world, &p.Move, in, s.weaponMaxSpeed(p), s.tick, TickDT)
+ 	for _, m := range me {
+ 		switch m.Type {
+ 		case MoveFootstep:
+ 			evs = append(evs, Event{Type: EvFootstep, Actor: p.ID, Pos: m.Pos})
+ 		case MoveLanded:
+@@ -819,13 +847,14 @@ func (s *Sim) ApplyDamage(target *Player, healthDmg, armorDmg int, attacker Play
+ 		target.Loadout.HasBomb = false
+ 	}
+ 	if s.Bomb.Defuser == target.ID {
+ 		s.Bomb.Defuser = 0
+ 		s.Bomb.DefuseTicks = 0
+ 	}
+ 	evs = append(evs, Event{
+ 		Type: EvKill, Actor: attacker, Target: target.ID, Pos: target.Move.Pos,
+ 		Weapon: weapon, Value: int32(reward), Flags: flags,
+ 	})
++	evs = append(evs, s.dropPrimaryOnDeath(target)...)
+ 	evs = append(evs, s.checkElimination()...)
+ 	return evs
+ }
+diff --git a/internal/game/weapon.go b/internal/game/weapon.go
+new file mode 100644
+index 0000000..8b32797
+--- /dev/null
++++ b/internal/game/weapon.go
+@@ -0,0 +1,782 @@
++package game
++
++import "math"
++
++// WeaponInstance is the per-weapon runtime carried by a player. Timers are
++// 64 Hz ticks; RecoilPitch/RecoilYaw are view-punch offsets in degrees
++// (positive pitch looks up).
++type WeaponInstance struct {
++	ID        string
++	Slot      uint8
++	Ammo      int
++	Reserve   int
++	Scoped    bool
++	ZoomLevel int
++	Silencer  bool
++
++	NextFireTick  uint32
++	ReloadEndTick uint32
++	DrawEndTick   uint32
++	LastFireTick  uint32
++	ShotsFired    int
++	Reloading     bool
++
++	ZoomEndTick    uint32
++	Burst          bool
++	BurstLeft      int
++	SprayIndex     int
++	FireInaccuracy float64
++	RecoilPitch    float64
++	RecoilYaw      float64
++	RecoilHeat     float64
++}
++
++// DroppedWeapon is a weapon lying on the ground (value copy of its runtime).
++type DroppedWeapon struct {
++	Instance WeaponInstance
++	Pos      Vec3
++}
++
++const (
++	// InaccuracyUnitRadians is the Source/CS:GO accuracy-penalty unit: the
++	// spread cone half-angle is atan(inaccuracy * 0.0005).
++	InaccuracyUnitRadians = 0.0005
++	// ScopedSpeedFactor slows movement while zoomed.
++	// shortcut: weapons.json has no scoped speed field, so scoped speed is
++	// maxSpeed * 0.75; upgrade if the importer adds a real scoped speed.
++	ScopedSpeedFactor = 0.75
++	// WeaponPickupRange is how close a living player must be to a drop.
++	WeaponPickupRange = 64.0
++
++	burstRounds                 = 3
++	fireInaccuracyRecoveryTicks = 24.0 // 0.375 s exponential decay
++	sprayResetTicks             = 32   // 0.5 s without firing resets the spray
++	recoilRecoveryDelayTicks    = 26   // 0.4 s before recoil recovers
++	RecoilRecoveryScale         = 0.1  // degrees per tick per rate unit
++	RecoilPitchScale            = 0.02 // degrees per shot per recoil magnitude unit
++	RecoilYawScale              = 0.005
++)
++
++func newWeaponInstance(def *WeaponDef, slot uint8) *WeaponInstance {
++	return &WeaponInstance{
++		ID: def.ID, Slot: slot, Ammo: def.MagSize, Reserve: def.ReserveMax, Silencer: def.Silencer,
++	}
++}
++
++func slotForDef(def *WeaponDef) uint8 {
++	switch def.Slot {
++	case "primary":
++		return SlotPrimary
++	case "secondary":
++		return SlotSecondary
++	default:
++		return SlotBlade
++	}
++}
++
++func hasFireMode(def *WeaponDef, mode string) bool {
++	for _, m := range def.FireModes {
++		if m == mode {
++			return true
++		}
++	}
++	return false
++}
++
++func isMeleeWeapon(def *WeaponDef) bool {
++	if def == nil {
++		return false
++	}
++	return def.Slot == "melee" || hasFireMode(def, "melee")
++}
++
++func isBoltWeapon(def *WeaponDef) bool { return hasFireMode(def, "bolt-action") }
++
++func (s *Sim) ensureWeapon(p *Player, id string, slot uint8) *WeaponInstance {
++	if p == nil || id == "" || s.data == nil {
++		return nil
++	}
++	if p.Weapons == nil {
++		p.Weapons = map[string]*WeaponInstance{}
++	}
++	if w, ok := p.Weapons[id]; ok && w != nil {
++		return w
++	}
++	def, ok := s.data.Weapons[id]
++	if !ok {
++		return nil
++	}
++	w := newWeaponInstance(&def, slot)
++	p.Weapons[id] = w
++	return w
++}
++
++// installWeapon stores a fresh full-ammo instance for id in p.Weapons.
++func (s *Sim) installWeapon(p *Player, id string, slot uint8) *WeaponInstance {
++	if p == nil || s.data == nil {
++		return nil
++	}
++	def, ok := s.data.Weapons[id]
++	if !ok {
++		return nil
++	}
++	if p.Weapons == nil {
++		p.Weapons = map[string]*WeaponInstance{}
++	}
++	w := newWeaponInstance(&def, slot)
++	p.Weapons[id] = w
++	return w
++}
++
++// rebuildWeapons replaces every runtime with a fresh full-ammo instance for
++// each weapon in the current loadout.
++func (s *Sim) rebuildWeapons(p *Player) {
++	p.Weapons = map[string]*WeaponInstance{}
++	if s.data == nil {
++		return
++	}
++	add := func(id string, slot uint8) {
++		if id == "" {
++			return
++		}
++		def, ok := s.data.Weapons[id]
++		if !ok {
++			return
++		}
++		p.Weapons[id] = newWeaponInstance(&def, slot)
++	}
++	add(p.Loadout.Primary, SlotPrimary)
++	add(p.Loadout.Secondary, SlotSecondary)
++	if p.Loadout.HasBlade {
++		add("blade", SlotBlade)
++	}
++}
++
++// equipWeapon hands p a full weapon in the loadout slot defined by the data.
++func (s *Sim) equipWeapon(p *Player, id string) *WeaponInstance {
++	if p == nil || s.data == nil {
++		return nil
++	}
++	def, ok := s.data.Weapons[id]
++	if !ok {
++		return nil
++	}
++	if p.Weapons == nil {
++		p.Weapons = map[string]*WeaponInstance{}
++	}
++	slot := slotForDef(&def)
++	switch slot {
++	case SlotPrimary:
++		if old := p.Loadout.Primary; old != "" && old != id {
++			delete(p.Weapons, old)
++		}
++		p.Loadout.Primary = id
++	case SlotSecondary:
++		if old := p.Loadout.Secondary; old != "" && old != id {
++			delete(p.Weapons, old)
++		}
++		p.Loadout.Secondary = id
++	case SlotBlade:
++		p.Loadout.HasBlade = true
++	}
++	w := newWeaponInstance(&def, slot)
++	p.Weapons[id] = w
++	p.ActiveSlot = slot
++	return w
++}
++
++// ActiveWeapon returns the runtime for the player's selected slot, creating a
++// full-ammo instance if the loadout weapon has none yet.
++func (s *Sim) ActiveWeapon(p *Player) *WeaponInstance {
++	if p == nil {
++		return nil
++	}
++	var id string
++	switch p.ActiveSlot {
++	case SlotPrimary:
++		id = p.Loadout.Primary
++	case SlotSecondary:
++		id = p.Loadout.Secondary
++	case SlotBlade:
++		if p.Loadout.HasBlade {
++			id = "blade"
++		}
++	default:
++		return nil
++	}
++	if id == "" {
++		return nil
++	}
++	return s.ensureWeapon(p, id, p.ActiveSlot)
++}
++
++// WeaponDefFor returns the static definition backing a weapon runtime.
++func (s *Sim) WeaponDefFor(w *WeaponInstance) *WeaponDef {
++	if w == nil || s.data == nil {
++		return nil
++	}
++	def, ok := s.data.Weapons[w.ID]
++	if !ok {
++		return nil
++	}
++	return &def
++}
++
++// inaccuracyToRadians converts weapon inaccuracy units to a spread cone
++// half-angle in radians.
++func inaccuracyToRadians(units float64) float64 {
++	if units < 0 {
++		units = 0
++	}
++	return math.Atan(units * InaccuracyUnitRadians)
++}
++
++// CurrentInaccuracy returns the weapon's inaccuracy in data units: crouch or
++// stand base, movement (or air jump) penalty and decaying fire penalty.
++func CurrentInaccuracy(def WeaponDef, st *MoveState, duckFrac float64, w *WeaponInstance, sinceFireTicks uint32) float64 {
++	duck := clampF(duckFrac, 0, 1)
++	base := def.Inaccuracy.Crouch + (def.Inaccuracy.Stand-def.Inaccuracy.Crouch)*(1-duck)
++	if st != nil {
++		if !st.OnGround {
++			// shortcut: jumpInitial/land penalties need jump/land timing that
++			// this signature does not carry; air adds the jump penalty.
++			base += def.Inaccuracy.Jump
++		} else if def.MaxSpeed > 0 {
++			speedFrac := clampF(st.Vel.Len2D()/def.MaxSpeed, 0, 1)
++			base += def.Inaccuracy.Move * speedFrac
++		}
++	}
++	if w != nil && w.FireInaccuracy > 0 {
++		base += w.FireInaccuracy * math.Exp(-float64(sinceFireTicks)/fireInaccuracyRecoveryTicks)
++	}
++	return base
++}
++
++func dirFromAngles(yawDeg, pitchDeg float64) Vec3 {
++	fwd := ForwardFromYaw(yawDeg)
++	pr := pitchDeg * math.Pi / 180
++	cp := math.Cos(pr)
++	return Vec3{X: fwd.X * cp, Y: math.Sin(pr), Z: fwd.Z * cp}.Normalize()
++}
++
++func hashString64(str string) uint64 {
++	h := uint64(14695981039346656037)
++	for i := 0; i < len(str); i++ {
++		h ^= uint64(str[i])
++		h *= 1099511628211
++	}
++	return h
++}
++
++func splitmix64(x uint64) uint64 {
++	x += 0x9e3779b97f4a7c15
++	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
++	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
++	return x ^ (x >> 31)
++}
++
++// shotRand returns a deterministic uniform [0,1) value from the sim seed,
++// player, weapon, shot counter and salt.
++func (s *Sim) shotRand(p *Player, w *WeaponInstance, shotNo int, salt uint64) float64 {
++	h := uint64(s.cfg.Seed)
++	h = splitmix64(h ^ (uint64(p.ID) * 0x9e3779b97f4a7c15))
++	h = splitmix64(h ^ hashString64(w.ID))
++	h = splitmix64(h ^ (uint64(shotNo+1) * 0x100000001b3))
++	h = splitmix64(h ^ salt)
++	return float64(h>>11) / float64(1<<53)
++}
++
++// fireMode returns the active fire mode for a weapon, honouring the burst
++// toggle ("burst" when toggled, otherwise the first non-burst data mode).
++func (s *Sim) fireMode(def *WeaponDef, w *WeaponInstance) string {
++	if w.Burst && hasFireMode(def, "burst") {
++		return "burst"
++	}
++	for _, m := range def.FireModes {
++		if m == "burst" {
++			continue
++		}
++		return m
++	}
++	return "semi-auto"
++}
++
++var recoilYawPattern = [...]float64{1, -0.6, 1.2, -0.8, 1.0, -0.7}
++
++func (s *Sim) applyRecoil(p *Player, def *WeaponDef, w *WeaponInstance, shotIdx int) {
++	r := def.Recoil
++	curve := 0.55 + 0.05*float64(min(shotIdx, 6))
++	if shotIdx > 6 {
++		curve = math.Max(0.25, curve*math.Pow(0.85, float64(shotIdx-6)))
++	}
++	jitter := (s.shotRand(p, w, shotIdx, 3) - 0.5) * 2 * r.MagnitudeVariance * 0.01
++	w.RecoilPitch += r.Magnitude*RecoilPitchScale*curve + jitter
++	if shotIdx >= 5 {
++		k := shotIdx - 5
++		yaw := r.AngleVariance * RecoilYawScale * recoilYawPattern[k%len(recoilYawPattern)]
++		yaw += (s.shotRand(p, w, shotIdx, 4) - 0.5) * 2 * r.AngleVariance * 0.0005
++		w.RecoilYaw += yaw
++	}
++	w.RecoilHeat = clampF(w.RecoilHeat+r.HeatPerShot, 0, 1)
++}
++
++func (s *Sim) updateWeaponTimers(p *Player, w *WeaponInstance) []Event {
++	def := s.WeaponDefFor(w)
++	if def == nil {
++		return nil
++	}
++	var evs []Event
++	if w.Reloading && s.tick >= w.ReloadEndTick {
++		need := def.MagSize - w.Ammo
++		if need > 0 && w.Reserve > 0 {
++			take := min(need, w.Reserve)
++			w.Ammo += take
++			w.Reserve -= take
++		}
++		w.Reloading = false
++		w.ReloadEndTick = 0
++		evs = append(evs, Event{Type: EvReloadEnd, Actor: p.ID, Pos: p.Move.Pos, Weapon: w.ID})
++	}
++	if w.LastFireTick > 0 {
++		since := s.tick - w.LastFireTick
++		if since > recoilRecoveryDelayTicks {
++			rate := def.Recoil.RecoveryStand
++			if p.Move.DuckFrac > 0.5 {
++				rate = def.Recoil.RecoveryCrouch
++			}
++			if rate <= 0 {
++				rate = def.Recoil.RecoveryStand
++			}
++			if step := rate * RecoilRecoveryScale; step > 0 {
++				w.RecoilPitch = approachF(w.RecoilPitch, 0, step)
++				w.RecoilYaw = approachF(w.RecoilYaw, 0, step)
++			}
++			w.RecoilHeat = approachF(w.RecoilHeat, 0, def.Recoil.HeatPerShot*RecoilRecoveryScale)
++		}
++	}
++	return evs
++}
++
++func (s *Sim) selectSlot(p *Player, slot uint8) []Event {
++	if slot < SlotPrimary || slot > SlotCharge || slot == p.ActiveSlot {
++		return nil
++	}
++	var id string
++	switch slot {
++	case SlotPrimary:
++		id = p.Loadout.Primary
++	case SlotSecondary:
++		id = p.Loadout.Secondary
++	case SlotBlade:
++		if p.Loadout.HasBlade {
++			id = "blade"
++		}
++	case SlotGrenade:
++		return nil // Task 9 owns grenade runtime
++	case SlotCharge:
++		if p.Loadout.HasBomb {
++			id = "charge"
++		}
++	}
++	if id == "" {
++		return nil
++	}
++	if old := s.ActiveWeapon(p); old != nil {
++		old.Reloading = false
++		old.ReloadEndTick = 0
++		old.Scoped = false
++		old.ZoomLevel = 0
++		old.ZoomEndTick = 0
++		old.BurstLeft = 0
++	}
++	p.ActiveSlot = slot
++	if slot != SlotCharge {
++		if w := s.ensureWeapon(p, id, slot); w != nil {
++			w.Scoped = false
++			w.ZoomLevel = 0
++			w.ZoomEndTick = 0
++			w.BurstLeft = 0
++			if def := s.WeaponDefFor(w); def != nil {
++				w.DrawEndTick = s.tick + uint32(ticksFor(def.DrawTime))
++			}
++		}
++	}
++	return []Event{{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: id}}
++}
++
++func (s *Sim) handleAlt(p *Player, def *WeaponDef, w *WeaponInstance) []Event {
++	switch {
++	case def.Silencer:
++		w.Silencer = !w.Silencer
++		var flags uint8
++		if w.Silencer {
++			flags = FlagSilenced
++		}
++		return []Event{{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: w.ID, Flags: flags}}
++	case len(def.Zoom) > 0:
++		if s.tick < w.DrawEndTick || w.Reloading {
++			return nil
++		}
++		if isBoltWeapon(def) && s.tick < w.NextFireTick {
++			return nil
++		}
++		if w.Scoped {
++			if w.ZoomLevel < len(def.Zoom) {
++				w.ZoomLevel++
++			} else {
++				w.ZoomLevel = 0
++				w.Scoped = false
++			}
++		} else {
++			w.ZoomLevel = 1
++			w.Scoped = true
++		}
++		if w.Scoped {
++			w.ZoomEndTick = s.tick + uint32(ticksFor(def.Zoom[w.ZoomLevel-1].Time))
++		} else {
++			w.ZoomEndTick = 0
++		}
++		return []Event{{Type: EvZoom, Actor: p.ID, Pos: p.Move.Pos, Weapon: w.ID, Value: int32(w.ZoomLevel)}}
++	case hasFireMode(def, "burst"):
++		w.Burst = !w.Burst
++		w.BurstLeft = 0
++		v := int32(0)
++		if w.Burst {
++			v = 1
++		}
++		return []Event{{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: w.ID, Value: v}}
++	}
++	return nil
++}
++
++func (s *Sim) startReload(p *Player, def *WeaponDef, w *WeaponInstance) ([]Event, bool) {
++	if isMeleeWeapon(def) || def.MagSize <= 0 || w.Reloading {
++		return nil, false
++	}
++	if s.tick < w.DrawEndTick || w.Ammo >= def.MagSize || w.Reserve <= 0 {
++		return nil, false
++	}
++	if w.Scoped {
++		w.Scoped = false
++		w.ZoomLevel = 0
++		w.ZoomEndTick = 0
++	}
++	w.BurstLeft = 0
++	w.Reloading = true
++	w.ReloadEndTick = s.tick + uint32(ticksFor(def.ReloadTime))
++	return []Event{{Type: EvReloadStart, Actor: p.ID, Pos: p.Move.Pos, Weapon: w.ID}}, true
++}
++
++func (s *Sim) handleFire(p *Player, in Input, def *WeaponDef, w *WeaponInstance) []Event {
++	if s.tick < w.DrawEndTick || w.Reloading || s.tick < w.NextFireTick {
++		return nil
++	}
++	held := in.Buttons&BtnFire != 0
++	pressed := held && p.prevButtons&BtnFire == 0
++	if w.BurstLeft == 0 {
++		mode := s.fireMode(def, w)
++		switch mode {
++		case "full-auto":
++			if !held {
++				return nil
++			}
++		case "burst":
++			if !pressed {
++				return nil
++			}
++			w.BurstLeft = burstRounds
++		default: // semi-auto, bolt-action, melee
++			if !pressed {
++				return nil
++			}
++		}
++	}
++	if !isMeleeWeapon(def) && w.Ammo <= 0 {
++		w.BurstLeft = 0
++		w.NextFireTick = s.tick + uint32(ticksFor(def.CycleTime))
++		return []Event{{Type: EvDryFire, Actor: p.ID, Pos: p.Move.Pos, Weapon: w.ID}}
++	}
++	evs := s.fireShot(p, in, def, w)
++	if w.BurstLeft > 0 {
++		w.BurstLeft--
++	}
++	return evs
++}
++
++func (s *Sim) fireShot(p *Player, in Input, def *WeaponDef, w *WeaponInstance) []Event {
++	var evs []Event
++	origin := p.Move.Pos.Add(Vec3{Y: EyeHeight(p.Move.DuckFrac)})
++	shotNo := w.ShotsFired
++
++	sinceFire := ^uint32(0)
++	if w.LastFireTick > 0 {
++		sinceFire = s.tick - w.LastFireTick
++	}
++	if w.SprayIndex == 0 || sinceFire > sprayResetTicks {
++		w.FireInaccuracy = 0
++		w.SprayIndex = 0
++		if sinceFire > sprayResetTicks {
++			w.RecoilHeat = 0
++		}
++	}
++
++	melee := isMeleeWeapon(def)
++	inacc := CurrentInaccuracy(*def, &p.Move, p.Move.DuckFrac, w, sinceFire)
++	if melee {
++		inacc = 0
++	}
++	yawEff := p.Yaw + w.RecoilYaw
++	pitchEff := clampF(p.Pitch+w.RecoilPitch, -89, 89)
++	dir := dirFromAngles(yawEff, pitchEff)
++	if cone := inaccuracyToRadians(inacc); cone > 0 {
++		ang := 2 * math.Pi * s.shotRand(p, w, shotNo, 1)
++		rad := math.Sqrt(s.shotRand(p, w, shotNo, 2)) * cone
++		right := RightFromYaw(yawEff)
++		up := right.Cross(dir)
++		dir = dir.Add(right.Mul(math.Tan(rad) * math.Cos(ang))).Add(up.Mul(math.Tan(rad) * math.Sin(ang))).Normalize()
++	}
++
++	maxDist := def.Range
++	if melee {
++		maxDist = MeleeRange
++	}
++	if maxDist <= 0 {
++		maxDist = 8192
++	}
++	hasView := in.Tick != 0
++	res := s.traceHitscan(p, def, origin, dir, maxDist, in.Tick, hasView)
++
++	for _, im := range res.Impacts {
++		evs = append(evs, Event{Type: EvImpact, Actor: p.ID, Pos: im.Point, Pos2: im.Normal, Weapon: w.ID})
++	}
++
++	var flags uint8
++	if def.Silencer && w.Silencer {
++		flags |= FlagSilenced
++	}
++	if res.Target != nil && res.Group == HitHead {
++		flags |= FlagHeadshot
++	}
++	shot := Event{
++		Type: EvShot, Actor: p.ID, Target: 0, Pos: origin, Pos2: res.HitPoint, Dir: dir,
++		Weapon: w.ID, Flags: flags, Group: res.Group,
++	}
++	if res.Target != nil {
++		healthDmg, armorDmg := ComputeDamage(*def, res.Group, res.Distance, res.Target.Armor, res.Target.Helmet)
++		healthDmg, armorDmg = scaleDamageForLayers(healthDmg, armorDmg, res.Layers)
++		shot.Target = res.Target.ID
++		shot.Value = int32(healthDmg)
++		evs = append(evs, shot)
++		dmgEvs := s.ApplyDamage(res.Target, healthDmg, armorDmg, p.ID, w.ID, res.Group == HitHead)
++		if len(dmgEvs) > 0 {
++			evs = append(evs, Event{
++				Type: EvHitConfirm, Actor: p.ID, Target: res.Target.ID, Pos: res.HitPoint,
++				Weapon: w.ID, Value: int32(healthDmg), Flags: flags, Group: res.Group,
++			})
++			evs = append(evs, dmgEvs...)
++		}
++	} else {
++		evs = append(evs, shot)
++	}
++
++	if !melee {
++		w.Ammo--
++	}
++	w.ShotsFired++
++	w.LastFireTick = s.tick
++	w.NextFireTick = s.tick + uint32(ticksFor(def.CycleTime))
++	if !melee {
++		s.applyRecoil(p, def, w, w.SprayIndex)
++		w.SprayIndex++
++		w.FireInaccuracy += def.Inaccuracy.Fire
++	}
++	if w.Scoped {
++		w.Scoped = false
++		w.ZoomLevel = 0
++		w.ZoomEndTick = 0
++		evs = append(evs, Event{Type: EvZoom, Actor: p.ID, Pos: p.Move.Pos, Weapon: w.ID})
++	}
++	return evs
++}
++
++func (s *Sim) appendDrop(w *WeaponInstance, slot uint8, pos Vec3) {
++	cp := *w
++	cp.Slot = slot
++	cp.Reloading = false
++	cp.ReloadEndTick = 0
++	cp.Scoped = false
++	cp.ZoomLevel = 0
++	cp.ZoomEndTick = 0
++	cp.BurstLeft = 0
++	s.Drops = append(s.Drops, DroppedWeapon{Instance: cp, Pos: pos})
++}
++
++// dropPrimaryOnDeath removes and drops a dead player's primary with its
++// carried ammo.
++func (s *Sim) dropPrimaryOnDeath(p *Player) []Event {
++	id := p.Loadout.Primary
++	if id == "" {
++		return nil
++	}
++	w := p.Weapons[id]
++	if w == nil {
++		w = s.ensureWeapon(p, id, SlotPrimary)
++	}
++	p.Loadout.Primary = ""
++	if w != nil {
++		s.appendDrop(w, SlotPrimary, p.Move.Pos)
++	}
++	delete(p.Weapons, id)
++	if w == nil {
++		return nil
++	}
++	return []Event{{Type: EvDrop, Actor: p.ID, Pos: p.Move.Pos, Weapon: id}}
++}
++
++// dropActiveWeapon drops the active primary or secondary and swaps to the next
++// available weapon (pistol, else blade).
++func (s *Sim) dropActiveWeapon(p *Player) []Event {
++	var id string
++	var slot uint8
++	switch p.ActiveSlot {
++	case SlotPrimary:
++		id, slot = p.Loadout.Primary, SlotPrimary
++	case SlotSecondary:
++		id, slot = p.Loadout.Secondary, SlotSecondary
++	default:
++		return nil
++	}
++	if id == "" {
++		return nil
++	}
++	w := p.Weapons[id]
++	if w == nil {
++		w = s.ensureWeapon(p, id, slot)
++	}
++	if slot == SlotPrimary {
++		p.Loadout.Primary = ""
++	} else {
++		p.Loadout.Secondary = ""
++	}
++	if w != nil {
++		s.appendDrop(w, slot, p.Move.Pos)
++	}
++	delete(p.Weapons, id)
++	if slot == SlotPrimary && p.Loadout.Secondary != "" {
++		p.ActiveSlot = SlotSecondary
++	} else if p.Loadout.HasBlade {
++		p.ActiveSlot = SlotBlade
++	} else {
++		p.ActiveSlot = 0
++	}
++	evs := []Event{{Type: EvDrop, Actor: p.ID, Pos: p.Move.Pos, Weapon: id}}
++	if nw := s.ActiveWeapon(p); nw != nil {
++		if def := s.WeaponDefFor(nw); def != nil {
++			nw.DrawEndTick = s.tick + uint32(ticksFor(def.DrawTime))
++			evs = append(evs, Event{Type: EvSwitch, Actor: p.ID, Pos: p.Move.Pos, Weapon: nw.ID})
++		}
++	}
++	return evs
++}
++
++func (s *Sim) canPickupSlot(p *Player, slot uint8) bool {
++	switch slot {
++	case SlotPrimary:
++		return p.Loadout.Primary == ""
++	case SlotSecondary:
++		return p.Loadout.Secondary == "" || p.Loadout.Secondary == defaultPistol(p.Team)
++	}
++	return false
++}
++
++func (s *Sim) tryPickupWeapon(p *Player) []Event {
++	best := -1
++	bestDist := WeaponPickupRange + 1e-9
++	for i := range s.Drops {
++		d := &s.Drops[i]
++		if !s.canPickupSlot(p, d.Instance.Slot) {
++			continue
++		}
++		if _, ok := s.data.Weapons[d.Instance.ID]; !ok {
++			continue
++		}
++		dist := p.Move.Pos.Distance(d.Pos)
++		if dist <= WeaponPickupRange && dist < bestDist {
++			best, bestDist = i, dist
++		}
++	}
++	if best < 0 {
++		return nil
++	}
++	d := s.Drops[best]
++	s.Drops = append(s.Drops[:best], s.Drops[best+1:]...)
++	inst := d.Instance
++	def := s.data.Weapons[inst.ID]
++	var oldID string
++	switch inst.Slot {
++	case SlotPrimary:
++		oldID = p.Loadout.Primary
++		p.Loadout.Primary = inst.ID
++	case SlotSecondary:
++		oldID = p.Loadout.Secondary
++		p.Loadout.Secondary = inst.ID
++	default:
++		return nil
++	}
++	if oldID != "" {
++		delete(p.Weapons, oldID)
++	}
++	if p.Weapons == nil {
++		p.Weapons = map[string]*WeaponInstance{}
++	}
++	inst.Scoped = false
++	inst.ZoomLevel = 0
++	inst.ZoomEndTick = 0
++	inst.Reloading = false
++	inst.ReloadEndTick = 0
++	inst.BurstLeft = 0
++	inst.DrawEndTick = s.tick + uint32(ticksFor(def.DrawTime))
++	p.Weapons[inst.ID] = &inst
++	p.ActiveSlot = inst.Slot
++	return []Event{{Type: EvPickup, Actor: p.ID, Pos: d.Pos, Weapon: inst.ID}}
++}
++
++// stepWeapon runs timers, slot selection, pickup, drop, alt toggles, reload
++// and firing for one living player tick.
++func (s *Sim) stepWeapon(p *Player, in Input) []Event {
++	var evs []Event
++	if w := s.ActiveWeapon(p); w != nil {
++		evs = append(evs, s.updateWeaponTimers(p, w)...)
++	}
++	if in.Slot >= SlotPrimary && in.Slot <= SlotCharge {
++		evs = append(evs, s.selectSlot(p, in.Slot)...)
++	}
++	if in.Buttons&BtnUse != 0 {
++		evs = append(evs, s.tryPickupWeapon(p)...)
++	}
++	w := s.ActiveWeapon(p)
++	if w == nil {
++		return evs
++	}
++	def := s.WeaponDefFor(w)
++	if def == nil {
++		return evs
++	}
++	alt := in.Buttons&BtnAlt != 0 && p.prevButtons&BtnAlt == 0
++	reloadPress := in.Buttons&BtnReload != 0 && p.prevButtons&BtnReload == 0
++	dropPress := in.Buttons&BtnDrop != 0 && p.prevButtons&BtnDrop == 0
++	if dropPress {
++		evs = append(evs, s.dropActiveWeapon(p)...)
++		return evs
++	}
++	if alt {
++		evs = append(evs, s.handleAlt(p, def, w)...)
++	}
++	if reloadPress {
++		if revs, ok := s.startReload(p, def, w); ok {
++			evs = append(evs, revs...)
++		}
++	}
++	evs = append(evs, s.handleFire(p, in, def, w)...)
++	return evs
++}
+diff --git a/internal/game/weapon_test.go b/internal/game/weapon_test.go
+new file mode 100644
+index 0000000..7428185
+--- /dev/null
++++ b/internal/game/weapon_test.go
+@@ -0,0 +1,635 @@
++package game
++
++import (
++	"math"
++	"sort"
++	"testing"
++)
++
++func TestFireRateAmmoAndReload(t *testing.T) {
++	t.Run("marauder auto rate ammo dry fire reload and cancel", func(t *testing.T) {
++		s, _ := newArenaSim(t, nil)
++		r, w := startLive(t, s, 1, 1)
++		shooter, other := s.Player(r[0]), s.Player(w[0])
++		placePlayer(other, Vec3{X: 0, Z: 2500})
++		def := s.Data().Weapons["marauder"]
++		inst := s.equipWeapon(shooter, "marauder")
++		placePlayer(shooter, Vec3{X: -100})
++		shooter.Yaw, shooter.Pitch = -90, 0
++		cyc := uint32(ticksFor(def.CycleTime))
++
++		// Hold fire for 1 s: shots spaced by the fire cycle, at most 10.
++		var shotTicks []uint32
++		for i := 0; i < TickRate; i++ {
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			for _, e := range evs {
++				if e.Type == EvShot {
++					shotTicks = append(shotTicks, s.Tick())
++				}
++			}
++		}
++		if len(shotTicks) > 10 || len(shotTicks) < 9 {
++			t.Fatalf("shots in 1 s = %d, want 9 or 10", len(shotTicks))
++		}
++		if cyc < uint32(ticksFor(0.1)) {
++			t.Fatalf("cycle ticks = %d, want >= %d (0.1 s)", cyc, ticksFor(0.1))
++		}
++		for i := 1; i < len(shotTicks); i++ {
++			if d := shotTicks[i] - shotTicks[i-1]; d != cyc {
++				t.Errorf("shot spacing = %d ticks, want %d", d, cyc)
++			}
++		}
++		if inst.Ammo != def.MagSize-len(shotTicks) {
++			t.Errorf("ammo after 1 s = %d, want %d", inst.Ammo, def.MagSize-len(shotTicks))
++		}
++
++		// Keep holding until the magazine is empty, then expect EvDryFire.
++		totalShots := len(shotTicks)
++		drySeen := false
++		for i := 0; i < 400 && !drySeen; i++ {
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			for _, e := range evs {
++				switch e.Type {
++				case EvShot:
++					totalShots++
++				case EvDryFire:
++					drySeen = true
++				}
++			}
++		}
++		if totalShots != def.MagSize || !drySeen || inst.Ammo != 0 || inst.ShotsFired != def.MagSize {
++			t.Fatalf("drain: shots=%d dry=%v ammo=%d fired=%d, want %d/true/0/%d",
++				totalShots, drySeen, inst.Ammo, inst.ShotsFired, def.MagSize, def.MagSize)
++		}
++		for i := 0; i < 20; i++ {
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			if hasEvent(evs, EvShot) {
++				t.Fatalf("fired with an empty magazine")
++			}
++		}
++
++		// R starts reload; firing is blocked while reloading; completes at reloadTime.
++		stepTicks(s, 1, nil)
++		evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnReload}})
++		if !hasEvent(evs, EvReloadStart) || !inst.Reloading {
++			t.Fatalf("reload did not start: %+v", evs)
++		}
++		reloadTick := s.Tick()
++		rt := ticksFor(def.ReloadTime)
++		if inst.ReloadEndTick != reloadTick+uint32(rt) {
++			t.Fatalf("ReloadEndTick = %d, want %d", inst.ReloadEndTick, reloadTick+uint32(rt))
++		}
++		for i := 0; i < 100; i++ {
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			if hasEvent(evs, EvShot) {
++				t.Fatalf("fired during reload at tick %d", s.Tick())
++			}
++		}
++		if !inst.Reloading || inst.Ammo != 0 {
++			t.Fatalf("mid-reload state reloading=%v ammo=%d", inst.Reloading, inst.Ammo)
++		}
++		remainingEarly := rt - 100 - 1
++		if evs := stepTicks(s, remainingEarly, nil); hasEvent(evs, EvReloadEnd) || !inst.Reloading {
++			t.Fatalf("reload ended early at tick %d (reloading=%v)", s.Tick(), inst.Reloading)
++		}
++		evs = stepTicks(s, 1, nil)
++		if !hasEvent(evs, EvReloadEnd) || inst.Reloading {
++			t.Fatalf("reload did not end at reloadTime: %+v", evs)
++		}
++		if inst.Ammo != def.MagSize || inst.Reserve != def.ReserveMax-def.MagSize {
++			t.Errorf("after reload ammo=%d reserve=%d, want %d/%d", inst.Ammo, inst.Reserve, def.MagSize, def.ReserveMax-def.MagSize)
++		}
++
++		// Reload cancels on slot switch.
++		for i := 0; i < 8; i++ {
++			s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++		}
++		if inst.Ammo != def.MagSize-2 {
++			t.Fatalf("ammo after 2 shots = %d, want %d", inst.Ammo, def.MagSize-2)
++		}
++		stepTicks(s, 1, nil)
++		evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnReload}})
++		if !hasEvent(evs, EvReloadStart) || !inst.Reloading {
++			t.Fatalf("second reload did not start")
++		}
++		stepTicks(s, 10, nil)
++		evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Slot: SlotSecondary}})
++		if ev, ok := findEvent(evs, EvSwitch); !ok || ev.Weapon != "sparrow" {
++			t.Fatalf("slot switch event = %+v (ok=%v), want sparrow", ev, ok)
++		}
++		if shooter.ActiveSlot != SlotSecondary {
++			t.Errorf("active slot = %d, want secondary", shooter.ActiveSlot)
++		}
++		if inst.Reloading || inst.ReloadEndTick != 0 {
++			t.Errorf("reload not cancelled on switch: reloading=%v end=%d", inst.Reloading, inst.ReloadEndTick)
++		}
++		if evs := stepTicks(s, 200, nil); hasEvent(evs, EvReloadEnd) {
++			t.Errorf("EvReloadEnd after cancelled reload")
++		}
++		if inst.Ammo != def.MagSize-2 {
++			t.Errorf("cancelled reload changed ammo to %d, want %d", inst.Ammo, def.MagSize-2)
++		}
++		if aw := s.ActiveWeapon(shooter); aw == nil || aw.ID != "sparrow" || aw.Ammo != 20 {
++			t.Errorf("active weapon after switch = %+v, want fresh sparrow 20", aw)
++		}
++	})
++
++	t.Run("semi-auto fires at most once per press", func(t *testing.T) {
++		for _, id := range []string{"sparrow", "rook", "hammer"} {
++			s, _ := newArenaSim(t, nil)
++			r, w := startLive(t, s, 1, 1)
++			shooter, other := s.Player(r[0]), s.Player(w[0])
++			placePlayer(other, Vec3{X: 0, Z: 2500})
++			def := s.Data().Weapons[id]
++			inst := s.equipWeapon(shooter, id)
++			placePlayer(shooter, Vec3{X: -100})
++			shooter.Yaw, shooter.Pitch = -90, 0
++			hold := 3*ticksFor(def.CycleTime) + 5
++			shots := 0
++			for i := 0; i < hold; i++ {
++				evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++				shots += countEvents(evs, EvShot)
++			}
++			if shots != 1 {
++				t.Errorf("%s: shots while holding = %d, want 1", id, shots)
++			}
++			if inst.Ammo != def.MagSize-1 {
++				t.Errorf("%s: ammo = %d, want %d", id, inst.Ammo, def.MagSize-1)
++			}
++			stepTicks(s, 1, nil)
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			if !hasEvent(evs, EvShot) {
++				t.Errorf("%s: no shot on second press", id)
++			}
++			if inst.Ammo != def.MagSize-2 {
++				t.Errorf("%s: ammo after second press = %d, want %d", id, inst.Ammo, def.MagSize-2)
++			}
++		}
++	})
++
++	t.Run("bolt action cycle blocks next shot and un-scopes briefly", func(t *testing.T) {
++		for _, id := range []string{"titan", "kestrel"} {
++			s, _ := newArenaSim(t, nil)
++			r, w := startLive(t, s, 1, 1)
++			shooter, other := s.Player(r[0]), s.Player(w[0])
++			placePlayer(other, Vec3{X: 0, Z: 2500})
++			def := s.Data().Weapons[id]
++			inst := s.equipWeapon(shooter, id)
++			placePlayer(shooter, Vec3{X: -100})
++			shooter.Yaw, shooter.Pitch = -90, 0
++			cyc := uint32(ticksFor(def.CycleTime))
++
++			// Scope in, then fire: shot un-scopes.
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnAlt}})
++			if !inst.Scoped || inst.ZoomLevel != 1 {
++				t.Fatalf("%s: Alt did not scope in: %+v", id, inst)
++			}
++			stepTicks(s, 1, nil)
++			evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			if !hasEvent(evs, EvShot) {
++				t.Fatalf("%s: no shot while scoped: %+v", id, evs)
++			}
++			fireTick := s.Tick()
++			if inst.Scoped || inst.ZoomLevel != 0 || !hasEvent(evs, EvZoom) {
++				t.Errorf("%s: firing while scoped did not un-scope: scoped=%v zoom=%d evs=%+v", id, inst.Scoped, inst.ZoomLevel, evs)
++			}
++			if inst.NextFireTick != fireTick+cyc {
++				t.Errorf("%s: NextFireTick = %d, want %d", id, inst.NextFireTick, fireTick+cyc)
++			}
++			// Cannot re-scope or fire during the bolt cycle.
++			stepTicks(s, 1, nil)
++			s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnAlt}})
++			if inst.Scoped {
++				t.Errorf("%s: re-scoped during bolt cycle", id)
++			}
++			stepTicks(s, 1, nil)
++			evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			if hasEvent(evs, EvShot) {
++				t.Errorf("%s: fired before bolt cycle elapsed", id)
++			}
++			// After the cycle, a fresh press fires.
++			stepTicks(s, 1, nil)
++			for s.Tick() < inst.NextFireTick {
++				stepTicks(s, 1, nil)
++			}
++			evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			if !hasEvent(evs, EvShot) {
++				t.Errorf("%s: did not fire after bolt cycle: %+v", id, evs)
++			}
++			if inst.NextFireTick != s.Tick()+cyc {
++				t.Errorf("%s: second NextFireTick = %d, want %d", id, inst.NextFireTick, s.Tick()+cyc)
++			}
++		}
++	})
++
++	t.Run("burst toggle fires three round bursts", func(t *testing.T) {
++		for _, id := range []string{"sparrow", "lynx"} {
++			s, _ := newArenaSim(t, nil)
++			r, w := startLive(t, s, 1, 1)
++			shooter, other := s.Player(r[0]), s.Player(w[0])
++			placePlayer(other, Vec3{X: 0, Z: 2500})
++			def := s.Data().Weapons[id]
++			inst := s.equipWeapon(shooter, id)
++			placePlayer(shooter, Vec3{X: -100})
++			shooter.Yaw, shooter.Pitch = -90, 0
++			cyc := uint32(ticksFor(def.CycleTime))
++
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnAlt}})
++			if ev, ok := findEvent(evs, EvSwitch); !ok || ev.Value != 1 || !inst.Burst {
++				t.Fatalf("%s: Alt did not enable burst: burst=%v evs=%+v", id, inst.Burst, evs)
++			}
++			stepTicks(s, 1, nil)
++			var shotTicks []uint32
++			steps := int(5*cyc) + 5
++			for i := 0; i < steps; i++ {
++				evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++				for _, e := range evs {
++					if e.Type == EvShot {
++						shotTicks = append(shotTicks, s.Tick())
++					}
++				}
++			}
++			if len(shotTicks) != 3 {
++				t.Fatalf("%s: burst shots = %d, want 3 (ticks %v)", id, len(shotTicks), shotTicks)
++			}
++			for i := 1; i < len(shotTicks); i++ {
++				if d := shotTicks[i] - shotTicks[i-1]; d != cyc {
++					t.Errorf("%s: burst spacing = %d, want %d", id, d, cyc)
++				}
++			}
++			if inst.Ammo != def.MagSize-3 {
++				t.Errorf("%s: ammo after burst = %d, want %d", id, inst.Ammo, def.MagSize-3)
++			}
++			// Holding fire does not start another burst.
++			for i := 0; i < int(2*cyc); i++ {
++				evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++				if hasEvent(evs, EvShot) {
++					t.Errorf("%s: extra shot while still holding after burst", id)
++				}
++			}
++			// Release and press again: another 3-round burst.
++			stepTicks(s, 1, nil)
++			more := 0
++			for i := 0; i < steps; i++ {
++				evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++				more += countEvents(evs, EvShot)
++			}
++			if more != 3 {
++				t.Errorf("%s: second burst shots = %d, want 3", id, more)
++			}
++		}
++	})
++
++	t.Run("silencer toggle changes fire event flag", func(t *testing.T) {
++		for _, id := range []string{"wraith", "hush"} {
++			s, _ := newArenaSim(t, nil)
++			r, w := startLive(t, s, 1, 1)
++			shooter, other := s.Player(r[0]), s.Player(w[0])
++			placePlayer(other, Vec3{X: 0, Z: 2500})
++			def := s.Data().Weapons[id]
++			inst := s.equipWeapon(shooter, id)
++			placePlayer(shooter, Vec3{X: -100})
++			shooter.Yaw, shooter.Pitch = -90, 0
++			if !def.Silencer || !inst.Silencer {
++				t.Fatalf("%s: silencer not initially on (def=%v inst=%v)", id, def.Silencer, inst.Silencer)
++			}
++			fire := func() Event {
++				t.Helper()
++				for s.Tick() < inst.NextFireTick {
++					stepTicks(s, 1, nil)
++				}
++				evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++				ev, ok := findEvent(evs, EvShot)
++				if !ok {
++					t.Fatalf("%s: no EvShot: %+v", id, evs)
++				}
++				return ev
++			}
++			ev := fire()
++			if ev.Flags&FlagSilenced == 0 {
++				t.Errorf("%s: silenced shot missing FlagSilenced (flags %b)", id, ev.Flags)
++			}
++			stepTicks(s, 1, nil)
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnAlt}})
++			if inst.Silencer || !hasEvent(evs, EvSwitch) {
++				t.Fatalf("%s: Alt did not toggle silencer off: silencer=%v evs=%+v", id, inst.Silencer, evs)
++			}
++			stepTicks(s, 1, nil)
++			ev = fire()
++			if ev.Flags&FlagSilenced != 0 {
++				t.Errorf("%s: unsilenced shot set FlagSilenced (flags %b)", id, ev.Flags)
++			}
++			stepTicks(s, 1, nil)
++			s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnAlt}})
++			if !inst.Silencer {
++				t.Fatalf("%s: Alt did not toggle silencer back on", id)
++			}
++			stepTicks(s, 1, nil)
++			ev = fire()
++			if ev.Flags&FlagSilenced == 0 {
++				t.Errorf("%s: re-silenced shot missing FlagSilenced", id)
++			}
++		}
++	})
++}
++
++func TestSpreadAndRecoil(t *testing.T) {
++	def := testData(t).Weapons["marauder"]
++	standSt := &MoveState{OnGround: true}
++	crouch := CurrentInaccuracy(def, standSt, 1, nil, 0)
++	stand := CurrentInaccuracy(def, standSt, 0, nil, 0)
++	moving := CurrentInaccuracy(def, &MoveState{OnGround: true, Vel: Vec3{X: def.MaxSpeed}}, 0, nil, 0)
++	air := CurrentInaccuracy(def, &MoveState{OnGround: false}, 0, nil, 0)
++	if !(crouch < stand && stand < moving) {
++		t.Errorf("inaccuracy crouch/stand/moving = %v/%v/%v, want crouch < stand < moving", crouch, stand, moving)
++	}
++	if air <= stand || math.Abs(air-(stand+def.Inaccuracy.Jump)) > 1e-9 {
++		t.Errorf("air inaccuracy = %v, want stand+jump = %v", air, stand+def.Inaccuracy.Jump)
++	}
++	hotW := &WeaponInstance{ID: "marauder", FireInaccuracy: def.Inaccuracy.Fire}
++	hot0 := CurrentInaccuracy(def, standSt, 0, hotW, 0)
++	hotLater := CurrentInaccuracy(def, standSt, 0, hotW, 200)
++	if !(hot0 > stand && hotLater < hot0 && hotLater > stand) {
++		t.Errorf("fire inaccuracy decay: fresh=%v later=%v stand=%v", hot0, hotLater, stand)
++	}
++
++	const shots = 500
++	measure := func(t *testing.T, crouched bool) (rms, maxAng float64) {
++		t.Helper()
++		s, _ := newArenaSim(t, nil)
++		r, w := startLive(t, s, 1, 1)
++		shooter, other := s.Player(r[0]), s.Player(w[0])
++		placePlayer(other, Vec3{X: 0, Z: 2500})
++		s.equipWeapon(shooter, "marauder")
++		inst := s.ActiveWeapon(shooter)
++		placePlayer(shooter, Vec3{X: -100})
++		if crouched {
++			shooter.Move.DuckFrac = 1
++			shooter.Move.DuckHeld = true
++		}
++		var sumSq float64
++		for i := 0; i < shots; i++ {
++			if inst.Ammo == 0 {
++				inst.Ammo = def.MagSize // measurement harness: keep firing
++			}
++			btn := BtnFire
++			if crouched {
++				btn |= BtnDuck
++			}
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: btn}})
++			ev, ok := findEvent(evs, EvShot)
++			if !ok {
++				t.Fatalf("shot %d: no EvShot", i)
++			}
++			a := math.Acos(clampF(ev.Dir.X, -1, 1))
++			if a > maxAng {
++				maxAng = a
++			}
++			sumSq += a * a
++			for k := 0; k < 40; k++ {
++				if crouched {
++					s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnDuck}})
++				} else {
++					s.Step(nil)
++				}
++			}
++		}
++		return math.Sqrt(sumSq / shots), maxAng
++	}
++	rmsStand, maxStand := measure(t, false)
++	rmsCrouch, maxCrouch := measure(t, true)
++	standCone := inaccuracyToRadians(def.Inaccuracy.Stand)
++	crouchCone := inaccuracyToRadians(def.Inaccuracy.Crouch)
++	if maxStand > 3*standCone {
++		t.Errorf("standing max deviation = %v rad, outside 3x cone %v", maxStand, 3*standCone)
++	}
++	if maxCrouch > 3*crouchCone {
++		t.Errorf("crouching max deviation = %v rad, outside 3x cone %v", maxCrouch, 3*crouchCone)
++	}
++	if maxStand > 1.05*standCone {
++		t.Errorf("standing max deviation = %v rad exceeds the seeded cone %v", maxStand, standCone)
++	}
++	if !(rmsCrouch < rmsStand) {
++		t.Errorf("crouch spread RMS %v not smaller than standing %v", rmsCrouch, rmsStand)
++	}
++
++	// 10-shot spray: climbs upward > 2 deg, drifts sideways later, recovers.
++	s, _ := newArenaSim(t, nil)
++	r, w := startLive(t, s, 1, 1)
++	shooter, other := s.Player(r[0]), s.Player(w[0])
++	placePlayer(other, Vec3{X: 0, Z: 2500})
++	inst := s.equipWeapon(shooter, "marauder")
++	placePlayer(shooter, Vec3{X: -100})
++	shotsDone := 0
++	var yawAfter5 float64
++	for shotsDone < 10 {
++		evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++		if hasEvent(evs, EvShot) {
++			shotsDone++
++			if shotsDone == 5 {
++				yawAfter5 = inst.RecoilYaw
++			}
++		}
++	}
++	peakPitch, yawAfter10 := inst.RecoilPitch, inst.RecoilYaw
++	if peakPitch <= 2.0 {
++		t.Errorf("recoil pitch after 10-shot spray = %v deg, want > 2 (upward)", peakPitch)
++	}
++	if math.Abs(yawAfter5) > 0.05 {
++		t.Errorf("recoil yaw after 5 shots = %v, want ~0 before horizontal drift", yawAfter5)
++	}
++	if math.Abs(yawAfter10) < 0.2 {
++		t.Errorf("recoil yaw after 10 shots = %v, want horizontal drift later in spray", yawAfter10)
++	}
++	stepTicks(s, 64, nil)
++	if inst.RecoilPitch >= peakPitch-0.5 {
++		t.Errorf("recoil pitch after 1 s recovery = %v, want < %v", inst.RecoilPitch, peakPitch-0.5)
++	}
++	stepTicks(s, 400, nil)
++	if math.Abs(inst.RecoilPitch) > 0.1 || math.Abs(inst.RecoilYaw) > 0.1 {
++		t.Errorf("recoil did not recover: pitch=%v yaw=%v", inst.RecoilPitch, inst.RecoilYaw)
++	}
++
++	// Deterministic sequence with the same seed.
++	spray := func(seed int64) ([]Vec3, float64, float64) {
++		s, _ := newArenaSim(t, func(c *MatchConfig) { c.Seed = seed })
++		r, w := startLive(t, s, 1, 1)
++		shooter, other := s.Player(r[0]), s.Player(w[0])
++		placePlayer(other, Vec3{X: 0, Z: 2500})
++		inst := s.equipWeapon(shooter, "marauder")
++		placePlayer(shooter, Vec3{X: -100})
++		var dirs []Vec3
++		for len(dirs) < 10 {
++			evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++			for _, e := range evs {
++				if e.Type == EvShot {
++					dirs = append(dirs, e.Dir)
++				}
++			}
++		}
++		return dirs, inst.RecoilPitch, inst.RecoilYaw
++	}
++	d1, p1, y1 := spray(7)
++	d2, p2, y2 := spray(7)
++	if p1 != p2 || y1 != y2 {
++		t.Errorf("same seed recoil differs: %v/%v vs %v/%v", p1, y1, p2, y2)
++	}
++	for i := range d1 {
++		if d1[i] != d2[i] {
++			t.Errorf("same seed shot %d dir differs: %+v vs %+v", i, d1[i], d2[i])
++		}
++	}
++	if d1[0] == (Vec3{X: 1}) {
++		t.Errorf("first shot has no spread at all")
++	}
++}
++
++func TestZoom(t *testing.T) {
++	s, _ := newArenaSim(t, nil)
++	r, w := startLive(t, s, 1, 1)
++	shooter, other := s.Player(r[0]), s.Player(w[0])
++	placePlayer(other, Vec3{X: 0, Z: 2500})
++	def := s.Data().Weapons["titan"]
++	if len(def.Zoom) != 2 || def.Zoom[0].FOV != 40 || def.Zoom[1].FOV != 10 {
++		t.Fatalf("titan zoom fixture = %+v, want fov 40 then 10", def.Zoom)
++	}
++	inst := s.equipWeapon(shooter, "titan")
++	placePlayer(shooter, Vec3{X: -2000})
++	shooter.Yaw, shooter.Pitch = -90, 0
++	if got := s.weaponMaxSpeed(shooter); got != def.MaxSpeed {
++		t.Errorf("unscoped speed = %v, want %v", got, def.MaxSpeed)
++	}
++
++	// Alt -> first zoom level with its zoom time.
++	evs := s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnAlt}})
++	if ev, ok := findEvent(evs, EvZoom); !ok || ev.Value != 1 || ev.Weapon != "titan" {
++		t.Fatalf("first EvZoom = %+v (ok=%v), want level 1 titan", ev, ok)
++	}
++	if inst.ZoomLevel != 1 || !inst.Scoped || inst.ZoomEndTick != s.Tick()+uint32(ticksFor(def.Zoom[0].Time)) {
++		t.Fatalf("zoom 1 state = %+v, want level 1 scoped until %d", inst, s.Tick()+uint32(ticksFor(def.Zoom[0].Time)))
++	}
++	stepTicks(s, ticksFor(def.Zoom[0].Time), nil)
++	if inst.ZoomLevel != 1 || !inst.Scoped {
++		t.Errorf("after zoom time: level=%d scoped=%v", inst.ZoomLevel, inst.Scoped)
++	}
++	stepTicks(s, 1, nil)
++
++	// Alt again -> second zoom level with its zoom time.
++	evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnAlt}})
++	if ev, ok := findEvent(evs, EvZoom); !ok || ev.Value != 2 {
++		t.Fatalf("second EvZoom = %+v (ok=%v), want level 2", ev, ok)
++	}
++	if inst.ZoomLevel != 2 || !inst.Scoped || inst.ZoomEndTick != s.Tick()+uint32(ticksFor(def.Zoom[1].Time)) {
++		t.Errorf("zoom 2 state = %+v", inst)
++	}
++	stepTicks(s, 1, nil)
++
++	// Alt again -> back to unscoped.
++	evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnAlt}})
++	if ev, ok := findEvent(evs, EvZoom); !ok || ev.Value != 0 {
++		t.Fatalf("third EvZoom = %+v (ok=%v), want level 0", ev, ok)
++	}
++	if inst.ZoomLevel != 0 || inst.Scoped || inst.ZoomEndTick != 0 {
++		t.Errorf("unzoom state = %+v", inst)
++	}
++	stepTicks(s, 1, nil)
++
++	// Re-scope for the movement and fire checks.
++	evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnAlt}})
++	if inst.ZoomLevel != 1 || !inst.Scoped {
++		t.Fatalf("re-scope failed: %+v", inst)
++	}
++	scopedSpeed := s.weaponMaxSpeed(shooter)
++	if scopedSpeed >= def.MaxSpeed || scopedSpeed != def.MaxSpeed*ScopedSpeedFactor {
++		t.Errorf("scoped speed = %v, want lower than %v (maxSpeed*ScopedSpeedFactor=%v)", scopedSpeed, def.MaxSpeed, def.MaxSpeed*ScopedSpeedFactor)
++	}
++	placePlayer(shooter, Vec3{X: -2000})
++	peak := 0.0
++	for i := 0; i < 120; i++ {
++		s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Forward: 1}})
++		if v := shooter.Move.Vel.Len2D(); v > peak {
++			peak = v
++		}
++	}
++	if peak > scopedSpeed+0.5 || peak < scopedSpeed-1.0 {
++		t.Errorf("scoped movement peak speed = %v, want ~%v", peak, scopedSpeed)
++	}
++	if !inst.Scoped || inst.ZoomLevel != 1 {
++		t.Errorf("scoped state lost during movement: %+v", inst)
++	}
++
++	// Firing while scoped un-scopes.
++	evs = s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Pitch: 0, Buttons: BtnFire}})
++	if !hasEvent(evs, EvShot) {
++		t.Fatalf("no EvShot from scoped titan: %+v", evs)
++	}
++	if ev, ok := findEvent(evs, EvZoom); !ok || ev.Value != 0 {
++		t.Errorf("un-scope EvZoom = %+v (ok=%v), want level 0", ev, ok)
++	}
++	if inst.Scoped || inst.ZoomLevel != 0 {
++		t.Errorf("firing while scoped did not un-scope: %+v", inst)
++	}
++	if inst.NextFireTick != s.Tick()+uint32(ticksFor(def.CycleTime)) {
++		t.Errorf("NextFireTick = %d, want %d", inst.NextFireTick, s.Tick()+uint32(ticksFor(def.CycleTime)))
++	}
++}
++
++func TestPlayerMoveSpeedByWeapon(t *testing.T) {
++	data := testData(t)
++	cases := []struct {
++		id     string
++		pinned float64
++	}{
++		{"blade", 250},
++		{"marauder", 215},
++		{"titan", 200},
++		{"sentinel", 0}, // expected comes from the imported fixture
++	}
++	for _, tc := range cases {
++		t.Run(tc.id, func(t *testing.T) {
++			want := tc.pinned
++			if want == 0 {
++				want = data.Weapons[tc.id].MaxSpeed
++			}
++			if got := data.Weapons[tc.id].MaxSpeed; got != want {
++				t.Fatalf("fixture maxSpeed = %v, want %v", got, want)
++			}
++			s, _ := newArenaSim(t, nil)
++			r, w := startLive(t, s, 1, 1)
++			shooter, other := s.Player(r[0]), s.Player(w[0])
++			placePlayer(other, Vec3{X: 0, Z: 2500})
++			s.equipWeapon(shooter, tc.id)
++			placePlayer(shooter, Vec3{X: -2000})
++			if got := s.weaponMaxSpeed(shooter); got != want {
++				t.Fatalf("weaponMaxSpeed = %v, want %v", got, want)
++			}
++			peak := 0.0
++			for i := 0; i < 120; i++ {
++				s.Step(map[PlayerID]Input{r[0]: {Yaw: -90, Forward: 1}})
++				if v := shooter.Move.Vel.Len2D(); v > peak {
++					peak = v
++				}
++			}
++			if peak > want+0.5 || peak < want-1.0 {
++				t.Errorf("applied move speed peak = %v, want ~%v", peak, want)
++			}
++		})
++	}
++	// Every gun in the fixture uses its data maxSpeed.
++	ids := make([]string, 0, len(data.Weapons))
++	for id := range data.Weapons {
++		ids = append(ids, id)
++	}
++	sort.Strings(ids)
++	for _, id := range ids {
++		if id == "blade" {
++			continue
++		}
++		s := NewSim(arenaWorld(), data, testConfig(nil))
++		p := s.Player(s.AddPlayer("p", TeamRaiders))
++		s.equipWeapon(p, id)
++		if got := s.weaponMaxSpeed(p); got != data.Weapons[id].MaxSpeed {
++			t.Errorf("%s: weaponMaxSpeed = %v, want data %v", id, got, data.Weapons[id].MaxSpeed)
++		}
++	}
++}

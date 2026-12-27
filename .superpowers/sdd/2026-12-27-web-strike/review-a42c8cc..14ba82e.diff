@@ -1,0 +1,480 @@
+# Review package: a42c8cc..14ba82e
+
+## Commits
+commit 14ba82eb8e8461d77fffe31f94c381f78fab2dc7
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 20:56:02 2026 +0700
+
+    fix: match Source walk, bunny-jump crop and duck-jump rules
+
+## Files changed
+ internal/game/const.go                | 43 ++++++++++---------
+ internal/game/movement.go             | 35 ++++++++-------
+ internal/game/movement_test.go        | 80 ++++++++++++++++++++++++++++++++++-
+ internal/game/route_test.go           |  2 +-
+ shared/testdata/movement_vectors.json | 57 ++++++++++++++++++++++++-
+ 5 files changed, 176 insertions(+), 41 deletions(-)
+
+## Diff
+diff --git a/internal/game/const.go b/internal/game/const.go
+index c4e8ceb..c9f73c4 100644
+--- a/internal/game/const.go
++++ b/internal/game/const.go
+@@ -1,38 +1,39 @@
+ package game
+ 
+ import "math"
+ 
+ // Movement and simulation constants (Source/Hammer units, 64 Hz).
+ // Values follow cs_gamemovement.cpp, cs_shareddefs.cpp and movevars_shared.cpp.
+ const (
+-	TickRate           = 64
+-	TickDT             = 1.0 / 64.0
+-	RunSpeed           = 260.0
+-	WalkModifier       = 0.52
+-	CrouchModifier     = 0.34
+-	Accel              = 5.5
+-	AirAccel           = 12.0
+-	Friction           = 5.2
+-	StopSpeed          = 80.0
+-	MaxSpeed           = 320.0
+-	Gravity            = 800.0
+-	JumpImpulse        = 301.993377
+-	AirMaxWishSpeed    = 30.0
+-	MaxVelocity        = 3500.0
+-	StepHeight         = 18.0
+-	PlayerHalfWidth    = 16.0
+-	StandHeight        = 72.0
+-	CrouchHeight       = 54.0
+-	StandEye           = 64.0
+-	CrouchEye          = 46.0
+-	AccelerateMinScale = 250.0 // CS:GO Accelerate override: flMaxSpeed = 250
++	TickRate                = 64
++	TickDT                  = 1.0 / 64.0
++	RunSpeed                = 260.0
++	WalkModifier            = 0.52
++	CrouchModifier          = 0.34
++	Accel                   = 5.5
++	AirAccel                = 12.0
++	Friction                = 5.2
++	StopSpeed               = 80.0
++	MaxSpeed                = 320.0
++	Gravity                 = 800.0
++	JumpImpulse             = 301.993377
++	AirMaxWishSpeed         = 30.0
++	MaxVelocity             = 3500.0
++	StepHeight              = 18.0
++	PlayerHalfWidth         = 16.0
++	StandHeight             = 72.0
++	CrouchHeight            = 54.0
++	StandEye                = 64.0
++	CrouchEye               = 46.0
++	AccelerateMinScale      = 250.0 // CS:GO Accelerate override: flMaxSpeed = 250
++	BunnyJumpMaxSpeedFactor = 1.1   // BUNNYJUMP_MAX_SPEED_FACTOR
+ 
+ 	// Stamina (sv_staminamax / STAMINA_RANGE / sv_stamina*).
+ 	StaminaMax          = 80.0
+ 	StaminaRange        = 100.0
+ 	StaminaRecoveryRate = 60.0
+ 	StaminaJumpCost     = 0.080
+ 	StaminaLandCost     = 0.050
+ 
+ 	// Duck handling (CS_PLAYER_DUCK_SPEED_IDEAL and Duck()).
+ 	DuckSpeedIdeal   = 8.0
+diff --git a/internal/game/movement.go b/internal/game/movement.go
+index e8bb3be..997a73a 100644
+--- a/internal/game/movement.go
++++ b/internal/game/movement.go
+@@ -56,49 +56,51 @@ func StepMovement(w *World, st *MoveState, in Input, weaponMaxSpeed float64, tic
+ 
+ 	// Sanitize persistent state.
+ 	st.Stamina = clampF(st.Stamina, 0, StaminaMax)
+ 	st.DuckFrac = clampF(st.DuckFrac, 0, 1)
+ 	if math.IsNaN(st.FallSpeed) || st.FallSpeed < 0 {
+ 		st.FallSpeed = 0
+ 	}
+ 	clampVelocity(&st.Vel)
+ 
+ 	// ---- CheckParameters: duck button anti-spam (DuckingEnabled) ----
+-	// A press inside sv_timebetweenducks (0.4 s) of the previous release is
+-	// masked off until the window elapses while held. shortcut: a release on
+-	// tick 0 cannot be told apart from "never released", so it is not delayed.
++	// shortcut: the 0.4 s sv_timebetweenducks window is anchored on the release
++	// tick (LastDuckReleaseTick) rather than FinishDuck's m_flLastDuckTime, and
++	// tick 0 doubles as the "never released" sentinel, so a release on tick 0
++	// is not delayed; tick differences assume no uint32 wrap. Upgrade if duck
++	// state must be rebuilt from a snapshot mid-session or a session can
++	// release on tick 0 / run past 2^32 ticks.
+ 	rawDuck := in.Buttons&BtnDuck != 0
+ 	if rawDuck {
+ 		if !st.DuckHeld {
+ 			if st.LastDuckReleaseTick == 0 || float64(tick-st.LastDuckReleaseTick)*dt >= DuckRepeatWindow {
+ 				st.DuckHeld = true
+ 			}
+ 		}
+ 	} else {
+ 		if st.DuckHeld {
+ 			st.LastDuckReleaseTick = tick
+ 		}
+ 		st.DuckHeld = false
+ 	}
+ 
+ 	// ---- CheckParameters: walk crop and stamina slow ----
+ 	ducking := st.DuckHeld || st.DuckFrac > 0
+-	walkDown := in.Buttons&BtnWalk != 0 && !ducking
++	// bIsWalking is the raw walk button (cs_gamemovement.cpp:1272) and drives
++	// the Accelerate walking branch. CheckParameters only crops the max speed
++	// once near walking speed; above that friction/accelerate bring the player
++	// down naturally.
++	walkPressed := in.Buttons&BtnWalk != 0 && !ducking
+ 	maxSpeed := baseMax
+-	walking := false
+-	if walkDown {
+-		// The walk key is only cropped once near walking speed; above that the
+-		// player decelerates naturally.
+-		if st.Vel.Len() < baseMax*WalkModifier+25.0 {
+-			maxSpeed *= WalkModifier
+-			walking = true
+-		}
++	walking := walkPressed
++	if walkPressed && st.Vel.Len() < baseMax*WalkModifier+25.0 {
++		maxSpeed *= WalkModifier
+ 	}
+ 	if st.Stamina > 0 {
+ 		scale := clampF(1-st.Stamina/StaminaRange, 0, 1)
+ 		maxSpeed *= scale * scale
+ 	}
+ 
+ 	// ---- CategorizePosition (tick start) ----
+ 	h := HullHeight(st.DuckFrac)
+ 	if st.OnGround {
+ 		if st.Vel.Y > nonJumpVelocity {
+@@ -171,23 +173,26 @@ func StepMovement(w *World, st *MoveState, in Input, weaponMaxSpeed float64, tic
+ 	wishspeed := maxSpeed * wishFrac
+ 
+ 	// ---- FullWalkMove ----
+ 	// StartGravity.
+ 	st.Vel.Y -= Gravity * dt * 0.5
+ 
+ 	// CheckJumpButton.
+ 	if in.Buttons&BtnJump != 0 {
+ 		if !st.OnGround {
+ 			st.JumpHeld = true // in air: no effect, don't pogo on landing
+-		} else if !st.JumpHeld && !(!st.DuckHeld && st.DuckFrac > 0.75) {
+-			// PreventBunnyJumping: crop velocity to 1.0x player max speed.
+-			maxScaled := math.Min(RunSpeed, baseMax)
++		} else if !st.JumpHeld {
++			// PreventBunnyJumping (cs_gamemovement.cpp:603): crop to
++			// BUNNYJUMP_MAX_SPEED_FACTOR * player->m_flMaxspeed. CCSPlayer pins
++			// m_flMaxspeed at CS_PLAYER_SPEED_RUN (cs_player.cpp:1490), so the
++			// Source cap is 1.1 * 260 = 286 u/s.
++			maxScaled := math.Min(RunSpeed*BunnyJumpMaxSpeedFactor, MaxSpeed)
+ 			if maxScaled > 0 {
+ 				if spd := st.Vel.Len(); spd > maxScaled {
+ 					st.Vel = st.Vel.Mul(maxScaled / spd)
+ 				}
+ 			}
+ 			st.OnGround = false
+ 			startz := st.Vel.Y
+ 			if st.DuckHeld || st.DuckFrac > 0 {
+ 				st.Vel.Y = JumpImpulse
+ 			} else {
+diff --git a/internal/game/movement_test.go b/internal/game/movement_test.go
+index a93eb27..1fa2736 100644
+--- a/internal/game/movement_test.go
++++ b/internal/game/movement_test.go
+@@ -67,20 +67,32 @@ func TestRunWalkCrouchWeaponSpeeds(t *testing.T) {
+ 				return testInput(i, yawEast, 1, 0, c.buttons)
+ 			})
+ 			if c.buttons == BtnDuck && st.DuckFrac != 1 {
+ 				t.Fatalf("DuckFrac = %v, want 1", st.DuckFrac)
+ 			}
+ 			if got := st.Vel.Len2D(); math.Abs(got-c.want) > 1 {
+ 				t.Errorf("speed = %.3f, want %.1f +/- 1", got, c.want)
+ 			}
+ 		})
+ 	}
++	t.Run("run_then_walk", func(t *testing.T) {
++		// 1 s run at 260, then 2.5 s holding BtnWalk must decelerate to 135.2.
++		st := MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++		runTicks(w, &st, 260, 64, func(i int) Input { return testInput(i, yawEast, 1, 0, 0) })
++		if got := st.Vel.Len2D(); math.Abs(got-260) > 1 {
++			t.Fatalf("run speed = %.3f, want 260", got)
++		}
++		runTicks(w, &st, 260, 160, func(i int) Input { return testInput(i+64, yawEast, 1, 0, BtnWalk) })
++		if got := st.Vel.Len2D(); math.Abs(got-135.2) > 1 {
++			t.Errorf("speed after 2.5 s of walk from run = %.3f, want 135.2 +/- 1", got)
++		}
++	})
+ }
+ 
+ func TestCounterStrafeStopsFast(t *testing.T) {
+ 	_, w := flatCourse()
+ 	st := MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
+ 	runTicks(w, &st, 260, 64, func(i int) Input { return testInput(i, yawEast, 1, 0, 0) })
+ 	runEnd := st.Pos
+ 	maxEast := runEnd.X
+ 	stopTicks := -1
+ 	for i := 0; i < 32 && stopTicks < 0; i++ {
+@@ -207,20 +219,73 @@ func TestJumpApexAndAirStrafe(t *testing.T) {
+ 		}
+ 	}
+ 	if !crossedYaw {
+ 		t.Fatal("air-strafe turn did not run")
+ 	}
+ 	if maxAirStrafe < 280 {
+ 		t.Errorf("air-strafe max speed = %.2f, want > 280 (speed gain over 260 run)", maxAirStrafe)
+ 	}
+ }
+ 
++func TestPreventBunnyJumpingAndDuckJump(t *testing.T) {
++	_, w := flatCourse()
++	// PreventBunnyJumping: jumping above 1.1x run speed crops to 286 (Source
++	// BUNNYJUMP_MAX_SPEED_FACTOR * player->m_flMaxspeed), not 1.0x run speed.
++	capSpeed := RunSpeed * BunnyJumpMaxSpeedFactor
++	st := MoveState{Pos: Vec3{0, 0, 1000}, Vel: Vec3{capSpeed + 40, 0, 0}, OnGround: true}
++	StepMovement(w, &st, testInput(0, yawEast, 0, 0, BtnJump), 260, 0, TickDT)
++	got := st.Vel.Len2D()
++	// StartGravity has already subtracted 0.5*g*dt from vel.Y, and Source crops
++	// the full 3D velocity length, so horizontal speed lands a hair under 286.
++	if math.Abs(got-capSpeed) > 0.2 {
++		t.Errorf("bunny-jump crop = %.3f, want ~%.1f (1.1x run speed)", got, capSpeed)
++	}
++	if math.Abs(got-RunSpeed) < 10 {
++		t.Errorf("bunny-jump crop = %.3f looks like 1.0x run speed (%.0f), want 1.1x", got, RunSpeed)
++	}
++	if got > MaxSpeed {
++		t.Errorf("bunny-jump crop = %.3f exceeds MaxSpeed %.0f", got, MaxSpeed)
++	}
++	// Below the cap the crop must not change (boost) speed.
++	st = MoveState{Pos: Vec3{0, 0, 1000}, Vel: Vec3{RunSpeed + 10, 0, 0}, OnGround: true}
++	StepMovement(w, &st, testInput(0, yawEast, 0, 0, BtnJump), 260, 0, TickDT)
++	if got := st.Vel.Len2D(); math.Abs(got-(RunSpeed+10)) > 0.05 {
++		t.Errorf("jump below bunny cap changed speed to %.3f, want %.1f", got, RunSpeed+10)
++	}
++
++	// Duck-jump: Source allows jumping while in the unduck transition
++	// (CheckJumpButton has no duck-transition block).
++	st = MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
++	tick := 0
++	for ; tick < 30; tick++ {
++		StepMovement(w, &st, testInput(tick, yawEast, 0, 0, BtnDuck), 260, uint32(tick), TickDT)
++	}
++	if st.DuckFrac != 1 {
++		t.Fatalf("setup: DuckFrac = %.3f, want 1", st.DuckFrac)
++	}
++	StepMovement(w, &st, testInput(tick, yawEast, 0, 0, 0), 260, uint32(tick), TickDT)
++	tick++
++	if st.DuckFrac <= 0.75 {
++		t.Fatalf("setup: expected to still be in early unduck, DuckFrac = %.3f", st.DuckFrac)
++	}
++	ev := StepMovement(w, &st, testInput(tick, yawEast, 0, 0, BtnJump), 260, uint32(tick), TickDT)
++	jumped := false
++	for _, e := range ev {
++		if e.Type == MoveJumped {
++			jumped = true
++		}
++	}
++	if !jumped || st.OnGround || st.Vel.Y <= 0 {
++		t.Errorf("jump during unduck transition was refused (jumped=%v onGround=%v vy=%.2f)", jumped, st.OnGround, st.Vel.Y)
++	}
++}
++
+ func TestCrouchHeadroomAndTransition(t *testing.T) {
+ 	_, w := flatCourse()
+ 	st := MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
+ 	for i := 0; i < 5; i++ {
+ 		StepMovement(w, &st, testInput(i, yawEast, 0, 0, BtnDuck), 260, uint32(i), TickDT)
+ 	}
+ 	if st.DuckFrac <= 0.2 || st.DuckFrac >= 0.9 {
+ 		t.Errorf("DuckFrac after 5 ticks = %.3f, want partial crouch", st.DuckFrac)
+ 	}
+ 	if h := HullHeight(st.DuckFrac); math.Abs(h-(StandHeight-(StandHeight-CrouchHeight)*st.DuckFrac)) > 1e-9 || h >= StandHeight || h <= CrouchHeight {
+@@ -492,22 +557,28 @@ func TestMovementVectors(t *testing.T) {
+ 		if got.OnGround != exp.OnGround {
+ 			t.Errorf("%s: onGround = %v, want %v", c.Name, got.OnGround, exp.OnGround)
+ 		}
+ 		if math.Abs(got.DuckFrac-exp.DuckFrac) > 1e-6 {
+ 			t.Errorf("%s: duckFrac = %v, want %v", c.Name, got.DuckFrac, exp.DuckFrac)
+ 		}
+ 		if math.Abs(got.Stamina-exp.Stamina) > 1e-5 {
+ 			t.Errorf("%s: stamina = %v, want %v", c.Name, got.Stamina, exp.Stamina)
+ 		}
+ 		for _, ev := range []string{"footstep", "landed", "jumped"} {
+-			if got.Events[ev] != exp.Events[ev] {
+-				t.Errorf("%s: %s events = %d, want %d", c.Name, ev, got.Events[ev], exp.Events[ev])
++			gotCount, okGot := got.Events[ev]
++			wantCount, okWant := exp.Events[ev]
++			if !okGot || !okWant {
++				t.Errorf("%s: event key %q missing from fixture (got present=%v, want present=%v)", c.Name, ev, okGot, okWant)
++				continue
++			}
++			if gotCount != wantCount {
++				t.Errorf("%s: %s events = %d, want %d", c.Name, ev, gotCount, wantCount)
+ 			}
+ 		}
+ 	}
+ }
+ 
+ type vectorSpan struct {
+ 	From    int     `json:"from"`
+ 	To      int     `json:"to"`
+ 	Forward int8    `json:"forward"`
+ 	Side    int8    `json:"side"`
+@@ -571,20 +642,25 @@ func runVectorCase(w *World, c vectorCase) vectorExpect {
+ func vectorCases() []vectorCase {
+ 	east := float32(yawEast)
+ 	sp := func(from, to int, fwd, side int8, yaw float32, buttons uint32) vectorSpan {
+ 		return vectorSpan{From: from, To: to, Forward: fwd, Side: side, Yaw: yaw, Buttons: buttons}
+ 	}
+ 	cases := []vectorCase{
+ 		{Name: "run", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 150,
+ 			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, 0)}},
+ 		{Name: "walk", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 150,
+ 			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, BtnWalk)}},
++		{Name: "walk_from_run", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 200,
++			Inputs: []vectorSpan{
++				sp(0, 64, 1, 0, east, 0),
++				sp(64, 200, 1, 0, east, BtnWalk),
++			}},
+ 		{Name: "crouch", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 150,
+ 			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, BtnDuck)}},
+ 		{Name: "weapon_215", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 215, Ticks: 150,
+ 			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, 0)}},
+ 		{Name: "weapon_200", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 200, Ticks: 150,
+ 			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, 0)}},
+ 		{Name: "counter_strafe", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 140,
+ 			Inputs: []vectorSpan{
+ 				sp(0, 64, 1, 0, east, 0),
+ 				sp(64, 76, 1, 0, 90, 0),
+diff --git a/internal/game/route_test.go b/internal/game/route_test.go
+index 80fe56e..cab6ef2 100644
+--- a/internal/game/route_test.go
++++ b/internal/game/route_test.go
+@@ -192,21 +192,21 @@ func TestRouteSegmentsClear(t *testing.T) {
+ 					steps = 1
+ 				}
+ 				for s := 0; s <= steps; s++ {
+ 					f := float64(s) / float64(steps)
+ 					x, z := a.X+dx*f, a.Z+dz*f
+ 					hit, ok := w.Raycast(Vec3{X: x, Y: 500, Z: z}, Vec3{Y: -1}, 900)
+ 					if !ok {
+ 						t.Errorf("seg %d sample (%.1f,%.1f): no floor", i, x, z)
+ 						continue
+ 					}
+-					if hit.Point.Y < -30 || hit.Point.Y > 40 || hit.Point.Y > 300 {
++					if hit.Point.Y < -30 || hit.Point.Y > 40 {
+ 						t.Errorf("seg %d sample (%.1f,%.1f): top surface y=%.1f is not a walkable floor (hit %s)", i, x, z, hit.Point.Y, hit.SolidID)
+ 						continue
+ 					}
+ 					if w.hullBlockedAt(Vec3{X: x, Y: hit.Point.Y + 0.05, Z: z}, PlayerHalfWidth, StandHeight, StepHeight) {
+ 						t.Errorf("seg %d sample (%.1f,%.1f,y=%.1f): hull is blocked by solid %q above step height", i, x, z, hit.Point.Y, firstBlockingSolid(w, Vec3{X: x, Y: hit.Point.Y + 0.05, Z: z}))
+ 						break
+ 					}
+ 				}
+ 			}
+ 		})
+diff --git a/shared/testdata/movement_vectors.json b/shared/testdata/movement_vectors.json
+index fe2804e..a6e483f 100644
+--- a/shared/testdata/movement_vectors.json
++++ b/shared/testdata/movement_vectors.json
+@@ -218,20 +218,73 @@
+     "onGround": true,
+     "duckFrac": 0,
+     "stamina": 0,
+     "events": {
+      "footstep": 0,
+      "jumped": 0,
+      "landed": 0
+     }
+    }
+   },
++  {
++   "name": "walk_from_run",
++   "spawn": {
++    "x": 0,
++    "y": 0,
++    "z": 1000
++   },
++   "onGround": true,
++   "duckFrac": 0,
++   "yaw": 270,
++   "weaponSpeed": 260,
++   "ticks": 200,
++   "inputs": [
++    {
++     "from": 0,
++     "to": 64,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 0
++    },
++    {
++     "from": 64,
++     "to": 200,
++     "forward": 1,
++     "side": 0,
++     "yaw": 270,
++     "pitch": 0,
++     "buttons": 4
++    }
++   ],
++   "expect": {
++    "pos": {
++     "x": 513.0615585701976,
++     "y": 0,
++     "z": 1000
++    },
++    "vel": {
++     "x": 135.20000000000002,
++     "y": 0,
++     "z": 2.4835837086708284e-14
++    },
++    "onGround": true,
++    "duckFrac": 0,
++    "stamina": 0,
++    "events": {
++     "footstep": 2,
++     "jumped": 0,
++     "landed": 0
++    }
++   }
++  },
+   {
+    "name": "crouch",
+    "spawn": {
+     "x": 0,
+     "y": 0,
+     "z": 1000
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "yaw": 270,
+@@ -823,23 +876,23 @@
+      "to": 140,
+      "forward": 0,
+      "side": 0,
+      "yaw": 0,
+      "pitch": 0,
+      "buttons": 0
+     }
+    ],
+    "expect": {
+     "pos": {
+-     "x": 249.66713008543724,
++     "x": 249.72093088227257,
+      "y": 0,
+-     "z": 895.4605101196536
++     "z": 895.4530523618049
+     },
+     "vel": {
+      "x": 0,
+      "y": 0,
+      "z": 0
+     },
+     "onGround": true,
+     "duckFrac": 0,
+     "stamina": 0,
+     "events": {

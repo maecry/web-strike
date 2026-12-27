@@ -1,0 +1,3836 @@
+# Review package: 2b3df7f..0ae2d6d
+
+## Commits
+commit 0ae2d6d346623f317cc6f98bc8c25ad0c153f8a9
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 20:55:46 2026 +0700
+
+    feat: import reference icons textures sounds and fx sprites
+
+## Files changed
+ shared/data/tuning.json          |    2 +-
+ tools/importer/package-lock.json | 2350 ++++++++++++++++++++++++++++++++++++++
+ tools/importer/package.json      |    1 +
+ tools/importer/src/cli.ts        |   73 +-
+ tools/importer/src/manifest.ts   |   47 +
+ tools/importer/src/media.test.ts |  317 +++++
+ tools/importer/src/media.ts      |  351 ++++++
+ tools/importer/src/vtf.test.ts   |  298 +++++
+ tools/importer/src/vtf.ts        |  273 +++++
+ 9 files changed, 3657 insertions(+), 55 deletions(-)
+
+## Diff
+diff --git a/shared/data/tuning.json b/shared/data/tuning.json
+index 128d2c6..c82466b 100644
+--- a/shared/data/tuning.json
++++ b/shared/data/tuning.json
+@@ -377,20 +377,20 @@
+         "flashMaxSeconds": 0,
+         "flashMinDot": 0
+       }
+     }
+   },
+   "mapMaterials": {
+     "sand_floor": "materials/anubis/sand_ground01.vmt",
+     "cobble_floor": "materials/cobblestone/hr_c/inferno/cobblestone_a.vmt",
+     "sand_wall": "materials/anubis/sandstone_wall01.vmt",
+     "plaster_wall": "materials/anubis/plaster_wall01_bot.vmt",
+-    "stone_wall": "materials/anubis/sandstone_wall03.vmt",
++    "stone_wall": "materials/anubis/hr_stone_wall05_plaster01.vmt",
+     "terracotta": "materials/de_cbble/rooftile_a_01.vmt",
+     "wood_door": "materials/de_cbble/door_wood_exterior_01.vmt",
+     "wood_crate": "materials/de_cbble/cratesm01.vmt",
+     "metal": "materials/metal/door01.vmt",
+     "shutter": "materials/metal/hr_metal/hr_metal_shutters_02.vmt",
+     "dark_stone": "materials/cobblestone/hr_c/inferno/cobblestone_b.vmt",
+     "awning": "materials/models/props/de_dust/hr_dust/dust_awnings/dust_awning_fabric_01.vmt"
+   }
+ }
+diff --git a/tools/importer/package-lock.json b/tools/importer/package-lock.json
+new file mode 100644
+index 0000000..06f9536
+--- /dev/null
++++ b/tools/importer/package-lock.json
+@@ -0,0 +1,2350 @@
++{
++  "name": "@web-strike/importer",
++  "version": "0.0.0",
++  "lockfileVersion": 3,
++  "requires": true,
++  "packages": {
++    "": {
++      "name": "@web-strike/importer",
++      "version": "0.0.0",
++      "devDependencies": {
++        "@types/node": "^24.0.0",
++        "sharp": "^0.35.6",
++        "tsx": "^4.20.0",
++        "typescript": "^5.9.0",
++        "vitest": "^4.0.0"
++      }
++    },
++    "node_modules/@emnapi/runtime": {
++      "version": "1.11.3",
++      "resolved": "https://registry.npmjs.org/@emnapi/runtime/-/runtime-1.11.3.tgz",
++      "integrity": "sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==",
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "dependencies": {
++        "tslib": "^2.4.0"
++      }
++    },
++    "node_modules/@esbuild/aix-ppc64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/aix-ppc64/-/aix-ppc64-0.28.2.tgz",
++      "integrity": "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "aix"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-arm": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-arm/-/android-arm-0.28.2.tgz",
++      "integrity": "sha512-kXXoiPVVGQcnIYGOeaovwOURpniDBpSq4A03qkQ+BMQqtGG6HYap3xne9C1O1yo4TR3qxlCX5IqqmX6fFo2Lqg==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-arm64/-/android-arm64-0.28.2.tgz",
++      "integrity": "sha512-5YfKeeI8qWfBZIX+u2xZC3Zlb3Os/gLS2sbEKM+I4ZOcsWmHS2WLysCcQZDAFRslDUU5Oiq44gf6PYN1vGwG5A==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-x64/-/android-x64-0.28.2.tgz",
++      "integrity": "sha512-O387ite7SzUyCcy3JQX4P4bLtEA7bLLkx+esve5JHnyYfNTxcVpXZo9jhdB0lTKN44gztELTdU7nS8Nr16Fs1Q==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/darwin-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz",
++      "integrity": "sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/darwin-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/darwin-x64/-/darwin-x64-0.28.2.tgz",
++      "integrity": "sha512-uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/freebsd-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-arm64/-/freebsd-arm64-0.28.2.tgz",
++      "integrity": "sha512-n+I0BTSRIoy+d6RPKnEVwql5UwBJolytvY4mAOIEJorKlqgPII8ix6slVVrfZ5Tnj7glIZvloylbB/EJPMWEXw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/freebsd-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-x64/-/freebsd-x64-0.28.2.tgz",
++      "integrity": "sha512-78XJTJkvPs0kz2w61301PJjXl4g7q3JqiYMZ/M/yVI73EHBrCRTgkhu9oqG7vPqq+a/yadEW8aD+agKlk5xrmg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-arm": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm/-/linux-arm-0.28.2.tgz",
++      "integrity": "sha512-XlDnu2q5yoqems+xay6wSAcg9DDD7K9RLKZEBOMZm3ckNpJBvOX20tSfby8KfrrhINDyv9V2YVZKY/SpoGJI8w==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
++      "integrity": "sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-ia32": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-ia32/-/linux-ia32-0.28.2.tgz",
++      "integrity": "sha512-CYbnj78HsIeA+DhgUKgFCfvNsTHFhMMrinUrMZpDXJXKN8T3XViTZ/+wtHeVxEWY8ewSzTFN+nRmSwO2tZaLUQ==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-loong64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-loong64/-/linux-loong64-0.28.2.tgz",
++      "integrity": "sha512-buwkd8nsph4R+ajRvw0qM5Hja/TXQow3ptzWO2EbG/cqcIkHloRrdlBtQlshyYGTNFvfkfJ5tpPLVkY4DtsPfQ==",
++      "cpu": [
++        "loong64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-mips64el": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-mips64el/-/linux-mips64el-0.28.2.tgz",
++      "integrity": "sha512-ZVykbDyk7519VwiNb9Lcj9m8XM6v5V9uKPvrEMkkEedVewf+0itkhahp4HDpgERXhwLRpWFypsGbG/J8s0QjJA==",
++      "cpu": [
++        "mips64el"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-ppc64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-ppc64/-/linux-ppc64-0.28.2.tgz",
++      "integrity": "sha512-CAXl+Dtd9UUuJd8pKKdwh6MLm3MUMiqMPmhZ3tTSXPqfyQ3vDl6R5hZdZ/kYojK4ofXtdfSv1tFq8XzWx3heNQ==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-riscv64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-riscv64/-/linux-riscv64-0.28.2.tgz",
++      "integrity": "sha512-GeXCej4IQtU1B+QlDV8W/RRvbzI3O/Stss+/bCXv4lZls5WGRtu2a+3JkA3i4qIUlMXpcHebWpF8AkJhATowuA==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-s390x": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-s390x/-/linux-s390x-0.28.2.tgz",
++      "integrity": "sha512-3H1weTYZPxt/WOhByszQZybS9w5lKzUn1FDMsgEChbHWQwHYQQRfBxgCcZvPhjHfKyJjIievvMmEUawJrdY9Dg==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
++      "integrity": "sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/netbsd-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-arm64/-/netbsd-arm64-0.28.2.tgz",
++      "integrity": "sha512-sSATRjPeDBg3pdgHoQfoYBob11Kk1FGa9lui5RIHZCoCkJa9QKlvl3/vKz2usCmYYjs7ymJR/2Nnsqe+Hjt5nw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "netbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/netbsd-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-x64/-/netbsd-x64-0.28.2.tgz",
++      "integrity": "sha512-lqnzCV+mM0gIADaKihiCg6ifgfU2L3h5E33rNQBN1Y4MaVGnzryzmvvf7UHxprpQdE8hpqLolJ9Rl+SkIRDpyw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "netbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openbsd-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-arm64/-/openbsd-arm64-0.28.2.tgz",
++      "integrity": "sha512-AL2qJILH7lNjrDmCQDvdxMfAUIv8KMNZOvrwAQ8i8//ntL9FflhOyMJ8OZSMBb8/AWXe3/5v5S20y3zCoZWKoQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openbsd-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-x64/-/openbsd-x64-0.28.2.tgz",
++      "integrity": "sha512-QtiuPytchRyC4rwUKhexJdQKvDuZ6hWloi3igqPQNUJCS1/v9EiO3UTOXR6A3FoMo4fnAKbWJdqaIwhOzh8qEw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openharmony-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/openharmony-arm64/-/openharmony-arm64-0.28.2.tgz",
++      "integrity": "sha512-WkhYDmpTjLvGlScA1rwjRUmhl4k8oXR3cIbtqWmELgU/dFeHHlEllxDvdWcNJV9rbzCexB5vz8gtNewWLgCT7Q==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openharmony"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/sunos-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/sunos-x64/-/sunos-x64-0.28.2.tgz",
++      "integrity": "sha512-GPMSkTOtMnv2U2F8gxe4Io6qmVs+YKyp832Etqqxr0hFngmXQ3rzwytelm3GIn7T4VviRUlf3sOgBOiTdvaf7g==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "sunos"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-arm64/-/win32-arm64-0.28.2.tgz",
++      "integrity": "sha512-PIhhEkE9uPBleRBrQEJpUn7MBnibZzbGzYWPmY3x+YoVg/95zbjB4CxPPOQ8l5tYYM4mMaCthF8/1DIfBQQyWQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-ia32": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-ia32/-/win32-ia32-0.28.2.tgz",
++      "integrity": "sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-x64": {
++      "version": "0.28.2",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@img/colour": {
++      "version": "1.1.0",
++      "resolved": "https://registry.npmjs.org/@img/colour/-/colour-1.1.0.tgz",
++      "integrity": "sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@img/sharp-darwin-arm64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-arm64/-/sharp-darwin-arm64-0.35.6.tgz",
++      "integrity": "sha512-KYADSb7k/uEBsH4qROTt7d3Kyw/6EhJ7U3cfAnS3lNLahelMWpLkCNkkYQEcC0fvo2B5v4zbRS+iNvcARKS57A==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-darwin-arm64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-darwin-x64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-x64/-/sharp-darwin-x64-0.35.6.tgz",
++      "integrity": "sha512-JmPryNzWaIMVgJp0wtGH9Cnzg2y9iZBCh0ZpydpjX81GrrJ6TV5fdZ2iqY/41dzXZNi7zUfNCrOEO/gyxb9WzA==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-darwin-x64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-freebsd-wasm32": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-freebsd-wasm32/-/sharp-freebsd-wasm32-0.35.6.tgz",
++      "integrity": "sha512-LJKJXPzEEodPm/sxojGM3Hyw+ZRLEyiGWb7kbFSKp45Myu5z6Nz8AtXvPxRPYLqrovf57fVx2vMJjp8QpyK1kw==",
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "dependencies": {
++        "@img/sharp-wasm32": "0.35.6"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-darwin-arm64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.5.tgz",
++      "integrity": "sha512-MJiGpG6czDeMzK6UdnrrCLYJEouGtLtsqiZZK8MOk0i+GPuKQ+lcpt7Hdi28h5Q0PLGpgTSm1AdWtAxSn6CD+A==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-darwin-x64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.5.tgz",
++      "integrity": "sha512-jFJxbGYWkY2heVwjNBMGq0C3p/iXO185mnTXXHmMsSU++/gUJRKRaeyEkNXAMq4/G5S+0wgI9cgJi6uPI+N1xw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-arm": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm/-/sharp-libvips-linux-arm-1.3.5.tgz",
++      "integrity": "sha512-rxz62CIW3nu8nVQtjNzLsxU3I590vF3KyD5WIlGAxkFRAF8SRgCxuwJDxMUDFoRXDohHFuBO9l3KNOBY4FfPzQ==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-arm64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.3.5.tgz",
++      "integrity": "sha512-uobFASVW42cKPBb+Vzk/ISzq9POzJ2BurZFvZqamTctzBxcAHc8mOBg3m+kxywHoDaOFziZeTg6uCcMv3s3vkA==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-ppc64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-ppc64/-/sharp-libvips-linux-ppc64-1.3.5.tgz",
++      "integrity": "sha512-GGNQrxW1GlzSrAYU1s0e6Uf8w24xefGnqxdeC5nebMq/3vG5zhn1nejvUOEmCP97K2W8OnE3jkz+mJiYZonR9g==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-riscv64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-riscv64/-/sharp-libvips-linux-riscv64-1.3.5.tgz",
++      "integrity": "sha512-GPkVkpYZ0SUIntq4rVW5rdw9MDYCMHnRk4rk7jUb9kyBHaK4hZIyzaco5c4scbcOrihrx00ju2moYIVwaQb76g==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-s390x": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-s390x/-/sharp-libvips-linux-s390x-1.3.5.tgz",
++      "integrity": "sha512-euEyiYAiYzQsQaMiD2ozdHIhv6z7zpQAQ/+DF4U+rK+WX5O/HOtoUG4gzE9RDG3SnH14fjmb0doIETOmSXIXnQ==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-x64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.5.tgz",
++      "integrity": "sha512-3VGDsRGFGVidz6AIeLWYxNlo6yZizVkEr0O3dgex6rsNHtCm6jgIj6bseSfOamn8Nq/Hcw6JZ9TxTT5ASjy+Sg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linuxmusl-arm64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/-/sharp-libvips-linuxmusl-arm64-1.3.5.tgz",
++      "integrity": "sha512-9HL8D3phclHet2O7tYDc2iCvXWwK53K2Aq8vAhyRP0sGlaaPkNrjPSIHB0Zv70OV/k2XEOfM/R/TOQZf5YqTuA==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linuxmusl-x64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-x64/-/sharp-libvips-linuxmusl-x64-1.3.5.tgz",
++      "integrity": "sha512-jqKulDPZucLJvnGhItA8h48eIiV8NbN5pPhYfv2KOYAA7JhuKSLIyrkhXcSoOpeTGpp6M9ALEPWR3WSD1lWTFg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-linux-arm": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm/-/sharp-linux-arm-0.35.6.tgz",
++      "integrity": "sha512-Bt+upJ9wz8U77LRFAX+Js8m4YV77rSJzQaproiujWp+iuGixrb5K7fiB45r4z6Ggr2bNKtwOTAAYz/QwfLtGjw==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-arm": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-arm64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm64/-/sharp-linux-arm64-0.35.6.tgz",
++      "integrity": "sha512-XcdFuf3VFqBnbe6GzK2HJVrm4qxZFjvVt7MUO3+kIY2vVVt92/6RgnFlyYPr2jIMMYh2L0u3y6Cu51W+vlDeXg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-arm64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-ppc64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-ppc64/-/sharp-linux-ppc64-0.35.6.tgz",
++      "integrity": "sha512-kjOL3DyNNtMZp/yMMNjak5F0LrAB0tdkI23mq5vLBqKBbT/z4+Xm3BIt588j/1OIuj2/zT37B6HuuL65KLDUJQ==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-ppc64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-riscv64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-riscv64/-/sharp-linux-riscv64-0.35.6.tgz",
++      "integrity": "sha512-Py3xmzx9Kdfon125Y8mhUxty+8HT002EZvXpO/5ChlBUssL7/wTsdioqe90ssgcKUacBIY6XPWDCNy3ga3vO7g==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-riscv64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-s390x": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-s390x/-/sharp-linux-s390x-0.35.6.tgz",
++      "integrity": "sha512-zaUowlVkx7BNhLh4FwTiR3rPK24BzgdS31V2FBdYZPVPqCjevlWj+UyoEvAjUEsaVAIBBWvJ3ykExLgMAIz/rQ==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-s390x": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-x64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz",
++      "integrity": "sha512-z3/TzV7HWy04uyYKJwZPoUIbiKeFhDZCfDbnSs8QidcXNT+EIWm5TqveYCRqcpN3prdZsG4rp58ImdPZXmeKQQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-x64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linuxmusl-arm64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-arm64/-/sharp-linuxmusl-arm64-0.35.6.tgz",
++      "integrity": "sha512-1Zm1Fls7MArY5PYUDb9NXjm12oKCmhMoT0gd2u+gIzzXURtEe00Z7iBOYmgHmeSOk2vnQt1mQ73wvnRoWLT5Ag==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linuxmusl-arm64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linuxmusl-x64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-x64/-/sharp-linuxmusl-x64-0.35.6.tgz",
++      "integrity": "sha512-PW4giS1EckJ9xRssMaqByoapbipIlHqeisneFxzyMfe6DzWm7l0n7P/6pYXisNKVG0YCLpGi2O7SHlap0qn7Fg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linuxmusl-x64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-wasm32": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-wasm32/-/sharp-wasm32-0.35.6.tgz",
++      "integrity": "sha512-rHnklXQRJbyqcbSXK6mKSep9M9XM70xtiYQfwmlgzlWDgXutzvDXRL8Si2lYleuypW1VENqZoupsiKJEaS0kjg==",
++      "dev": true,
++      "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
++      "optional": true,
++      "dependencies": {
++        "@emnapi/runtime": "^1.11.3"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-webcontainers-wasm32": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-webcontainers-wasm32/-/sharp-webcontainers-wasm32-0.35.6.tgz",
++      "integrity": "sha512-N7Bw58M1wpNGLdW7i0PQ79Mrp9btFePJEee68kD1ucxBcMbEwbQHGrzClqDZ1S7eNDK5LuSqs661VwW9LilAlA==",
++      "cpu": [
++        "wasm32"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "dependencies": {
++        "@img/sharp-wasm32": "0.35.6"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-win32-arm64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-win32-arm64/-/sharp-win32-arm64-0.35.6.tgz",
++      "integrity": "sha512-KpzGhqW+gri4DQI2qWNSWFluXyX6Ads+9I+zAvfTzBJGPV77M8fx7pNSrt/U9LiYpgQwLFxINl0QpKckYD5h3A==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0 AND LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-win32-ia32": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-win32-ia32/-/sharp-win32-ia32-0.35.6.tgz",
++      "integrity": "sha512-c/6yly6sQDY0C4f95WJ798K6pkzVETMrxCoWeaZAS7G/GKdQAgJXZZ410KhTle0xsmVYn1APJgiuSERRIgX4FQ==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "Apache-2.0 AND LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": "^20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-win32-x64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-win32-x64/-/sharp-win32-x64-0.35.6.tgz",
++      "integrity": "sha512-EUgDbmorr4LYwGXHxhioVad3HkCu3kFVuuDzIQqEKrk6XwOCxXEIgqQchMdZpzfb1rnWLa/jDlC2ZLU5hz6zNQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0 AND LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@jridgewell/sourcemap-codec": {
++      "version": "1.6.0",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/@oxc-project/types": {
++      "version": "0.164.0",
++      "dev": true,
++      "license": "MIT",
++      "funding": {
++        "url": "https://github.com/sponsors/oxc-project"
++      }
++    },
++    "node_modules/@rolldown/binding-android-arm-eabi": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-android-arm-eabi/-/binding-android-arm-eabi-1.6.0.tgz",
++      "integrity": "sha512-YMjMgmqf/nk+tzo2uKPmggduG4Ep9PU55Q9neFpo1b22ptLEl0+Ojww4pPh9uFaI7En7ylfX/RUh9WU6RBGq6w==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-android-arm64": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-android-arm64/-/binding-android-arm64-1.6.0.tgz",
++      "integrity": "sha512-Arp/Q73KCgnKzor/mYxJe7+Ev3d6aO+hdkK18DdILNRANJ+13MuE5GW6b1msPa56Glselr+WIIMIgvWswbGuMg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-darwin-arm64": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-darwin-arm64/-/binding-darwin-arm64-1.6.0.tgz",
++      "integrity": "sha512-kUcrlr6013TFzjkM4tcZfPFRERTn2RsGgrOjdxCCPrp1Qnx1DXN3fwAQDAtfO7i2KzpzcnVc90YSeI3/8KHGhQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-darwin-x64": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-darwin-x64/-/binding-darwin-x64-1.6.0.tgz",
++      "integrity": "sha512-3yNPT2FTwiEBdkevHdXKtP8a0Q6voIUrSQFPEoljKSPJYEUZybGKkWM1sOxbkpC7MxGKEfx7QjIZN0Fjd1KQWA==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-freebsd-x64": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-freebsd-x64/-/binding-freebsd-x64-1.6.0.tgz",
++      "integrity": "sha512-76kz89+iJAc5BsCB9/l1+uD0/OcTAEs2sfYD5chqZzYI8Ndpt8omRYrh5PkXfx7ZGtdLj/0QAPOSvMEKiTnVYA==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-linux-arm-gnueabihf": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-arm-gnueabihf/-/binding-linux-arm-gnueabihf-1.6.0.tgz",
++      "integrity": "sha512-8cKhSRoBx+lZlsSC2wLmxFYRZTdhFL9i2nbmX7X87yV3q0684LJuV/BGLXfegeLq5UDY4I4aaEiMkx3hRaZhlw==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-linux-arm64-gnu": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-arm64-gnu/-/binding-linux-arm64-gnu-1.6.0.tgz",
++      "integrity": "sha512-UqQU5+Sb1Pz69Owl0aOWPFy0d1n3HAKM5aVATw2nH3IpoZkfMi96p5vJRtjJxEPfPRaA3v5Kdku1ExbeM7lG0A==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-linux-arm64-musl": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-arm64-musl/-/binding-linux-arm64-musl-1.6.0.tgz",
++      "integrity": "sha512-i1FzHA/zY03Ri01exOVOjfDEGn2agbJFWcVjUdr13dGHfoLk6L4O/sN/3eyBBhtFJkPamKYols5Z2fIFk7GonA==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-linux-ppc64-gnu": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-ppc64-gnu/-/binding-linux-ppc64-gnu-1.6.0.tgz",
++      "integrity": "sha512-2Yj9aJhXZUXjg832eLgdqx1MFqsLWLC0285bJOPDk8xywNaDMqUo+hDhglwDA0/sj25U0RzB7wGZBxbHGWKxug==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-linux-s390x-gnu": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-s390x-gnu/-/binding-linux-s390x-gnu-1.6.0.tgz",
++      "integrity": "sha512-t3ULUwmiMOnCY/g7FlqGJMbjiNZ0L0JcwD9LKQfo+UOVgC2EYStbptS7E0CkyquNAv1RuVISfLgjkLyNo9KIlw==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-linux-x64-gnu": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.6.0.tgz",
++      "integrity": "sha512-Y9Re7e4aVfA/lfgVMbbMb9+D2d4kZzqnIz1EpfM38anIuz2fE1TkJt+143oXY7qvOk+lyVBxljBXWaWRdUZlCg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-linux-x64-musl": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-linux-x64-musl/-/binding-linux-x64-musl-1.6.0.tgz",
++      "integrity": "sha512-OxehJv+vK1JmD950aDJ60SdunzRWgXs3CEu0L7TSObEN9KLfK6ivszN2t7U+Yyd5oFK7ltkkfd3IAdio5triJw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-openharmony-arm64": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-openharmony-arm64/-/binding-openharmony-arm64-1.6.0.tgz",
++      "integrity": "sha512-RaxEZO6i52uiwpySyPtHtt+5piyxCGuK+3wKiR79rYpEa8S0/4ckQ4589m8yhRZuRWuZo8JsmfhT/LDF8GbLCA==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openharmony"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-wasm32-wasi": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-wasm32-wasi/-/binding-wasm32-wasi-1.6.0.tgz",
++      "integrity": "sha512-YNbCfRtylAMEQkflmrQoUXmkmJ1lURu/Fm7SWHw3Pb3ZRhnFiOc4Ma+57/qHGF2tiQfOW/3J7gUk6xHpzw1Maw==",
++      "cpu": [
++        "wasm32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "dependencies": {
++        "@oxc-project/types": "0.164.0"
++      },
++      "engines": {
++        "node": "^20.19.0 || ^22.13.0 || >=23.5.0"
++      }
++    },
++    "node_modules/@rolldown/binding-win32-arm64-msvc": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@rolldown/binding-win32-arm64-msvc/-/binding-win32-arm64-msvc-1.6.0.tgz",
++      "integrity": "sha512-8sFFBSzh/1HOH31mK2lvjVKsWB/nWS8SpxV/WmaJEsvhr2xQ4umPknatY2vDVPlq/L8om65dGZyRDlnz5gwD1Q==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/binding-win32-x64-msvc": {
++      "version": "1.6.0",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      }
++    },
++    "node_modules/@rolldown/pluginutils": {
++      "version": "1.1.2",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/@standard-schema/spec": {
++      "version": "1.1.0",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/@types/chai": {
++      "version": "5.2.3",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@types/deep-eql": "*",
++        "assertion-error": "^2.0.1"
++      }
++    },
++    "node_modules/@types/deep-eql": {
++      "version": "4.0.2",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/@types/estree": {
++      "version": "1.0.11",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/@types/node": {
++      "version": "24.19.5",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "undici-types": ">=7.24.0 <7.24.7"
++      }
++    },
++    "node_modules/@vitest/expect": {
++      "version": "4.1.12",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@standard-schema/spec": "^1.1.0",
++        "@types/chai": "^5.2.2",
++        "@vitest/spy": "4.1.12",
++        "@vitest/utils": "4.1.12",
++        "chai": "^6.2.2",
++        "tinyrainbow": "^3.1.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/vitest"
++      }
++    },
++    "node_modules/@vitest/mocker": {
++      "version": "4.1.12",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/spy": "4.1.12",
++        "estree-walker": "^3.0.3",
++        "magic-string": "^0.30.21"
++      },
++      "funding": {
++        "url": "https://opencollective.com/vitest"
++      },
++      "peerDependencies": {
++        "msw": "^2.4.9",
++        "vite": "^6.0.0 || ^7.0.0 || ^8.0.0"
++      },
++      "peerDependenciesMeta": {
++        "msw": {
++          "optional": true
++        },
++        "vite": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/@vitest/pretty-format": {
++      "version": "4.1.12",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "tinyrainbow": "^3.1.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/vitest"
++      }
++    },
++    "node_modules/@vitest/runner": {
++      "version": "4.1.12",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/utils": "4.1.12",
++        "pathe": "^2.0.3"
++      },
++      "funding": {
++        "url": "https://opencollective.com/vitest"
++      }
++    },
++    "node_modules/@vitest/snapshot": {
++      "version": "4.1.12",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/pretty-format": "4.1.12",
++        "@vitest/utils": "4.1.12",
++        "magic-string": "^0.30.21",
++        "pathe": "^2.0.3"
++      },
++      "funding": {
++        "url": "https://opencollective.com/vitest"
++      }
++    },
++    "node_modules/@vitest/spy": {
++      "version": "4.1.12",
++      "dev": true,
++      "license": "MIT",
++      "funding": {
++        "url": "https://opencollective.com/vitest"
++      }
++    },
++    "node_modules/@vitest/utils": {
++      "version": "4.1.12",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/pretty-format": "4.1.12",
++        "convert-source-map": "^2.0.0",
++        "tinyrainbow": "^3.1.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/vitest"
++      }
++    },
++    "node_modules/assertion-error": {
++      "version": "2.0.1",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=12"
++      }
++    },
++    "node_modules/chai": {
++      "version": "6.3.0",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/convert-source-map": {
++      "version": "2.0.0",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/detect-libc": {
++      "version": "2.1.2",
++      "dev": true,
++      "license": "Apache-2.0",
++      "engines": {
++        "node": ">=8"
++      }
++    },
++    "node_modules/es-module-lexer": {
++      "version": "2.3.2",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/esbuild": {
++      "version": "0.28.2",
++      "dev": true,
++      "hasInstallScript": true,
++      "license": "MIT",
++      "bin": {
++        "esbuild": "bin/esbuild"
++      },
++      "engines": {
++        "node": ">=18"
++      },
++      "optionalDependencies": {
++        "@esbuild/aix-ppc64": "0.28.2",
++        "@esbuild/android-arm": "0.28.2",
++        "@esbuild/android-arm64": "0.28.2",
++        "@esbuild/android-x64": "0.28.2",
++        "@esbuild/darwin-arm64": "0.28.2",
++        "@esbuild/darwin-x64": "0.28.2",
++        "@esbuild/freebsd-arm64": "0.28.2",
++        "@esbuild/freebsd-x64": "0.28.2",
++        "@esbuild/linux-arm": "0.28.2",
++        "@esbuild/linux-arm64": "0.28.2",
++        "@esbuild/linux-ia32": "0.28.2",
++        "@esbuild/linux-loong64": "0.28.2",
++        "@esbuild/linux-mips64el": "0.28.2",
++        "@esbuild/linux-ppc64": "0.28.2",
++        "@esbuild/linux-riscv64": "0.28.2",
++        "@esbuild/linux-s390x": "0.28.2",
++        "@esbuild/linux-x64": "0.28.2",
++        "@esbuild/netbsd-arm64": "0.28.2",
++        "@esbuild/netbsd-x64": "0.28.2",
++        "@esbuild/openbsd-arm64": "0.28.2",
++        "@esbuild/openbsd-x64": "0.28.2",
++        "@esbuild/openharmony-arm64": "0.28.2",
++        "@esbuild/sunos-x64": "0.28.2",
++        "@esbuild/win32-arm64": "0.28.2",
++        "@esbuild/win32-ia32": "0.28.2",
++        "@esbuild/win32-x64": "0.28.2"
++      }
++    },
++    "node_modules/estree-walker": {
++      "version": "3.0.3",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@types/estree": "^1.0.0"
++      }
++    },
++    "node_modules/expect-type": {
++      "version": "1.4.0",
++      "dev": true,
++      "license": "Apache-2.0",
++      "engines": {
++        "node": ">=12.0.0"
++      }
++    },
++    "node_modules/fdir": {
++      "version": "6.5.0",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=12.0.0"
++      },
++      "peerDependencies": {
++        "picomatch": "^3 || ^4"
++      },
++      "peerDependenciesMeta": {
++        "picomatch": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/fsevents": {
++      "version": "2.3.3",
++      "resolved": "https://registry.npmjs.org/fsevents/-/fsevents-2.3.3.tgz",
++      "integrity": "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==",
++      "dev": true,
++      "hasInstallScript": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": "^8.16.0 || ^10.6.0 || >=11.0.0"
++      }
++    },
++    "node_modules/lightningcss": {
++      "version": "1.33.0",
++      "dev": true,
++      "license": "MPL-2.0",
++      "dependencies": {
++        "detect-libc": "^2.0.3"
++      },
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      },
++      "optionalDependencies": {
++        "lightningcss-android-arm64": "1.33.0",
++        "lightningcss-darwin-arm64": "1.33.0",
++        "lightningcss-darwin-x64": "1.33.0",
++        "lightningcss-freebsd-x64": "1.33.0",
++        "lightningcss-linux-arm-gnueabihf": "1.33.0",
++        "lightningcss-linux-arm64-gnu": "1.33.0",
++        "lightningcss-linux-arm64-musl": "1.33.0",
++        "lightningcss-linux-x64-gnu": "1.33.0",
++        "lightningcss-linux-x64-musl": "1.33.0",
++        "lightningcss-win32-arm64-msvc": "1.33.0",
++        "lightningcss-win32-x64-msvc": "1.33.0"
++      }
++    },
++    "node_modules/lightningcss-android-arm64": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-android-arm64/-/lightningcss-android-arm64-1.33.0.tgz",
++      "integrity": "sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-darwin-arm64": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-darwin-arm64/-/lightningcss-darwin-arm64-1.33.0.tgz",
++      "integrity": "sha512-Sciaz8eenNTKn9b3t7+xr0ipTp9YxKQY4npwQ3mrRuL0BAVHBLyZxofhaKBAVtzmtRZ/zTyo0/to4B1uWG/Djg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-darwin-x64": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-darwin-x64/-/lightningcss-darwin-x64-1.33.0.tgz",
++      "integrity": "sha512-Z5UPAxzrjlWNNyGy6i65cJzzvgJ5D3T6wMvs+gWpY9d7qRhANrxqAp6LhxIgZhWEw18RfJTGcRxjuLIBr+m8XQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-freebsd-x64": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-freebsd-x64/-/lightningcss-freebsd-x64-1.33.0.tgz",
++      "integrity": "sha512-QQM/Ti/hQajJwCY+RiWuCZ9sdtI/XQk7nDK5vC8kkdwixezOlDgvDx7+RT+QjK6FcFT4MpsuoBnHIo/O3StRRg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-linux-arm-gnueabihf": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-linux-arm-gnueabihf/-/lightningcss-linux-arm-gnueabihf-1.33.0.tgz",
++      "integrity": "sha512-N7FVBe6iS24MlM6R/4RBTxGhQheZGs7tiQ9U32UtF75NzP5Q7xWPRqLBCKxlRQRk3rY1jCIPLzx7WzOhuUIRLQ==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-linux-arm64-gnu": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-linux-arm64-gnu/-/lightningcss-linux-arm64-gnu-1.33.0.tgz",
++      "integrity": "sha512-j2v/itmy4HlNxlc6voKXYgBqNi0Ng2LShg4z7GufpEgs05P+2suBVyi9I6YHq5uoVFx9ETin3eCEhLVyXGQnKg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-linux-arm64-musl": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-linux-arm64-musl/-/lightningcss-linux-arm64-musl-1.33.0.tgz",
++      "integrity": "sha512-yiO5ROMuYQgXbC60yjZU5CYSFZGKXL0HFATXt9mHJn1+zW55oCtMI9NfcVhYLMFDL7gV7oBPon/EmMMGg2OvtQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-linux-x64-gnu": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-linux-x64-gnu/-/lightningcss-linux-x64-gnu-1.33.0.tgz",
++      "integrity": "sha512-ar+Ju7LmcN0Jo4FpL4hpFybwNG9/3A/Br5KW2n2jyODg3MEZXaDYADdemoNS+BDNfMgKvylJLj4S5tyRActuAg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-linux-x64-musl": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-linux-x64-musl/-/lightningcss-linux-x64-musl-1.33.0.tgz",
++      "integrity": "sha512-RYiYbkokw0trfKqqzfF55lginwEPrD3OJDfTuJzFs1MK6iFnDenaz1fqLLtX4ITG3OktJQXOeTaw1awrBAlZPw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-win32-arm64-msvc": {
++      "version": "1.33.0",
++      "resolved": "https://registry.npmjs.org/lightningcss-win32-arm64-msvc/-/lightningcss-win32-arm64-msvc-1.33.0.tgz",
++      "integrity": "sha512-1K+MPfLSFVpphzpdbfkhlWk6wBrTObBzS2T6db10PNOZgR9GoVsAWzwNyuhUYYbTp23j+4RrncfujZ4uAzXvwA==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/lightningcss-win32-x64-msvc": {
++      "version": "1.33.0",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MPL-2.0",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">= 12.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/parcel"
++      }
++    },
++    "node_modules/magic-string": {
++      "version": "0.30.21",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@jridgewell/sourcemap-codec": "^1.5.5"
++      }
++    },
++    "node_modules/nanoid": {
++      "version": "3.3.20",
++      "dev": true,
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/ai"
++        }
++      ],
++      "license": "MIT",
++      "bin": {
++        "nanoid": "bin/nanoid.cjs"
++      },
++      "engines": {
++        "node": "^10 || ^12 || ^13.7 || ^14 || >=15.0.1"
++      }
++    },
++    "node_modules/napi-windows-process-start-time": {
++      "version": "0.1.0",
++      "cpu": [
++        "x64",
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=20"
++      }
++    },
++    "node_modules/obug": {
++      "version": "2.2.1",
++      "dev": true,
++      "funding": [
++        "https://github.com/sponsors/sxzz",
++        "https://opencollective.com/debug"
++      ],
++      "license": "MIT",
++      "engines": {
++        "node": ">=12.20.0"
++      }
++    },
++    "node_modules/pathe": {
++      "version": "2.0.3",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/picocolors": {
++      "version": "1.1.1",
++      "dev": true,
++      "license": "ISC"
++    },
++    "node_modules/picomatch": {
++      "version": "4.0.7",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=12"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/jonschlinkert"
++      }
++    },
++    "node_modules/postcss": {
++      "version": "8.5.35",
++      "dev": true,
++      "funding": [
++        {
++          "type": "opencollective",
++          "url": "https://opencollective.com/postcss/"
++        },
++        {
++          "type": "tidelift",
++          "url": "https://tidelift.com/funding/github/npm/postcss"
++        },
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/ai"
++        }
++      ],
++      "license": "MIT",
++      "dependencies": {
++        "nanoid": "^3.3.20",
++        "picocolors": "^1.1.1",
++        "source-map-js": "^1.3.0"
++      },
++      "engines": {
++        "node": "^10 || ^12 || >=14"
++      }
++    },
++    "node_modules/rolldown": {
++      "version": "1.6.0",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@oxc-project/types": "=0.164.0",
++        "@rolldown/pluginutils": "^1.0.0"
++      },
++      "bin": {
++        "rolldown": "bin/cli.mjs"
++      },
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      },
++      "optionalDependencies": {
++        "@rolldown/binding-android-arm-eabi": "1.6.0",
++        "@rolldown/binding-android-arm64": "1.6.0",
++        "@rolldown/binding-darwin-arm64": "1.6.0",
++        "@rolldown/binding-darwin-x64": "1.6.0",
++        "@rolldown/binding-freebsd-x64": "1.6.0",
++        "@rolldown/binding-linux-arm-gnueabihf": "1.6.0",
++        "@rolldown/binding-linux-arm64-gnu": "1.6.0",
++        "@rolldown/binding-linux-arm64-musl": "1.6.0",
++        "@rolldown/binding-linux-ppc64-gnu": "1.6.0",
++        "@rolldown/binding-linux-s390x-gnu": "1.6.0",
++        "@rolldown/binding-linux-x64-gnu": "1.6.0",
++        "@rolldown/binding-linux-x64-musl": "1.6.0",
++        "@rolldown/binding-openharmony-arm64": "1.6.0",
++        "@rolldown/binding-wasm32-wasi": "1.6.0",
++        "@rolldown/binding-win32-arm64-msvc": "1.6.0",
++        "@rolldown/binding-win32-x64-msvc": "1.6.0"
++      }
++    },
++    "node_modules/semver": {
++      "version": "7.8.6",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
++      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
++      "dev": true,
++      "license": "ISC",
++      "bin": {
++        "semver": "bin/semver.js"
++      },
++      "engines": {
++        "node": ">=10"
++      }
++    },
++    "node_modules/sharp": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/sharp/-/sharp-0.35.6.tgz",
++      "integrity": "sha512-6MTx2/BiKtKIqmYG49Rovjaw9pSk/CM8w4Dy6gMCPFKw+ZpK/icwIJQnEGlkIzCR+HS4arUBzxNM6sE9CgNyeA==",
++      "dev": true,
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@img/colour": "^1.1.0",
++        "detect-libc": "^2.1.2",
++        "semver": "^7.8.6"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-darwin-arm64": "0.35.6",
++        "@img/sharp-darwin-x64": "0.35.6",
++        "@img/sharp-freebsd-wasm32": "0.35.6",
++        "@img/sharp-libvips-darwin-arm64": "1.3.5",
++        "@img/sharp-libvips-darwin-x64": "1.3.5",
++        "@img/sharp-libvips-linux-arm": "1.3.5",
++        "@img/sharp-libvips-linux-arm64": "1.3.5",
++        "@img/sharp-libvips-linux-ppc64": "1.3.5",
++        "@img/sharp-libvips-linux-riscv64": "1.3.5",
++        "@img/sharp-libvips-linux-s390x": "1.3.5",
++        "@img/sharp-libvips-linux-x64": "1.3.5",
++        "@img/sharp-libvips-linuxmusl-arm64": "1.3.5",
++        "@img/sharp-libvips-linuxmusl-x64": "1.3.5",
++        "@img/sharp-linux-arm": "0.35.6",
++        "@img/sharp-linux-arm64": "0.35.6",
++        "@img/sharp-linux-ppc64": "0.35.6",
++        "@img/sharp-linux-riscv64": "0.35.6",
++        "@img/sharp-linux-s390x": "0.35.6",
++        "@img/sharp-linux-x64": "0.35.6",
++        "@img/sharp-linuxmusl-arm64": "0.35.6",
++        "@img/sharp-linuxmusl-x64": "0.35.6",
++        "@img/sharp-webcontainers-wasm32": "0.35.6",
++        "@img/sharp-win32-arm64": "0.35.6",
++        "@img/sharp-win32-ia32": "0.35.6",
++        "@img/sharp-win32-x64": "0.35.6"
++      },
++      "peerDependenciesMeta": {
++        "@types/node": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/siginfo": {
++      "version": "2.0.0",
++      "dev": true,
++      "license": "ISC"
++    },
++    "node_modules/source-map-js": {
++      "version": "1.3.0",
++      "dev": true,
++      "license": "BSD-3-Clause",
++      "engines": {
++        "node": ">=6.0.0"
++      }
++    },
++    "node_modules/stackback": {
++      "version": "0.0.2",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/std-env": {
++      "version": "4.3.0",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/tinybench": {
++      "version": "2.9.0",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/tinyexec": {
++      "version": "1.6.0",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/tinyglobby": {
++      "version": "0.2.17",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "fdir": "^6.5.0",
++        "picomatch": "^4.0.4"
++      },
++      "engines": {
++        "node": ">=12.0.0"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/SuperchupuDev"
++      }
++    },
++    "node_modules/tinyrainbow": {
++      "version": "3.2.1",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=14.0.0"
++      }
++    },
++    "node_modules/tslib": {
++      "version": "2.9.1",
++      "resolved": "https://registry.npmjs.org/tslib/-/tslib-2.9.1.tgz",
++      "integrity": "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==",
++      "dev": true,
++      "license": "0BSD",
++      "optional": true
++    },
++    "node_modules/tsx": {
++      "version": "4.23.16",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "esbuild": "~0.28.0"
++      },
++      "bin": {
++        "tsx": "dist/cli.mjs"
++      },
++      "engines": {
++        "node": ">=18.0.0"
++      },
++      "optionalDependencies": {
++        "fsevents": "~2.3.3"
++      }
++    },
++    "node_modules/typescript": {
++      "version": "5.9.3",
++      "dev": true,
++      "license": "Apache-2.0",
++      "bin": {
++        "tsc": "bin/tsc",
++        "tsserver": "bin/tsserver"
++      },
++      "engines": {
++        "node": ">=14.17"
++      }
++    },
++    "node_modules/undici-types": {
++      "version": "7.24.6",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/vite": {
++      "version": "8.4.6",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "lightningcss": "^1.33.0",
++        "picomatch": "^4.0.7",
++        "postcss": "^8.5.35",
++        "rolldown": "~1.6.0",
++        "tinyglobby": "^0.2.17"
++      },
++      "bin": {
++        "vite": "bin/vite.js"
++      },
++      "engines": {
++        "node": "^20.19.0 || >=22.12.0"
++      },
++      "funding": {
++        "url": "https://github.com/vitejs/vite?sponsor=1"
++      },
++      "optionalDependencies": {
++        "fsevents": "~2.3.3",
++        "napi-windows-process-start-time": "^0.1.0"
++      },
++      "peerDependencies": {
++        "@types/node": "^20.19.0 || >=22.12.0",
++        "@vitejs/devtools": "^0.7.1 || ^0.8.0 || ^0.9.0",
++        "esbuild": "^0.27.0 || ^0.28.0",
++        "jiti": ">=1.21.0",
++        "less": "^4.0.0",
++        "sass": "^1.70.0",
++        "sass-embedded": "^1.70.0",
++        "stylus": ">=0.54.8",
++        "sugarss": "^5.0.0",
++        "terser": "^5.16.0",
++        "tsx": "^4.8.1",
++        "yaml": "^2.4.2"
++      },
++      "peerDependenciesMeta": {
++        "@types/node": {
++          "optional": true
++        },
++        "@vitejs/devtools": {
++          "optional": true
++        },
++        "esbuild": {
++          "optional": true
++        },
++        "jiti": {
++          "optional": true
++        },
++        "less": {
++          "optional": true
++        },
++        "sass": {
++          "optional": true
++        },
++        "sass-embedded": {
++          "optional": true
++        },
++        "stylus": {
++          "optional": true
++        },
++        "sugarss": {
++          "optional": true
++        },
++        "terser": {
++          "optional": true
++        },
++        "tsx": {
++          "optional": true
++        },
++        "yaml": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/vitest": {
++      "version": "4.1.12",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/expect": "4.1.12",
++        "@vitest/mocker": "4.1.12",
++        "@vitest/pretty-format": "4.1.12",
++        "@vitest/runner": "4.1.12",
++        "@vitest/snapshot": "4.1.12",
++        "@vitest/spy": "4.1.12",
++        "@vitest/utils": "4.1.12",
++        "es-module-lexer": "^2.0.0",
++        "expect-type": "^1.3.0",
++        "magic-string": "^0.30.21",
++        "obug": "^2.1.1",
++        "pathe": "^2.0.3",
++        "picomatch": "^4.0.3",
++        "std-env": "^4.0.0-rc.1",
++        "tinybench": "^2.9.0",
++        "tinyexec": "^1.0.2",
++        "tinyglobby": "^0.2.15",
++        "tinyrainbow": "^3.1.0",
++        "vite": "^6.0.0 || ^7.0.0 || ^8.0.0",
++        "why-is-node-running": "^2.3.0"
++      },
++      "bin": {
++        "vitest": "vitest.mjs"
++      },
++      "engines": {
++        "node": "^20.0.0 || ^22.0.0 || >=24.0.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/vitest"
++      },
++      "peerDependencies": {
++        "@edge-runtime/vm": "*",
++        "@opentelemetry/api": "^1.9.0",
++        "@types/node": "^20.0.0 || ^22.0.0 || >=24.0.0",
++        "@vitest/browser-playwright": "4.1.12",
++        "@vitest/browser-preview": "4.1.12",
++        "@vitest/browser-webdriverio": "^4.1.11",
++        "@vitest/coverage-istanbul": "4.1.12",
++        "@vitest/coverage-v8": "4.1.12",
++        "@vitest/ui": "4.1.12",
++        "happy-dom": "*",
++        "jsdom": "*",
++        "vite": "^6.0.0 || ^7.0.0 || ^8.0.0"
++      },
++      "peerDependenciesMeta": {
++        "@edge-runtime/vm": {
++          "optional": true
++        },
++        "@opentelemetry/api": {
++          "optional": true
++        },
++        "@types/node": {
++          "optional": true
++        },
++        "@vitest/browser-playwright": {
++          "optional": true
++        },
++        "@vitest/browser-preview": {
++          "optional": true
++        },
++        "@vitest/browser-webdriverio": {
++          "optional": true
++        },
++        "@vitest/coverage-istanbul": {
++          "optional": true
++        },
++        "@vitest/coverage-v8": {
++          "optional": true
++        },
++        "@vitest/ui": {
++          "optional": true
++        },
++        "happy-dom": {
++          "optional": true
++        },
++        "jsdom": {
++          "optional": true
++        },
++        "vite": {
++          "optional": false
++        }
++      }
++    },
++    "node_modules/why-is-node-running": {
++      "version": "2.3.0",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "siginfo": "^2.0.0",
++        "stackback": "0.0.2"
++      },
++      "bin": {
++        "why-is-node-running": "cli.js"
++      },
++      "engines": {
++        "node": ">=8"
++      }
++    }
++  }
++}
+diff --git a/tools/importer/package.json b/tools/importer/package.json
+index 9ded60d..697acc3 100644
+--- a/tools/importer/package.json
++++ b/tools/importer/package.json
+@@ -4,15 +4,16 @@
+   "version": "0.0.0",
+   "type": "module",
+   "scripts": {
+     "import": "tsx src/cli.ts",
+     "test": "vitest",
+     "build": "tsc --noEmit",
+     "typecheck": "tsc --noEmit"
+   },
+   "devDependencies": {
+     "@types/node": "^24.0.0",
++    "sharp": "^0.35.6",
+     "tsx": "^4.20.0",
+     "typescript": "^5.9.0",
+     "vitest": "^4.0.0"
+   }
+ }
+diff --git a/tools/importer/src/cli.ts b/tools/importer/src/cli.ts
+index c806068..04cb921 100644
+--- a/tools/importer/src/cli.ts
++++ b/tools/importer/src/cli.ts
+@@ -1,71 +1,36 @@
+-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+ import { join, resolve } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+-import { buildGameData, loadTuning, type GameData } from './items';
++import { runImport } from './media';
+ 
+-export interface ImportReport {
+-  stage: 'data';
+-  sourceDir: string;
+-  generatedAt: string;
+-  counts: { weapons: number; grenades: number; gear: number };
+-  warnings: string[];
+-}
+-
+-/** Data stage of the importer: validates the source root and writes generated/data/*.json. */
+-export function runDataStage(sourceDir: string, repoRoot: string): { data: GameData; report: ImportReport } {
+-  const itemsPath = join(sourceDir, 'scripts', 'items', 'items_game.txt');
+-  const vpkPath = join(sourceDir, 'pak01_dir.vpk');
+-  const missing = [itemsPath, vpkPath].filter((path) => !existsSync(path));
+-  if (missing.length > 0) {
+-    throw new Error(
+-      `Invalid reference game directory "${sourceDir}": missing ${missing.join(', ')}. ` +
+-        'Pass the local reference-game directory that contains scripts/items/items_game.txt and pak01_dir.vpk.',
+-    );
+-  }
+-
+-  const tuningPath = join(repoRoot, 'shared', 'data', 'tuning.json');
+-  const data = buildGameData(sourceDir, loadTuning(tuningPath));
+-
+-  const outDir = join(repoRoot, 'generated', 'data');
+-  mkdirSync(outDir, { recursive: true });
+-  writeFileSync(join(outDir, 'weapons.json'), `${JSON.stringify(data, null, 2)}\n`);
+-
+-  const report: ImportReport = {
+-    stage: 'data',
+-    sourceDir: resolve(sourceDir),
+-    generatedAt: new Date().toISOString(),
+-    counts: {
+-      weapons: Object.keys(data.weapons).length,
+-      grenades: Object.keys(data.grenades).length,
+-      gear: Object.keys(data.gear).length,
+-    },
+-    warnings: [],
+-  };
+-  writeFileSync(join(outDir, 'import-report.json'), `${JSON.stringify(report, null, 2)}\n`);
+-  return { data, report };
+-}
+-
+-function main(argv: string[]): number {
++async function main(argv: string[]): Promise<number> {
+   const [sourceDir, repoRoot] = argv;
+   if (!sourceDir || !repoRoot) {
+     console.error('Usage: npm --prefix tools/importer run import -- <sourceDir> <repoRoot>');
+     return 1;
+   }
+   // `npm --prefix tools/importer run import -- <src> .` runs with cwd=tools/importer; INIT_CWD is the caller's cwd.
+   const repoRootAbs = resolve(process.env.INIT_CWD ?? process.cwd(), repoRoot);
+-  const { report } = runDataStage(sourceDir, repoRootAbs);
+-  const outPath = join(repoRootAbs, 'generated', 'data', 'weapons.json');
++  const result = await runImport(sourceDir, repoRootAbs);
++  for (const warning of result.warnings) console.warn(`Warning: ${warning}`);
++  console.log(
++    `Wrote ${join(repoRootAbs, 'generated', 'data', 'weapons.json')} (${Object.keys(result.weapons.weapons).length} weapons, ` +
++      `${Object.keys(result.weapons.grenades).length} grenades, ${Object.keys(result.weapons.gear).length} gear)`,
++  );
+   console.log(
+-    `Wrote ${outPath} (${report.counts.weapons} weapons, ${report.counts.grenades} grenades, ${report.counts.gear} gear)`,
++    `Wrote ${join(repoRootAbs, 'generated', 'assets', 'manifest.json')} ` +
++      `(${result.files.length} files, ${result.totalBytes} bytes)`,
+   );
+   return 0;
+ }
+ 
+ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+-  try {
+-    process.exitCode = main(process.argv.slice(2));
+-  } catch (err) {
+-    console.error(`Import failed: ${(err as Error).message}`);
+-    process.exitCode = 1;
+-  }
++  main(process.argv.slice(2)).then(
++    (code) => {
++      process.exitCode = code;
++    },
++    (err: unknown) => {
++      console.error(`Import failed: ${(err as Error).message}`);
++      process.exitCode = 1;
++    },
++  );
+ }
+diff --git a/tools/importer/src/manifest.ts b/tools/importer/src/manifest.ts
+new file mode 100644
+index 0000000..1e6cebb
+--- /dev/null
++++ b/tools/importer/src/manifest.ts
+@@ -0,0 +1,47 @@
++import { createHash } from 'node:crypto';
++
++export const MAP_MATERIAL_KEYS = [
++  'sand_floor',
++  'cobble_floor',
++  'sand_wall',
++  'plaster_wall',
++  'stone_wall',
++  'terracotta',
++  'wood_door',
++  'wood_crate',
++  'metal',
++  'shutter',
++  'dark_stone',
++  'awning',
++] as const;
++
++export type MapMaterialKey = (typeof MAP_MATERIAL_KEYS)[number];
++
++export const PARTICLE_KEYS = ['smoke', 'muzzle', 'flash', 'fire', 'spark', 'explosion'] as const;
++
++export type ParticleKey = (typeof PARTICLE_KEYS)[number];
++
++export interface FileRecord {
++  /** Public URL path under `/assets/` (e.g. `/assets/local/icons/marauder.webp`). */
++  path: string;
++  sha256: string;
++  size: number;
++}
++
++export interface Manifest {
++  version: 1;
++  materials: Record<MapMaterialKey, string>;
++  /** Operator model base URLs; filled by the model stage (Task 6). */
++  operators: { raiders: string; wardens: string };
++  particles: Record<ParticleKey, string>;
++  radar: { iconUrl: string };
++  files: FileRecord[];
++}
++
++export function fileRecord(assetUrlPath: string, data: Buffer): FileRecord {
++  return {
++    path: assetUrlPath,
++    sha256: createHash('sha256').update(data).digest('hex'),
++    size: data.length,
++  };
++}
+diff --git a/tools/importer/src/media.test.ts b/tools/importer/src/media.test.ts
+new file mode 100644
+index 0000000..cb0bdab
+--- /dev/null
++++ b/tools/importer/src/media.test.ts
+@@ -0,0 +1,317 @@
++import { createHash } from 'node:crypto';
++import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import sharp from 'sharp';
++import { afterAll, beforeAll, describe, expect, it } from 'vitest';
++import {
++  encodeVtfWebp,
++  extractVpkFile,
++  generateFxSprites,
++  resolveBaseTexturePath,
++  runImport,
++  type ImportResult,
++} from './media';
++import { MAP_MATERIAL_KEYS, PARTICLE_KEYS } from './manifest';
++import { ROSTER, WEAPON_IDS } from './roster';
++import { loadTuning } from './items';
++import { openVPK, type VPK } from './vpk';
++
++const TUNING_PATH = join(import.meta.dirname, '../../../shared/data/tuning.json');
++
++/** Maps a manifest/weapons URL (`/assets/local/...`) to the file under <repo>/generated. */
++function urlToGenerated(repoRoot: string, url: string): string {
++  expect(url.startsWith('/assets/'), url).toBe(true);
++  return join(repoRoot, 'generated', ...url.slice(1).split('/'));
++}
++
++function sha256(buf: Buffer): string {
++  return createHash('sha256').update(buf).digest('hex');
++}
++
++function isWebp(buf: Buffer): boolean {
++  return buf.length > 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP';
++}
++
++function fakeVtf(format: number): Buffer {
++  const header = Buffer.alloc(64);
++  header.write('VTF\0', 0, 'latin1');
++  header.writeUInt32LE(7, 4);
++  header.writeUInt32LE(0, 8);
++  header.writeUInt32LE(64, 12);
++  header.writeUInt16LE(4, 16);
++  header.writeUInt16LE(4, 18);
++  header.writeUInt32LE(format, 52);
++  header.writeUInt8(1, 56);
++  header.writeUInt32LE(0xffffffff, 57);
++  return Buffer.concat([header, Buffer.alloc(64)]);
++}
++
++describe('media helpers', () => {
++  it('throws with the VTF format id when encoding a fake VTF with format 99', async () => {
++    await expect(encodeVtfWebp(fakeVtf(99), 128)).rejects.toThrow(/99/);
++  });
++
++  it('refuses to extract a VPK path containing ".."', () => {
++    const vpk = { find: () => undefined, list: () => [], read: () => Buffer.alloc(0) } as unknown as VPK;
++    expect(() => extractVpkFile(vpk, '../scripts/items/items_game.txt', 'weapon test sound fire')).toThrow(/\.\./);
++    expect(() => extractVpkFile(vpk, 'materials/../../secret.txt', 'weapon test icon')).toThrow(/\.\./);
++    expect(() => extractVpkFile(vpk, '/abs/path.wav', 'weapon test sound fire')).toThrow(/unsafe/i);
++  });
++
++  it('names the missing VPK path when a required entry is absent', () => {
++    const vpk = { find: () => undefined, list: () => [], read: () => Buffer.alloc(0) } as unknown as VPK;
++    expect(() => extractVpkFile(vpk, 'sound/weapons/missing.wav', 'weapon marauder sound fire')).toThrow(
++      /sound\/weapons\/missing\.wav/,
++    );
++  });
++
++  it('resolves $basetexture VMT paths to normalized VTF paths', () => {
++    expect(resolveBaseTexturePath('LightmappedGeneric {\n $basetexture "anubis/sand_ground01"\n}', 'materials/a.vmt')).toBe(
++      'materials/anubis/sand_ground01.vtf',
++    );
++    expect(
++      resolveBaseTexturePath(
++        'VertexLitGeneric { "$basetexture" "models\\props\\de_dust\\dust_awning_fabric_01_color" }',
++        'materials/b.vmt',
++      ),
++    ).toBe('materials/models/props/de_dust/dust_awning_fabric_01_color.vtf');
++    expect(resolveBaseTexturePath('$basetexture materials\\metal\\door01', 'materials/c.vmt')).toBe(
++      'materials/metal/door01.vtf',
++    );
++    expect(resolveBaseTexturePath('$basetexture "metal/door01.vtf"', 'materials/d.vmt')).toBe(
++      'materials/metal/door01.vtf',
++    );
++    expect(() => resolveBaseTexturePath('LightmappedGeneric { $surfaceprop metal }', 'materials/missing.vmt')).toThrow(
++      /materials\/missing\.vmt/,
++    );
++  });
++
++  it('generates six particle sprites and an original radar glyph as small WebP files', async () => {
++    const sprites = await generateFxSprites();
++    expect(Object.keys(sprites.particles).sort()).toEqual([...PARTICLE_KEYS].sort());
++    for (const key of PARTICLE_KEYS) {
++      const data = sprites.particles[key];
++      expect(isWebp(data), `${key} webp`).toBe(true);
++      const meta = await sharp(data).metadata();
++      expect(meta.format).toBe('webp');
++      expect(meta.width ?? 0).toBeGreaterThan(0);
++      expect(meta.width ?? 0).toBeLessThanOrEqual(256);
++      expect(meta.height ?? 0).toBeLessThanOrEqual(256);
++      expect(meta.hasAlpha, `${key} alpha`).toBe(true);
++    }
++    expect(isWebp(sprites.radar)).toBe(true);
++    const radar = await sharp(sprites.radar).metadata();
++    expect(radar.width ?? 0).toBeLessThanOrEqual(256);
++    expect(radar.height ?? 0).toBeLessThanOrEqual(256);
++    expect(radar.hasAlpha).toBe(true);
++  });
++
++  it('rejects a missing reference game directory with an actionable message', async () => {
++    const dir = mkdtempSync(join(tmpdir(), 'webstrike-missing-'));
++    try {
++      await expect(runImport(join(dir, 'nope'), dir)).rejects.toThrow(/items_game\.txt.*pak01_dir\.vpk|pak01_dir\.vpk/s);
++    } finally {
++      rmSync(dir, { recursive: true, force: true });
++    }
++  });
++});
++
++const sourceDir = process.env.SOURCE_GAME_DIR;
++const hasInstall = Boolean(sourceDir && sourceDir.length > 0);
++
++describe.skipIf(!hasInstall)('runImport (reference install)', () => {
++  let repoRoot = '';
++  let result: ImportResult;
++  let tuning = loadTuning(TUNING_PATH);
++
++  beforeAll(async () => {
++    repoRoot = mkdtempSync(join(tmpdir(), 'webstrike-import-'));
++    mkdirSync(join(repoRoot, 'shared', 'data'), { recursive: true });
++    copyFileSync(TUNING_PATH, join(repoRoot, 'shared', 'data', 'tuning.json'));
++    result = await runImport(sourceDir ?? '', repoRoot);
++  }, 180_000);
++
++  afterAll(() => {
++    if (repoRoot) rmSync(repoRoot, { recursive: true, force: true });
++  });
++
++  it('writes a manifest with the exact required shape and verifiable file hashes', () => {
++    const manifest = result.manifest;
++    expect(Object.keys(manifest).sort()).toEqual(
++      ['version', 'materials', 'operators', 'particles', 'radar', 'files'].sort(),
++    );
++    expect(manifest.version).toBe(1);
++    expect(Object.keys(manifest.materials).sort()).toEqual([...MAP_MATERIAL_KEYS].sort());
++    expect(Object.keys(manifest.particles).sort()).toEqual([...PARTICLE_KEYS].sort());
++    expect(Object.keys(manifest.operators).sort()).toEqual(['raiders', 'wardens']);
++    expect(typeof manifest.radar.iconUrl).toBe('string');
++    expect(manifest.files.length).toBeGreaterThan(80);
++    expect(result.files.length).toBe(manifest.files.length);
++
++    const diskManifest = JSON.parse(readFileSync(join(repoRoot, 'generated', 'assets', 'manifest.json'), 'utf8'));
++    expect(diskManifest).toEqual(manifest);
++
++    const paths = manifest.files.map((f) => f.path);
++    expect(new Set(paths).size).toBe(paths.length);
++    expect(paths).toEqual([...paths].sort());
++    let total = 0;
++    for (const file of manifest.files) {
++      const abs = urlToGenerated(repoRoot, file.path);
++      expect(existsSync(abs), file.path).toBe(true);
++      const data = readFileSync(abs);
++      expect(data.length, file.path).toBeGreaterThan(0);
++      expect(file.size, file.path).toBe(data.length);
++      expect(file.sha256, file.path).toBe(sha256(data));
++      total += file.size;
++    }
++    expect(result.totalBytes).toBe(total);
++  });
++
++  it('writes weapons.json and import-report.json with per-category totals', () => {
++    const weapons = JSON.parse(
++      readFileSync(join(repoRoot, 'generated', 'data', 'weapons.json'), 'utf8'),
++    );
++    expect(weapons).toEqual(result.weapons);
++    const report = JSON.parse(readFileSync(join(repoRoot, 'generated', 'data', 'import-report.json'), 'utf8'));
++    expect(report.stage).toBe('full');
++    expect(report.warnings).toEqual(result.warnings);
++    const categories = report.categories;
++    expect(Object.keys(categories).sort()).toEqual(['fx', 'icons', 'materials', 'sounds'].sort());
++    for (const key of ['fx', 'icons', 'materials', 'sounds']) {
++      expect(categories[key].count).toBeGreaterThan(0);
++      expect(categories[key].bytes).toBeGreaterThan(0);
++    }
++    const categoryBytes = Object.values<{ bytes: number }>(categories).reduce((sum, c) => sum + c.bytes, 0);
++    expect(categoryBytes).toBe(result.totalBytes);
++    expect(report.totalBytes).toBe(result.totalBytes);
++  });
++
++  it('resolves every weapon icon, sound, model and item icon to files in generated/', async () => {
++    const manifest = result.manifest;
++    const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
++    for (const id of WEAPON_IDS) {
++      const weapon = result.weapons.weapons[id]!;
++      const iconPath = urlToGenerated(repoRoot, weapon.model.icon);
++      expect(existsSync(iconPath), `${id} icon`).toBe(true);
++      const iconBuf = readFileSync(iconPath);
++      expect(isWebp(iconBuf), `${id} icon webp`).toBe(true);
++      const meta = await sharp(iconBuf).metadata();
++      expect(meta.width ?? 0, `${id} icon width`).toBeGreaterThan(0);
++      expect(meta.width ?? 0, `${id} icon width`).toBeLessThanOrEqual(128);
++      expect(meta.height ?? 0, `${id} icon height`).toBeLessThanOrEqual(128);
++      expect(meta.hasAlpha, `${id} icon alpha`).toBe(true);
++      // Task 6 extracts model bundles; here the viewmodel must resolve in the VPK at its URL path.
++      expect(weapon.model.view).toMatch(/^\/assets\/local\/models\//);
++      expect(vpk.find(`${ROSTER[id]!.viewModel}.mdl`), `${id} viewmodel mdl`).toBeDefined();
++      expect(vpk.find(`${ROSTER[id]!.worldModel}.mdl`), `${id} worldmodel mdl`).toBeDefined();
++
++      expect(weapon.sounds.fire, `${id} fire sound`).toMatch(/\.wav$/);
++      for (const [name, url] of Object.entries(weapon.sounds)) {
++        if (!url) continue;
++        const abs = urlToGenerated(repoRoot, url);
++        expect(existsSync(abs), `${id} sound ${name}`).toBe(true);
++        const wav = readFileSync(abs);
++        expect(wav.length, `${id} sound ${name}`).toBeGreaterThan(44);
++        expect(wav.toString('latin1', 0, 4), `${id} sound ${name} RIFF`).toBe('RIFF');
++        expect(wav.toString('latin1', 8, 12), `${id} sound ${name} WAVE`).toBe('WAVE');
++      }
++    }
++    for (const group of [result.weapons.grenades, result.weapons.gear]) {
++      for (const [id, item] of Object.entries(group)) {
++        const abs = urlToGenerated(repoRoot, item.icon);
++        expect(existsSync(abs), `${id} icon`).toBe(true);
++        const meta = await sharp(readFileSync(abs)).metadata();
++        expect(meta.width ?? 0, `${id} icon width`).toBeLessThanOrEqual(128);
++        expect(meta.height ?? 0, `${id} icon height`).toBeLessThanOrEqual(128);
++        expect(meta.format, `${id} icon format`).toBe('webp');
++      }
++    }
++    // Manifest links to the same icons.
++    expect(manifest.files.some((f) => f.path === '/assets/local/icons/marauder.webp')).toBe(true);
++  });
++
++  it('extracts every map material as a WebP no larger than 1024 px', async () => {
++    const manifest = result.manifest;
++    for (const key of MAP_MATERIAL_KEYS) {
++      const url = manifest.materials[key];
++      expect(url, key).toBe(`/assets/local/materials/${key}.webp`);
++      const abs = urlToGenerated(repoRoot, url);
++      expect(existsSync(abs), key).toBe(true);
++      const data = readFileSync(abs);
++      expect(data.length, key).toBeGreaterThan(100);
++      expect(isWebp(data), key).toBe(true);
++      const meta = await sharp(data).metadata();
++      expect(meta.format, key).toBe('webp');
++      expect(meta.width ?? 0, key).toBeGreaterThan(0);
++      expect(meta.height ?? 0, key).toBeGreaterThan(0);
++      expect(Math.max(meta.width ?? 0, meta.height ?? 0), key).toBeLessThanOrEqual(1024);
++      expect(meta.hasAlpha, key).toBe(false);
++    }
++    // The 2048x1024 awning source is downscaled, not cropped.
++    const awning = await sharp(readFileSync(urlToGenerated(repoRoot, manifest.materials.awning))).metadata();
++    expect(awning.width).toBe(1024);
++    expect(awning.height).toBe(512);
++  });
++
++  it('writes the six particle sprites and the radar icon and links them in the manifest', async () => {
++    const manifest = result.manifest;
++    for (const key of PARTICLE_KEYS) {
++      const url = manifest.particles[key];
++      expect(url, key).toBe(`/assets/local/fx/${key}.webp`);
++      const abs = urlToGenerated(repoRoot, url);
++      expect(existsSync(abs), key).toBe(true);
++      const data = readFileSync(abs);
++      expect(isWebp(data), key).toBe(true);
++      const meta = await sharp(data).metadata();
++      expect(meta.width ?? 0, key).toBeGreaterThan(0);
++      expect(meta.width ?? 0, key).toBeLessThanOrEqual(256);
++      expect(meta.height ?? 0, key).toBeGreaterThan(0);
++      expect(meta.height ?? 0, key).toBeLessThanOrEqual(256);
++    }
++    expect(manifest.radar.iconUrl).toBe('/assets/local/fx/radar.webp');
++    const radarPath = urlToGenerated(repoRoot, manifest.radar.iconUrl);
++    expect(existsSync(radarPath)).toBe(true);
++    expect(isWebp(readFileSync(radarPath))).toBe(true);
++    const radar = await sharp(readFileSync(radarPath)).metadata();
++    expect(radar.width ?? 0).toBeLessThanOrEqual(256);
++    expect(radar.height ?? 0).toBeLessThanOrEqual(256);
++    expect(radar.hasAlpha).toBe(true);
++  });
++
++  it('is deterministic: a second run produces identical manifest and file hashes', async () => {
++    const manifestPath = join(repoRoot, 'generated', 'assets', 'manifest.json');
++    const before = readFileSync(manifestPath, 'utf8');
++    const second = await runImport(sourceDir ?? '', repoRoot);
++    expect(second.manifest).toEqual(result.manifest);
++    expect(readFileSync(manifestPath, 'utf8')).toBe(before);
++    expect(second.files).toEqual(result.files);
++    expect(second.totalBytes).toBe(result.totalBytes);
++  }, 180_000);
++
++  it('throws naming the VPK path when a required sound or VTF is missing', () => {
++    const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
++    const missingSound = 'sound/weapons/does_not_exist_01.wav';
++    expect(vpk.find(missingSound)).toBeUndefined();
++    expect(() => extractVpkFile(vpk, missingSound, 'weapon marauder sound fire')).toThrow(
++      new RegExp(missingSound.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
++    );
++    const missingIcon = 'materials/icons/does_not_exist.vtf';
++    expect(vpk.find(missingIcon)).toBeUndefined();
++    expect(() => extractVpkFile(vpk, missingIcon, 'weapon marauder icon')).toThrow(/does_not_exist\.vtf/);
++  });
++
++  it('tuning.mapMaterials matches the 12 MAP_MATERIAL_KEYS and real VMTs resolve', () => {
++    expect(Object.keys(tuning.mapMaterials ?? {}).sort()).toEqual([...MAP_MATERIAL_KEYS].sort());
++    const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
++    for (const key of MAP_MATERIAL_KEYS) {
++      const vmtPath = tuning.mapMaterials?.[key];
++      expect(typeof vmtPath, key).toBe('string');
++      const entry = vpk.find(vmtPath!);
++      expect(entry, `${key} VMT ${vmtPath}`).toBeDefined();
++      const vtfPath = resolveBaseTexturePath(vpk.read(entry!).toString('latin1'), vmtPath!);
++      expect(vpk.find(vtfPath), `${key} VTF ${vtfPath}`).toBeDefined();
++    }
++    expect(statSync(join(repoRoot, 'generated', 'assets', 'manifest.json')).isFile()).toBe(true);
++  });
++});
+diff --git a/tools/importer/src/media.ts b/tools/importer/src/media.ts
+new file mode 100644
+index 0000000..1763856
+--- /dev/null
++++ b/tools/importer/src/media.ts
+@@ -0,0 +1,351 @@
++import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import sharp from 'sharp';
++import { buildGameData, loadTuning, SOUND_NAMES, type GameData, type Tuning } from './items';
++import {
++  fileRecord,
++  MAP_MATERIAL_KEYS,
++  PARTICLE_KEYS,
++  type FileRecord,
++  type Manifest,
++  type MapMaterialKey,
++  type ParticleKey,
++} from './manifest';
++import { GEAR_IDS, GRENADE_IDS, ROSTER, WEAPON_IDS } from './roster';
++import { openVPK, type VPK } from './vpk';
++import { decodeVTF } from './vtf';
++
++export interface CategoryTotals {
++  count: number;
++  bytes: number;
++}
++
++export interface ImportReport {
++  stage: 'full';
++  sourceDir: string;
++  generatedAt: string;
++  totalBytes: number;
++  categories: { icons: CategoryTotals; sounds: CategoryTotals; materials: CategoryTotals; fx: CategoryTotals };
++  counts: { weapons: number; grenades: number; gear: number };
++  warnings: string[];
++}
++
++export interface ImportResult {
++  files: FileRecord[];
++  totalBytes: number;
++  warnings: string[];
++  weapons: GameData;
++  manifest: Manifest;
++}
++
++type Category = keyof ImportReport['categories'];
++
++/** Stage 5 media sets; icons are resized to this square bound, preserving aspect and alpha. */
++const ICON_MAX_SIZE = 128;
++const MATERIAL_MAX_SIZE = 1024;
++const WEBP_QUALITY = 82;
++
++/**
++ * Reads a VPK entry required by the media stage. Rejects unsafe paths (traversal, absolute) and
++ * throws an actionable error naming the missing path and what asset needed it.
++ */
++export function extractVpkFile(vpk: VPK, vpkPath: string, what: string): Buffer {
++  const normalized = vpkPath.replace(/\\/g, '/');
++  if (
++    normalized === '' ||
++    normalized.startsWith('/') ||
++    normalized.includes('..') ||
++    normalized.includes('\0') ||
++    normalized.includes(':')
++  ) {
++    throw new Error(`Refusing to extract unsafe VPK path "${vpkPath}" for ${what}`);
++  }
++  const entry = vpk.find(normalized);
++  if (!entry) throw new Error(`Missing VPK entry "${vpkPath}" required for ${what}`);
++  return vpk.read(entry);
++}
++
++/** Resolves a VMT's `$basetexture` value to a normalized lowercase VPK path under `materials/`. */
++export function resolveBaseTexturePath(vmtText: string, vmtPath: string): string {
++  const match = /\$basetexture["']?\s+(?:"([^"]*)"|'([^']*)'|([^\s{}]+))/i.exec(vmtText);
++  const raw = (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim();
++  if (raw === '') throw new Error(`VMT "${vmtPath}" has no $basetexture`);
++  let base = raw.replace(/\\/g, '/').toLowerCase();
++  if (base.startsWith('materials/')) base = base.slice('materials/'.length);
++  if (!base.endsWith('.vtf')) base += '.vtf';
++  return `materials/${base}`;
++}
++
++/** Decodes a VTF's largest mip and encodes it as WebP, downscaling to fit maxSize x maxSize. */
++export async function encodeVtfWebp(
++  vtf: Buffer,
++  maxSize: number,
++  options: { opaque?: boolean } = {},
++): Promise<{ data: Buffer; width: number; height: number }> {
++  const { width, height, rgba } = decodeVTF(vtf);
++  let pipeline = sharp(rgba, { raw: { width, height, channels: 4 } }).resize(maxSize, maxSize, {
++    fit: 'inside',
++    withoutEnlargement: true,
++  });
++  if (options.opaque) pipeline = pipeline.removeAlpha();
++  const { data, info } = await pipeline.webp({ quality: WEBP_QUALITY }).toBuffer({ resolveWithObject: true });
++  return { data, width: info.width, height: info.height };
++}
++
++// Original Web-Strike sprites (MIT); the radar glyph is a simple sun-under-an-arch mark, not map art.
++const SPRITE_SVGS: Record<ParticleKey, { size: number; svg: string }> = {
++  smoke: {
++    size: 128,
++    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
++<defs><radialGradient id="puff" cx="50%" cy="50%" r="50%">
++<stop offset="0" stop-color="#f5f2ec" stop-opacity="0.95"/>
++<stop offset="0.55" stop-color="#d5d1c8" stop-opacity="0.7"/>
++<stop offset="1" stop-color="#b8b4ac" stop-opacity="0"/>
++</radialGradient></defs>
++<circle cx="64" cy="64" r="60" fill="url(#puff)"/>
++<circle cx="44" cy="52" r="30" fill="url(#puff)" opacity="0.8"/>
++<circle cx="86" cy="76" r="32" fill="url(#puff)" opacity="0.8"/>
++<circle cx="68" cy="40" r="24" fill="url(#puff)" opacity="0.7"/>
++</svg>`,
++  },
++  muzzle: {
++    size: 128,
++    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
++<defs><radialGradient id="glow" cx="50%" cy="50%" r="50%">
++<stop offset="0" stop-color="#fff3b8" stop-opacity="0.95"/>
++<stop offset="0.5" stop-color="#ffb63a" stop-opacity="0.55"/>
++<stop offset="1" stop-color="#ff8a1f" stop-opacity="0"/>
++</radialGradient></defs>
++<circle cx="64" cy="64" r="50" fill="url(#glow)"/>
++<path d="M64 6 L74 54 L122 64 L74 74 L64 122 L54 74 L6 64 L54 54 Z" fill="#ffe9a3"/>
++<path d="M64 28 L70 58 L100 64 L70 70 L64 100 L58 70 L28 64 L58 58 Z" fill="#ffffff"/>
++</svg>`,
++  },
++  flash: {
++    size: 128,
++    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
++<defs><radialGradient id="f" cx="50%" cy="50%" r="50%">
++<stop offset="0" stop-color="#ffffff" stop-opacity="1"/>
++<stop offset="0.25" stop-color="#fff6c8" stop-opacity="0.95"/>
++<stop offset="0.55" stop-color="#ffd25a" stop-opacity="0.65"/>
++<stop offset="1" stop-color="#ff9b2f" stop-opacity="0"/>
++</radialGradient></defs>
++<circle cx="64" cy="64" r="62" fill="url(#f)"/>
++<path d="M64 4 L71 55 L120 64 L71 73 L64 124 L57 73 L8 64 L57 55 Z" fill="#fffbe8" opacity="0.85"/>
++<circle cx="64" cy="64" r="20" fill="#ffffff"/>
++</svg>`,
++  },
++  fire: {
++    size: 128,
++    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
++<defs><radialGradient id="fire" cx="50%" cy="64%" r="58%">
++<stop offset="0" stop-color="#fff3b0" stop-opacity="1"/>
++<stop offset="0.35" stop-color="#ffb02e" stop-opacity="0.95"/>
++<stop offset="0.7" stop-color="#f2481c" stop-opacity="0.8"/>
++<stop offset="1" stop-color="#8f1a0c" stop-opacity="0"/>
++</radialGradient></defs>
++<path d="M64 8 C78 34 104 46 104 78 C104 102 86 120 64 120 C42 120 24 102 24 78 C24 58 36 48 44 30 C50 42 54 46 58 46 C58 30 60 18 64 8 Z" fill="url(#fire)"/>
++</svg>`,
++  },
++  spark: {
++    size: 128,
++    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
++<defs><linearGradient id="s" x1="0" y1="0" x2="1" y2="0">
++<stop offset="0" stop-color="#fff2b0" stop-opacity="0"/>
++<stop offset="0.45" stop-color="#fff8d6" stop-opacity="0.95"/>
++<stop offset="0.6" stop-color="#ffd24a" stop-opacity="1"/>
++<stop offset="1" stop-color="#ff7a1a" stop-opacity="0"/>
++</linearGradient>
++<radialGradient id="glow" cx="50%" cy="50%" r="50%">
++<stop offset="0" stop-color="#fff6cf" stop-opacity="0.8"/>
++<stop offset="1" stop-color="#ffb02e" stop-opacity="0"/>
++</radialGradient></defs>
++<circle cx="64" cy="64" r="34" fill="url(#glow)"/>
++<rect x="18" y="58" width="92" height="12" rx="6" fill="url(#s)" transform="rotate(-20 64 64)"/>
++<circle cx="42" cy="73" r="6" fill="#fff9dd"/>
++</svg>`,
++  },
++  explosion: {
++    size: 256,
++    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
++<defs><radialGradient id="e" cx="50%" cy="50%" r="50%">
++<stop offset="0" stop-color="#fffbe0" stop-opacity="1"/>
++<stop offset="0.3" stop-color="#ffd04a" stop-opacity="0.95"/>
++<stop offset="0.62" stop-color="#ff6a1f" stop-opacity="0.8"/>
++<stop offset="1" stop-color="#8a1c08" stop-opacity="0"/>
++</radialGradient></defs>
++<path d="M128 8 L150 92 L216 34 L186 108 L248 128 L186 148 L216 222 L150 164 L128 248 L106 164 L40 222 L70 148 L8 128 L70 108 L40 34 L106 92 Z" fill="url(#e)"/>
++<circle cx="128" cy="128" r="56" fill="url(#e)"/>
++<circle cx="128" cy="128" r="30" fill="#fff8d0" opacity="0.9"/>
++</svg>`,
++  },
++};
++
++const RADAR_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
++<defs>
++<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
++<stop offset="0" stop-color="#1d3a40"/>
++<stop offset="1" stop-color="#102328"/>
++</linearGradient>
++<radialGradient id="sun" cx="50%" cy="42%" r="55%">
++<stop offset="0" stop-color="#fff3bf"/>
++<stop offset="0.55" stop-color="#f6b94a"/>
++<stop offset="1" stop-color="#e07a32"/>
++</radialGradient>
++</defs>
++<circle cx="64" cy="64" r="60" fill="url(#bg)"/>
++<path d="M64 26 V16 M40 34 L33 26 M88 34 L95 26 M24 52 H14 M104 52 H114" stroke="#f6b94a" stroke-width="4" stroke-linecap="round"/>
++<path d="M34 98 V64 a30 30 0 0 1 60 0 V98 Z" fill="none" stroke="#f7e2b0" stroke-width="7" stroke-linejoin="round"/>
++<circle cx="64" cy="60" r="17" fill="url(#sun)"/>
++<rect x="22" y="98" width="84" height="7" rx="3.5" fill="#e07a32"/>
++</svg>`;
++
++async function renderSvgSprite(svg: string): Promise<Buffer> {
++  return sharp(Buffer.from(svg, 'utf8')).webp({ quality: WEBP_QUALITY, alphaQuality: 90 }).toBuffer();
++}
++
++/** Renders the six original particle sprites and the siesta radar glyph to WebP buffers. */
++export async function generateFxSprites(): Promise<{ particles: Record<ParticleKey, Buffer>; radar: Buffer }> {
++  const particles = {} as Record<ParticleKey, Buffer>;
++  for (const key of PARTICLE_KEYS) particles[key] = await renderSvgSprite(SPRITE_SVGS[key].svg);
++  const radar = await renderSvgSprite(RADAR_ICON_SVG);
++  return { particles, radar };
++}
++
++interface PendingAsset {
++  category: Category;
++  urlPath: string;
++  data: Buffer;
++}
++
++function resolveMapMaterials(tuning: Tuning, tuningPath: string): Record<MapMaterialKey, string> {
++  if (!tuning.mapMaterials || typeof tuning.mapMaterials !== 'object') {
++    throw new Error(`Tuning file "${tuningPath}" is missing "mapMaterials"`);
++  }
++  const out = {} as Record<MapMaterialKey, string>;
++  for (const key of MAP_MATERIAL_KEYS) {
++    const value = tuning.mapMaterials[key];
++    if (typeof value !== 'string' || value.trim() === '') {
++      throw new Error(`Tuning file "${tuningPath}" is missing mapMaterials key "${key}" (reference VMT path)`);
++    }
++    out[key] = value.trim();
++  }
++  return out;
++}
++
++/** Full importer: icons, sounds, map materials, FX sprites, manifest and weapons.json. */
++export async function runImport(sourceDir: string, repoRoot: string): Promise<ImportResult> {
++  const itemsPath = join(sourceDir, 'scripts', 'items', 'items_game.txt');
++  const vpkPath = join(sourceDir, 'pak01_dir.vpk');
++  const missing = [itemsPath, vpkPath].filter((path) => !existsSync(path));
++  if (missing.length > 0) {
++    throw new Error(
++      `Invalid reference game directory "${sourceDir}": missing ${missing.join(', ')}. ` +
++        'Pass the local reference-game directory that contains scripts/items/items_game.txt and pak01_dir.vpk.',
++    );
++  }
++
++  const tuningPath = join(repoRoot, 'shared', 'data', 'tuning.json');
++  const tuning = loadTuning(tuningPath);
++  const weapons = buildGameData(sourceDir, tuning);
++  const mapMaterials = resolveMapMaterials(tuning, tuningPath);
++  const vpk = openVPK(vpkPath);
++
++  const pending: PendingAsset[] = [];
++  const add = (category: Category, urlPath: string, data: Buffer): void => {
++    pending.push({ category, urlPath, data });
++  };
++
++  for (const id of [...WEAPON_IDS, ...GRENADE_IDS, ...GEAR_IDS]) {
++    const entry = ROSTER[id]!;
++    const what = `${entry.kind} ${id} icon`;
++    const vtf = extractVpkFile(vpk, entry.icon, what);
++    const { data } = await encodeVtfWebp(vtf, ICON_MAX_SIZE);
++    add('icons', `/assets/local/icons/${id}.webp`, data);
++  }
++
++  for (const id of WEAPON_IDS) {
++    const sounds = tuning.weapons[id]?.sounds;
++    if (!sounds) throw new Error(`Weapon ${id}: missing tuning entry "sounds"`);
++    for (const name of SOUND_NAMES) {
++      const sourcePath = (sounds[name] ?? '').trim();
++      if (sourcePath === '') continue;
++      const what = `weapon ${id} sound "${name}"`;
++      const wav = extractVpkFile(vpk, sourcePath, what);
++      if (wav.length < 12 || wav.toString('latin1', 0, 4) !== 'RIFF' || wav.toString('latin1', 8, 12) !== 'WAVE') {
++        throw new Error(`VPK entry "${sourcePath}" required for ${what} is not a RIFF/WAVE file`);
++      }
++      add('sounds', `/assets/local/sounds/${id}/${name}.wav`, wav);
++    }
++  }
++
++  for (const key of MAP_MATERIAL_KEYS) {
++    const vmtPath = mapMaterials[key].replace(/\\/g, '/');
++    const vmtBuf = extractVpkFile(vpk, vmtPath, `map material "${key}" VMT`);
++    const vtfPath = resolveBaseTexturePath(vmtBuf.toString('latin1'), vmtPath);
++    const vtfBuf = extractVpkFile(vpk, vtfPath, `map material "${key}" ($basetexture from "${vmtPath}")`);
++    const { data } = await encodeVtfWebp(vtfBuf, MATERIAL_MAX_SIZE, { opaque: true });
++    add('materials', `/assets/local/materials/${key}.webp`, data);
++  }
++
++  const sprites = await generateFxSprites();
++  for (const key of PARTICLE_KEYS) add('fx', `/assets/local/fx/${key}.webp`, sprites.particles[key]);
++  add('fx', `/assets/local/fx/radar.webp`, sprites.radar);
++
++  const files = pending
++    .map((asset) => fileRecord(asset.urlPath, asset.data))
++    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
++  const materials = {} as Record<MapMaterialKey, string>;
++  for (const key of MAP_MATERIAL_KEYS) materials[key] = `/assets/local/materials/${key}.webp`;
++  const particles = {} as Record<ParticleKey, string>;
++  for (const key of PARTICLE_KEYS) particles[key] = `/assets/local/fx/${key}.webp`;
++  const manifest: Manifest = {
++    version: 1,
++    materials,
++    operators: { raiders: '', wardens: '' },
++    particles,
++    radar: { iconUrl: '/assets/local/fx/radar.webp' },
++    files,
++  };
++
++  const categoryTotals: ImportReport['categories'] = {
++    icons: { count: 0, bytes: 0 },
++    sounds: { count: 0, bytes: 0 },
++    materials: { count: 0, bytes: 0 },
++    fx: { count: 0, bytes: 0 },
++  };
++  const assetsRoot = join(repoRoot, 'generated', 'assets');
++  for (const asset of pending) {
++    const absPath = join(assetsRoot, ...asset.urlPath.slice('/assets/'.length).split('/'));
++    mkdirSync(dirname(absPath), { recursive: true });
++    writeFileSync(absPath, asset.data);
++    const totals = categoryTotals[asset.category];
++    totals.count += 1;
++    totals.bytes += asset.data.length;
++  }
++  mkdirSync(assetsRoot, { recursive: true });
++  writeFileSync(join(assetsRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
++
++  const dataDir = join(repoRoot, 'generated', 'data');
++  mkdirSync(dataDir, { recursive: true });
++  writeFileSync(join(dataDir, 'weapons.json'), `${JSON.stringify(weapons, null, 2)}\n`);
++
++  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
++  const warnings = ['manifest.operators is empty: operator models are extracted by the model stage (Task 6)'];
++  const report: ImportReport = {
++    stage: 'full',
++    sourceDir,
++    generatedAt: new Date().toISOString(),
++    totalBytes,
++    categories: categoryTotals,
++    counts: {
++      weapons: Object.keys(weapons.weapons).length,
++      grenades: Object.keys(weapons.grenades).length,
++      gear: Object.keys(weapons.gear).length,
++    },
++    warnings,
++  };
++  writeFileSync(join(dataDir, 'import-report.json'), `${JSON.stringify(report, null, 2)}\n`);
++
++  return { files, totalBytes, warnings, weapons, manifest };
++}
+diff --git a/tools/importer/src/vtf.test.ts b/tools/importer/src/vtf.test.ts
+new file mode 100644
+index 0000000..0f40352
+--- /dev/null
++++ b/tools/importer/src/vtf.test.ts
+@@ -0,0 +1,298 @@
++import { join } from 'node:path';
++import { describe, expect, it } from 'vitest';
++import { GEAR_IDS, GRENADE_IDS, ROSTER, WEAPON_IDS } from './roster';
++import { openVPK } from './vpk';
++import { decodeVTF } from './vtf';
++
++function imageSize(width: number, height: number, format: number): number {
++  switch (format) {
++    case 0:
++    case 1:
++    case 12:
++      return width * height * 4;
++    case 2:
++    case 3:
++      return width * height * 3;
++    case 13:
++      return Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * 8;
++    case 14:
++    case 15:
++      return Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * 16;
++    default:
++      throw new Error(`test helper does not know VTF format ${format}`);
++  }
++}
++
++interface VtfOptions {
++  width: number;
++  height: number;
++  format: number;
++  mip0: Buffer;
++  mipCount?: number;
++  major?: number;
++  minor?: number;
++  lowResFormat?: number;
++  lowResWidth?: number;
++  lowResHeight?: number;
++  resources?: number;
++}
++
++/** Builds a synthetic single-frame, single-face, 2D VTF following the on-disk header layout. */
++function buildVtf(opts: VtfOptions): Buffer {
++  const major = opts.major ?? 7;
++  const minor = opts.minor ?? 5;
++  const mipCount = opts.mipCount ?? 1;
++  const resources = opts.resources ?? 0;
++  const headerSize = minor >= 3 ? 80 + resources * 8 : minor >= 2 ? 80 : 64;
++  const header = Buffer.alloc(headerSize);
++  header.write('VTF\0', 0, 'latin1');
++  header.writeUInt32LE(major, 4);
++  header.writeUInt32LE(minor, 8);
++  header.writeUInt32LE(headerSize, 12);
++  header.writeUInt16LE(opts.width, 16);
++  header.writeUInt16LE(opts.height, 18);
++  header.writeUInt32LE(0, 20); // flags
++  header.writeUInt16LE(1, 24); // frames
++  header.writeUInt16LE(0, 26); // first frame
++  header.writeFloatLE(1, 48); // bumpmap scale
++  header.writeUInt32LE(opts.format, 52);
++  header.writeUInt8(mipCount, 56);
++  const lowResFormat = opts.lowResFormat ?? 0xffffffff;
++  header.writeUInt32LE(lowResFormat, 57);
++  header.writeUInt8(opts.lowResWidth ?? 0, 61);
++  header.writeUInt8(opts.lowResHeight ?? 0, 62);
++  if (minor >= 2) header.writeUInt16LE(1, 63); // depth
++  if (minor >= 3) header.writeUInt32LE(resources, 68);
++
++  const parts: Buffer[] = [header];
++  const lowW = opts.lowResWidth ?? 0;
++  const lowH = opts.lowResHeight ?? 0;
++  if (lowResFormat !== 0xffffffff && lowW > 0 && lowH > 0) {
++    parts.push(Buffer.alloc(imageSize(lowW, lowH, lowResFormat), 0xab));
++  }
++  for (let mip = mipCount - 1; mip >= 1; mip--) {
++    const w = Math.max(1, opts.width >> mip);
++    const h = Math.max(1, opts.height >> mip);
++    parts.push(Buffer.alloc(imageSize(w, h, opts.format), 0xee));
++  }
++  parts.push(opts.mip0);
++  return Buffer.concat(parts);
++}
++
++function rgb565(r: number, g: number, b: number): number {
++  return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
++}
++
++function colorBlock(c0: number, c1: number, indices: number[]): Buffer {
++  const block = Buffer.alloc(8);
++  block.writeUInt16LE(c0, 0);
++  block.writeUInt16LE(c1, 2);
++  let bits = 0;
++  for (let i = 0; i < 16; i++) bits |= (indices[i] ?? 0) << (2 * i);
++  block.writeUInt32LE(bits >>> 0, 4);
++  return block;
++}
++
++function alphaBlockDxt5(a0: number, a1: number, indices: number[]): Buffer {
++  const block = Buffer.alloc(8);
++  block.writeUInt8(a0, 0);
++  block.writeUInt8(a1, 1);
++  let bits = 0n;
++  for (let i = 0; i < 16; i++) bits |= BigInt(indices[i] ?? 0) << BigInt(3 * i);
++  for (let i = 0; i < 6; i++) block.writeUInt8(Number((bits >> BigInt(8 * i)) & 0xffn), 2 + i);
++  return block;
++}
++
++function pixel(rgba: Buffer, width: number, x: number, y: number): [number, number, number, number] {
++  const o = (y * width + x) * 4;
++  return [rgba[o]!, rgba[o + 1]!, rgba[o + 2]!, rgba[o + 3]!];
++}
++
++const RED = rgb565(255, 0, 0);
++const BLUE = rgb565(0, 0, 255);
++
++describe('decodeVTF synthetic', () => {
++  it('decodes format 0 RGBA8888', () => {
++    const mip0 = Buffer.from([
++      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
++      17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
++      33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
++      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
++    ]);
++    const vtf = buildVtf({ width: 4, height: 4, format: 0, mip0, minor: 0 });
++    const img = decodeVTF(vtf);
++    expect(img.width).toBe(4);
++    expect(img.height).toBe(4);
++    expect(img.rgba.equals(mip0)).toBe(true);
++  });
++
++  it('decodes format 1 ABGR8888 and format 12 BGRA8888 swizzles', () => {
++    const abgr = Buffer.from(Array.from({ length: 16 }, (_, i) => (i * 11 + 1) & 0xff));
++    const img1 = decodeVTF(buildVtf({ width: 2, height: 2, format: 1, mip0: abgr, minor: 0 }));
++    expect(pixel(img1.rgba, 2, 0, 0)).toEqual([abgr[3]!, abgr[2]!, abgr[1]!, abgr[0]!]);
++    expect(pixel(img1.rgba, 2, 1, 1)).toEqual([abgr[15]!, abgr[14]!, abgr[13]!, abgr[12]!]);
++
++    const bgra = Buffer.from(Array.from({ length: 16 }, (_, i) => (i * 7 + 3) & 0xff));
++    const img12 = decodeVTF(buildVtf({ width: 2, height: 2, format: 12, mip0: bgra, minor: 4 }));
++    expect(pixel(img12.rgba, 2, 0, 0)).toEqual([bgra[2]!, bgra[1]!, bgra[0]!, bgra[3]!]);
++    expect(pixel(img12.rgba, 2, 1, 0)).toEqual([bgra[6]!, bgra[5]!, bgra[4]!, bgra[7]!]);
++  });
++
++  it('decodes format 2 RGB888 and format 3 BGR888 with opaque alpha', () => {
++    const rgb = Buffer.from([10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]);
++    const img2 = decodeVTF(buildVtf({ width: 2, height: 2, format: 2, mip0: rgb, minor: 2 }));
++    expect(pixel(img2.rgba, 2, 0, 0)).toEqual([10, 20, 30, 255]);
++    expect(pixel(img2.rgba, 2, 1, 1)).toEqual([100, 110, 120, 255]);
++
++    const bgr = Buffer.from([30, 20, 10, 60, 50, 40, 90, 80, 70, 120, 110, 100]);
++    const img3 = decodeVTF(buildVtf({ width: 2, height: 2, format: 3, mip0: bgr, minor: 0 }));
++    expect(pixel(img3.rgba, 2, 0, 0)).toEqual([10, 20, 30, 255]);
++    expect(pixel(img3.rgba, 2, 1, 1)).toEqual([100, 110, 120, 255]);
++  });
++
++  it('decodes DXT1 four-color blocks, transparent mode, and colour channels', () => {
++    const indices = [0, 1, 2, 3, 0, 1, 2, 3, ...Array<number>(8).fill(0)];
++    const mip0 = colorBlock(RED, BLUE, indices);
++    const img = decodeVTF(buildVtf({ width: 4, height: 4, format: 13, mip0, minor: 0 }));
++    expect(pixel(img.rgba, 4, 0, 0)).toEqual([255, 0, 0, 255]);
++    expect(pixel(img.rgba, 4, 1, 0)).toEqual([0, 0, 255, 255]);
++    expect(pixel(img.rgba, 4, 2, 0)).toEqual([170, 0, 85, 255]);
++    expect(pixel(img.rgba, 4, 3, 0)).toEqual([85, 0, 170, 255]);
++
++    const transparent = colorBlock(BLUE, RED, [3, 2, 1, 0, ...Array<number>(12).fill(0)]);
++    const imgT = decodeVTF(buildVtf({ width: 4, height: 4, format: 13, mip0: transparent, minor: 0 }));
++    expect(pixel(imgT.rgba, 4, 0, 0)).toEqual([0, 0, 0, 0]);
++    expect(pixel(imgT.rgba, 4, 1, 0)).toEqual([127, 0, 127, 255]);
++    expect(pixel(imgT.rgba, 4, 2, 0)).toEqual([255, 0, 0, 255]);
++    expect(pixel(imgT.rgba, 4, 3, 0)).toEqual([0, 0, 255, 255]);
++  });
++
++  it('decodes DXT3 explicit alpha and always uses four-colour mode', () => {
++    const alphaIndices = [0, 1, 2, 3, 15, 14, 13, 12, 4, 5, 6, 7, 8, 9, 10, 11];
++    const alpha = Buffer.alloc(8);
++    for (let i = 0; i < 16; i += 2) {
++      alpha[i / 2] = ((alphaIndices[i + 1] ?? 0) << 4) | (alphaIndices[i] ?? 0);
++    }
++    // c0 < c1 must still be four-colour mode for DXT3/DXT5.
++    const mip0 = Buffer.concat([alpha, colorBlock(BLUE, RED, [0, 1, 2, 3, ...Array<number>(12).fill(0)])]);
++    const img = decodeVTF(buildVtf({ width: 4, height: 4, format: 14, mip0, minor: 0 }));
++    expect(pixel(img.rgba, 4, 0, 0)).toEqual([0, 0, 255, 0]);
++    expect(pixel(img.rgba, 4, 1, 0)).toEqual([255, 0, 0, 17]);
++    expect(pixel(img.rgba, 4, 2, 0)).toEqual([85, 0, 170, 34]);
++    expect(pixel(img.rgba, 4, 3, 0)).toEqual([170, 0, 85, 51]);
++    expect(pixel(img.rgba, 4, 0, 1)).toEqual([0, 0, 255, 255]);
++    expect(pixel(img.rgba, 4, 1, 1)).toEqual([0, 0, 255, 238]);
++    expect(pixel(img.rgba, 4, 0, 1)![3]).toBe((15 * 17));
++  });
++
++  it('decodes DXT5 interpolated alpha for both alpha modes', () => {
++    const alphaIdx = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7];
++    const mip0 = Buffer.concat([
++      alphaBlockDxt5(200, 100, alphaIdx),
++      colorBlock(RED, BLUE, Array<number>(16).fill(0)),
++    ]);
++    const img = decodeVTF(buildVtf({ width: 4, height: 4, format: 15, mip0, minor: 0 }));
++    const expected = [200, 100, 185, 171, 157, 142, 128, 114];
++    for (let x = 0; x < 4; x++) {
++      expect(pixel(img.rgba, 4, x, 0)[3], `x=${x}`).toBe(expected[x]);
++      expect(pixel(img.rgba, 4, x, 1)[3], `x=${x} y=1`).toBe(expected[x + 4]);
++    }
++    expect(pixel(img.rgba, 4, 0, 0)).toEqual([255, 0, 0, 200]);
++
++    const mip0b = Buffer.concat([
++      alphaBlockDxt5(100, 200, [6, 7, 0, 1, 2, 5, 3, 4, ...Array<number>(8).fill(0)]),
++      colorBlock(RED, BLUE, Array<number>(16).fill(1)),
++    ]);
++    const imgB = decodeVTF(buildVtf({ width: 4, height: 4, format: 15, mip0: mip0b, minor: 0 }));
++    expect(pixel(imgB.rgba, 4, 0, 0)[3]).toBe(0);
++    expect(pixel(imgB.rgba, 4, 1, 0)[3]).toBe(255);
++    expect(pixel(imgB.rgba, 4, 2, 0)[3]).toBe(100);
++    expect(pixel(imgB.rgba, 4, 3, 0)[3]).toBe(200);
++    expect(pixel(imgB.rgba, 4, 0, 1)[3]).toBe(Math.floor((4 * 100 + 200) / 5));
++  });
++
++  it('skips the low-res thumbnail, smaller mips, depth and 7.3+ header resources', () => {
++    const mip0 = Buffer.concat(Array.from({ length: 16 }, () => colorBlock(RED, BLUE, Array<number>(16).fill(1))));
++    for (const minor of [2, 3, 4, 5]) {
++      const vtf = buildVtf({
++        width: 16,
++        height: 16,
++        format: 13,
++        mip0,
++        mipCount: 3,
++        minor,
++        lowResFormat: 13,
++        lowResWidth: 8,
++        lowResHeight: 8,
++        resources: minor >= 3 ? 3 : 0,
++      });
++      const img = decodeVTF(vtf);
++      expect(img.width, `7.${minor}`).toBe(16);
++      expect(img.height, `7.${minor}`).toBe(16);
++      expect(pixel(img.rgba, 16, 0, 0)).toEqual([0, 0, 255, 255]);
++      expect(pixel(img.rgba, 16, 15, 15)).toEqual([0, 0, 255, 255]);
++    }
++  });
++
++  it('decodes a 7.0 VTF with no low-res image and supports non-square sizes', () => {
++    const mip0 = Buffer.alloc(imageSize(2, 1, 2));
++    mip0.set([1, 2, 3, 4, 5, 6]);
++    const img = decodeVTF(buildVtf({ width: 2, height: 1, format: 2, mip0, minor: 0 }));
++    expect(img.width).toBe(2);
++    expect(img.height).toBe(1);
++    expect([...img.rgba]).toEqual([1, 2, 3, 255, 4, 5, 6, 255]);
++  });
++
++  it('errors with the format id on unsupported formats and on truncated data', () => {
++    const mip0 = Buffer.alloc(imageSize(4, 4, 13));
++    const vtf = buildVtf({ width: 4, height: 4, format: 99, mip0, minor: 0 });
++    expect(() => decodeVTF(vtf)).toThrow(/99/);
++    // A buffer too small for the declared mip 0 must fail.
++    const short = buildVtf({ width: 4, height: 4, format: 13, mip0: Buffer.alloc(4), minor: 0 });
++    expect(() => decodeVTF(short)).toThrow(/truncated|too small|size/i);
++    expect(() => decodeVTF(Buffer.from('nope'))).toThrow(/VTF/);
++    expect(() => decodeVTF(buildVtf({ width: 4, height: 4, format: 13, mip0, major: 8, minor: 0 }))).toThrow(/8\.0/);
++  });
++});
++
++const sourceDir = process.env.SOURCE_GAME_DIR;
++const hasInstall = Boolean(sourceDir && sourceDir.length > 0);
++
++function isPowerOfTwo(n: number): boolean {
++  return n > 0 && (n & (n - 1)) === 0;
++}
++
++describe.skipIf(!hasInstall)('decodeVTF (reference install)', () => {
++  it('decodes every roster icon VTF including the VGUI gear icons', () => {
++    const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
++    for (const id of [...WEAPON_IDS, ...GRENADE_IDS, ...GEAR_IDS]) {
++      const path = ROSTER[id]!.icon;
++      const entry = vpk.find(path);
++      expect(entry, path).toBeDefined();
++      const buf = vpk.read(entry!);
++      const format = buf.readUInt32LE(52);
++      expect([0, 1, 2, 3, 12, 13, 14, 15], `${id} format ${format}`).toContain(format);
++      const img = decodeVTF(buf);
++      expect(isPowerOfTwo(img.width), `${id} width ${img.width}`).toBe(true);
++      expect(isPowerOfTwo(img.height), `${id} height ${img.height}`).toBe(true);
++      expect(img.rgba.length, `${id} rgba`).toBe(img.width * img.height * 4);
++      let hasAlpha = false;
++      for (let i = 3; i < img.rgba.length; i += 4) {
++        if (img.rgba[i]! > 0) {
++          hasAlpha = true;
++          break;
++        }
++      }
++      expect(hasAlpha, `${id} alpha`).toBe(true);
++    }
++  });
++
++  it('throws an error containing the unsupported format id', () => {
++    const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
++    const entry = vpk.find('materials/icons/inventory_icon_weapon_ak47.vtf');
++    expect(entry).toBeDefined();
++    const buf = Buffer.from(vpk.read(entry!));
++    buf.writeUInt32LE(99, 52);
++    expect(() => decodeVTF(buf)).toThrow(/99/);
++  });
++});
+diff --git a/tools/importer/src/vtf.ts b/tools/importer/src/vtf.ts
+new file mode 100644
+index 0000000..04c4c1b
+--- /dev/null
++++ b/tools/importer/src/vtf.ts
+@@ -0,0 +1,273 @@
++// Minimal VTF (Valve Texture Format 7.0-7.5) decoder: high-res mip 0 of a 2D texture to RGBA8888.
++
++export interface DecodedVTF {
++  width: number;
++  height: number;
++  rgba: Buffer;
++}
++
++export const VTF_SUPPORTED_FORMATS = [0, 1, 2, 3, 12, 13, 14, 15] as const;
++
++const FORMAT_DESCRIPTION =
++  '0 RGBA8888, 1 ABGR8888, 2 RGB888, 3 BGR888, 12 BGRA8888, 13 DXT1, 14 DXT3, 15 DXT5';
++
++function formatError(format: number, which: string): Error {
++  return new Error(`Unsupported VTF ${which} image format ${format} (supported formats: ${FORMAT_DESCRIPTION})`);
++}
++
++/** Size in bytes of one image (one mip, frame, face and depth slice) for a VTF format. */
++function imageSize(width: number, height: number, format: number, which: string): number {
++  switch (format) {
++    case 0:
++    case 1:
++    case 12:
++      return width * height * 4;
++    case 2:
++    case 3:
++      return width * height * 3;
++    case 13:
++      return Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * 8;
++    case 14:
++    case 15:
++      return Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * 16;
++    default:
++      throw formatError(format, which);
++  }
++}
++
++function expand5(v: number): number {
++  return (v << 3) | (v >> 2);
++}
++
++function expand6(v: number): number {
++  return (v << 2) | (v >> 4);
++}
++
++/** Decodes one 8-byte DXT colour block into the RGBA buffer at block (bx, by). */
++function decodeDxtColorBlock(
++  data: Buffer,
++  off: number,
++  width: number,
++  height: number,
++  bx: number,
++  by: number,
++  forceFourColor: boolean,
++  writeDxt1Alpha: boolean,
++  rgba: Buffer,
++): void {
++  const c0 = data.readUInt16LE(off);
++  const c1 = data.readUInt16LE(off + 2);
++  const r = [expand5((c0 >> 11) & 0x1f), expand5((c1 >> 11) & 0x1f), 0, 0];
++  const g = [expand6((c0 >> 5) & 0x3f), expand6((c1 >> 5) & 0x3f), 0, 0];
++  const b = [expand5(c0 & 0x1f), expand5(c1 & 0x1f), 0, 0];
++  const a = [255, 255, 255, 255];
++  if (forceFourColor || c0 > c1) {
++    r[2] = Math.floor((2 * r[0]! + r[1]!) / 3);
++    g[2] = Math.floor((2 * g[0]! + g[1]!) / 3);
++    b[2] = Math.floor((2 * b[0]! + b[1]!) / 3);
++    r[3] = Math.floor((r[0]! + 2 * r[1]!) / 3);
++    g[3] = Math.floor((g[0]! + 2 * g[1]!) / 3);
++    b[3] = Math.floor((b[0]! + 2 * b[1]!) / 3);
++  } else {
++    r[2] = (r[0]! + r[1]!) >> 1;
++    g[2] = (g[0]! + g[1]!) >> 1;
++    b[2] = (b[0]! + b[1]!) >> 1;
++    a[3] = 0;
++  }
++  const bits = data.readUInt32LE(off + 4);
++  for (let i = 0; i < 16; i++) {
++    const px = bx * 4 + (i & 3);
++    const py = by * 4 + (i >> 2);
++    if (px >= width || py >= height) continue;
++    const sel = (bits >>> (2 * i)) & 3;
++    const di = (py * width + px) * 4;
++    rgba[di] = r[sel]!;
++    rgba[di + 1] = g[sel]!;
++    rgba[di + 2] = b[sel]!;
++    if (writeDxt1Alpha) rgba[di + 3] = a[sel]!;
++  }
++}
++
++function decodeDxt3AlphaBlock(
++  data: Buffer,
++  off: number,
++  width: number,
++  height: number,
++  bx: number,
++  by: number,
++  rgba: Buffer,
++): void {
++  for (let i = 0; i < 16; i++) {
++    const px = bx * 4 + (i & 3);
++    const py = by * 4 + (i >> 2);
++    if (px >= width || py >= height) continue;
++    const byte = data[off + (i >> 1)]!;
++    const nibble = (i & 1) === 0 ? byte & 0x0f : byte >> 4;
++    rgba[(py * width + px) * 4 + 3] = nibble * 17;
++  }
++}
++
++function read3Bits(data: Buffer, off: number, index: number): number {
++  const bit = index * 3;
++  const byte = bit >> 3;
++  const shift = bit & 7;
++  let value = data[off + byte]! >> shift;
++  if (shift > 5) value |= data[off + byte + 1]! << (8 - shift);
++  return value & 7;
++}
++
++function decodeDxt5AlphaBlock(
++  data: Buffer,
++  off: number,
++  width: number,
++  height: number,
++  bx: number,
++  by: number,
++  rgba: Buffer,
++): void {
++  const a0 = data[off]!;
++  const a1 = data[off + 1]!;
++  const alphas = [a0, a1, 0, 0, 0, 0, 0, 0];
++  if (a0 > a1) {
++    for (let k = 1; k <= 6; k++) alphas[1 + k] = Math.floor(((7 - k) * a0 + k * a1) / 7);
++  } else {
++    for (let k = 1; k <= 4; k++) alphas[1 + k] = Math.floor(((5 - k) * a0 + k * a1) / 5);
++    alphas[6] = 0;
++    alphas[7] = 255;
++  }
++  for (let i = 0; i < 16; i++) {
++    const px = bx * 4 + (i & 3);
++    const py = by * 4 + (i >> 2);
++    if (px >= width || py >= height) continue;
++    rgba[(py * width + px) * 4 + 3] = alphas[read3Bits(data, off + 2, i)]!;
++  }
++}
++
++function decodeDxt(data: Buffer, width: number, height: number, format: 13 | 14 | 15): Buffer {
++  const rgba = Buffer.alloc(width * height * 4);
++  const blockBytes = format === 13 ? 8 : 16;
++  const blocksX = Math.max(1, Math.ceil(width / 4));
++  const blocksY = Math.max(1, Math.ceil(height / 4));
++  for (let by = 0; by < blocksY; by++) {
++    for (let bx = 0; bx < blocksX; bx++) {
++      const off = (by * blocksX + bx) * blockBytes;
++      if (format === 13) {
++        decodeDxtColorBlock(data, off, width, height, bx, by, false, true, rgba);
++      } else {
++        if (format === 14) decodeDxt3AlphaBlock(data, off, width, height, bx, by, rgba);
++        else decodeDxt5AlphaBlock(data, off, width, height, bx, by, rgba);
++        decodeDxtColorBlock(data, off + 8, width, height, bx, by, true, false, rgba);
++      }
++    }
++  }
++  return rgba;
++}
++
++function decodeUncompressed(data: Buffer, width: number, height: number, format: 0 | 1 | 2 | 3 | 12): Buffer {
++  const count = width * height;
++  const rgba = Buffer.alloc(count * 4);
++  for (let i = 0; i < count; i++) {
++    const si = format === 2 || format === 3 ? i * 3 : i * 4;
++    const di = i * 4;
++    switch (format) {
++      case 0: // RGBA8888
++        rgba[di] = data[si]!;
++        rgba[di + 1] = data[si + 1]!;
++        rgba[di + 2] = data[si + 2]!;
++        rgba[di + 3] = data[si + 3]!;
++        break;
++      case 1: // ABGR8888
++        rgba[di] = data[si + 3]!;
++        rgba[di + 1] = data[si + 2]!;
++        rgba[di + 2] = data[si + 1]!;
++        rgba[di + 3] = data[si]!;
++        break;
++      case 2: // RGB888
++        rgba[di] = data[si]!;
++        rgba[di + 1] = data[si + 1]!;
++        rgba[di + 2] = data[si + 2]!;
++        rgba[di + 3] = 255;
++        break;
++      case 3: // BGR888
++        rgba[di] = data[si + 2]!;
++        rgba[di + 1] = data[si + 1]!;
++        rgba[di + 2] = data[si]!;
++        rgba[di + 3] = 255;
++        break;
++      case 12: // BGRA8888
++        rgba[di] = data[si + 2]!;
++        rgba[di + 1] = data[si + 1]!;
++        rgba[di + 2] = data[si]!;
++        rgba[di + 3] = data[si + 3]!;
++        break;
++    }
++  }
++  return rgba;
++}
++
++/** Decodes the largest mip (level 0, frame 0) of a VTF 7.0-7.5 texture to top-down RGBA8888. */
++export function decodeVTF(buf: Buffer): DecodedVTF {
++  if (buf.length < 63 || buf.toString('latin1', 0, 4) !== 'VTF\0') {
++    throw new Error('Invalid VTF: missing "VTF\\0" signature');
++  }
++  const major = buf.readUInt32LE(4);
++  const minor = buf.readUInt32LE(8);
++  if (major !== 7 || minor > 5) {
++    throw new Error(`Unsupported VTF version ${major}.${minor} (supported versions: 7.0-7.5)`);
++  }
++  const expectedHeader = minor >= 2 ? 80 : 63;
++  const headerSize = buf.readUInt32LE(12);
++  if (headerSize < expectedHeader || headerSize > buf.length) {
++    throw new Error(`Invalid VTF header size ${headerSize} for version 7.${minor} (expected at least ${expectedHeader})`);
++  }
++  const width = buf.readUInt16LE(16);
++  const height = buf.readUInt16LE(18);
++  if (width === 0 || height === 0) throw new Error(`Invalid VTF dimensions ${width}x${height}`);
++  const flags = buf.readUInt32LE(20);
++  const frames = Math.max(1, buf.readUInt16LE(24));
++  const highResFormat = buf.readUInt32LE(52);
++  const mipCount = Math.max(1, buf.readUInt8(56));
++  const lowResFormat = buf.readUInt32LE(57);
++  const lowResWidth = buf.readUInt8(61);
++  const lowResHeight = buf.readUInt8(62);
++  // 7.2+ adds depth; 7.3+ adds a resource dictionary inside headerSize and 8 bytes of padding.
++  const depth = minor >= 2 ? Math.max(1, buf.readUInt16LE(63)) : 1;
++  if (minor >= 3 && headerSize < 80) {
++    throw new Error(`Invalid VTF 7.${minor} header size ${headerSize} (expected at least 80)`);
++  }
++  if (!(VTF_SUPPORTED_FORMATS as readonly number[]).includes(highResFormat)) {
++    throw formatError(highResFormat, 'high-res');
++  }
++  const faces = (flags & 0x4000) !== 0 ? 6 : 1;
++
++  // The low-res thumbnail follows the header (and resource dictionary); high-res mips follow it,
++  // stored smallest to largest, each mip holding frames x faces x depth slices.
++  const lowResBytes =
++    lowResFormat === 0xffffffff || lowResWidth === 0 || lowResHeight === 0
++      ? 0
++      : imageSize(lowResWidth, lowResHeight, lowResFormat, 'low-res');
++  const mip0Offset =
++    headerSize +
++    lowResBytes +
++    (() => {
++      let skipped = 0;
++      for (let mip = mipCount - 1; mip >= 1; mip--) {
++        const w = Math.max(1, width >> mip);
++        const h = Math.max(1, height >> mip);
++        skipped += imageSize(w, h, highResFormat, 'high-res') * frames * faces * depth;
++      }
++      return skipped;
++    })();
++  const mip0Size = imageSize(width, height, highResFormat, 'high-res');
++  if (mip0Offset + mip0Size > buf.length) {
++    throw new Error(
++      `Truncated VTF: mip 0 needs ${mip0Size} bytes at offset ${mip0Offset} but the buffer is ${buf.length} bytes`,
++    );
++  }
++  const data = buf.subarray(mip0Offset, mip0Offset + mip0Size);
++  const rgba =
++    highResFormat === 13 || highResFormat === 14 || highResFormat === 15
++      ? decodeDxt(data, width, height, highResFormat)
++      : decodeUncompressed(data, width, height, highResFormat as 0 | 1 | 2 | 3 | 12);
++  return { width, height, rgba };
++}

@@ -1,0 +1,280 @@
+# Review package: a3c0c64..a427a43
+
+## Commits
+commit a427a4375f68d5ba81f98b6cf37b9e3b71559ad1
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 21:41:21 2026 +0700
+
+    fix: bounce grenades off ceilings and clear grounded state off ledges
+
+## Files changed
+ internal/game/grenade.go      |  50 ++++++++++++++++---
+ internal/game/grenade_test.go | 112 ++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 154 insertions(+), 8 deletions(-)
+
+## Diff
+diff --git a/internal/game/grenade.go b/internal/game/grenade.go
+index f1bc854..7acb6f2 100644
+--- a/internal/game/grenade.go
++++ b/internal/game/grenade.go
+@@ -275,60 +275,65 @@ func groundBounceFriction(v, n Vec3, friction float64) Vec3 {
+ // rollingFriction bleeds horizontal speed while the sphere rolls on the ground.
+ func rollingFriction(v Vec3, friction float64) Vec3 {
+ 	if friction <= 0 {
+ 		return v
+ 	}
+ 	factor := math.Pow(clampF(1-friction, 1e-4, 1), 4*TickDT)
+ 	return Vec3{X: v.X * factor, Y: v.Y, Z: v.Z * factor}
+ }
+ 
+ // advanceProjectile integrates one tick of sphere physics in two independent
+-// passes per substep: a vertical support probe (floor, box tops, ramps) that
+-// snaps a grounded sphere to exactly Radius from the surface, and a swept
+-// horizontal ray against walls (so thin walls never tunnel). Floor impacts
+-// above groundSettleSpeed bounce once with restitution and emit
+-// EvGrenadeBounce; softer landings and rolling stay grounded without further
+-// bounce events, slow via rolling friction and come to rest. Fire grenades
+-// ignite on first ground contact (ignited=true).
++// passes per substep: vertical probes (downward floor support and upward
++// ceiling/overhang support) that snap a sphere to exactly Radius from the
++// surface, and a swept horizontal ray against walls (so thin walls never
++// tunnel). Floor impacts above groundSettleSpeed bounce once with restitution
++// and emit EvGrenadeBounce; softer landings and rolling stay grounded without
++// further bounce events, slow via rolling friction and come to rest. Ceiling
++// hits reflect/bounce downward. Fire grenades ignite on first ground contact
++// (ignited=true).
+ func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, bool) {
+ 	if pr.Resting {
+ 		return pr, nil, false
+ 	}
+ 	spec := s.grenadeSpec(pr.Kind)
+ 	restitution := spec.Restitution
+ 	if restitution < 0 {
+ 		restitution = 0
+ 	}
+ 	friction := spec.Friction
+ 	dtSub := TickDT / projectileSubsteps
+ 	var evs []Event
+ 	fireKind := pr.Kind == "firebomb" || pr.Kind == "incendiary"
+ 
+ 	for sub := 0; sub < projectileSubsteps; sub++ {
+ 		pr.Vel.Y -= Gravity * dtSub
+ 
+ 		// Vertical support: probe downward far enough to reach the floor even
+ 		// after this substep's fall. Grounded spheres also snap across the
+-		// tolerance band so sliding keeps them on the surface.
++		// tolerance band so sliding keeps them on the surface. A miss clears
++		// Grounded so a sphere rolling off a ledge falls without rolling
++		// friction.
+ 		if s.world != nil {
+ 			drop := 0.0
+ 			if pr.Vel.Y < 0 {
+ 				drop = -pr.Vel.Y * dtSub
+ 			}
+ 			tol := 0.0
+ 			if pr.Grounded {
+ 				tol = groundProbeTolerance
+ 			}
++			supported := false
+ 			if hit, ok := s.world.Raycast(pr.Pos, Vec3{Y: -1}, pr.Radius*2+groundProbeTolerance+drop); ok && hit.Normal.Y > 0.5 {
+ 				n := hit.Normal
+ 				required := pr.Radius / n.Y
+ 				if hit.T <= required+drop+tol+1e-9 {
++					supported = true
+ 					pr.Pos.Y += required - hit.T
+ 					if fireKind {
+ 						return pr, append(evs, s.igniteFire(hit.Point, pr.Kind, pr.Owner)...), true
+ 					}
+ 					if vn := pr.Vel.Dot(n); vn < 0 {
+ 						if -vn > groundSettleSpeed {
+ 							// Hard floor impact: one restitution bounce.
+ 							pr.Vel = pr.Vel.Sub(n.Mul((1 + restitution) * vn))
+ 							pr.Vel = groundBounceFriction(pr.Vel, n, friction)
+ 							pr.Grounded = false
+@@ -340,20 +345,49 @@ func (s *Sim) advanceProjectile(pr ProjectileState) (ProjectileState, []Event, b
+ 							// Soft landing or rolling: cancel inward normal
+ 							// velocity silently and stay on the surface.
+ 							pr.Vel = pr.Vel.Sub(n.Mul(vn))
+ 							pr.Grounded = true
+ 						}
+ 					} else {
+ 						pr.Grounded = true
+ 					}
+ 				}
+ 			}
++			if !supported {
++				pr.Grounded = false
++			}
++		}
++
++		// Ceiling support: symmetric upward probe for overhang/ceiling
++		// undersides. The reflected normal points down, so the sphere bounces
++		// or stops below the surface instead of tunneling through.
++		if s.world != nil && pr.Vel.Y > 0 {
++			rise := pr.Vel.Y * dtSub
++			if hit, ok := s.world.Raycast(pr.Pos, Vec3{Y: 1}, pr.Radius*2+groundProbeTolerance+rise); ok && hit.Normal.Y < -0.5 {
++				n := hit.Normal
++				required := pr.Radius / (-n.Y)
++				if hit.T <= required+rise+1e-9 {
++					pr.Pos.Y -= required - hit.T
++					pr.Grounded = false
++					if vn := pr.Vel.Dot(n); vn < 0 {
++						if -vn > bounceEventMinSpeed {
++							pr.Vel = pr.Vel.Sub(n.Mul((1 + restitution) * vn))
++							evs = append(evs, Event{
++								Type: EvGrenadeBounce, Actor: pr.Owner, Pos: pr.Pos, Pos2: n,
++								Dir: pr.Vel, Weapon: pr.Kind, Value: int32(pr.ID),
++							})
++						} else {
++							pr.Vel = pr.Vel.Sub(n.Mul(vn))
++						}
++					}
++				}
++			}
+ 		}
+ 		pr.Pos.Y += pr.Vel.Y * dtSub
+ 
+ 		// Horizontal sweep against walls and other non-floor solids.
+ 		disp := Vec3{X: pr.Vel.X * dtSub, Z: pr.Vel.Z * dtSub}
+ 		dist := disp.Len2D()
+ 		if dist <= 1e-12 {
+ 			continue
+ 		}
+ 		dir := Vec3{X: disp.X / dist, Z: disp.Z / dist}
+diff --git a/internal/game/grenade_test.go b/internal/game/grenade_test.go
+index 2398e72..dfc231c 100644
+--- a/internal/game/grenade_test.go
++++ b/internal/game/grenade_test.go
+@@ -200,20 +200,132 @@ func TestGrenadeRollsOnFloor(t *testing.T) {
+ 		t.Fatalf("projectile did not come to rest within 400 ticks")
+ 	}
+ 	if floorBounces != 1 {
+ 		t.Errorf("floor bounce events = %d, want exactly 1", floorBounces)
+ 	}
+ 	if rollingTicks < 5 {
+ 		t.Errorf("rolling ticks = %d, want >= 5 (rolling friction engaged)", rollingTicks)
+ 	}
+ }
+ 
++func TestGrenadeBouncesOffCeiling(t *testing.T) {
++	ceiling := Solid{ID: "ceiling", Kind: "box", Min: Vec3{X: -300, Y: 200, Z: -300}, Max: Vec3{X: 300, Y: 240, Z: 300}, Material: "concrete"}
++	s, _ := newArenaSimWorld(t, arenaWorld(ceiling), nil)
++	r, _ := startLive(t, s, 1, 1)
++	d := s.data.Grenades["smoke"]
++	d.Spec.FuseSeconds = 20
++	s.data.Grenades["smoke"] = d
++	p := s.Player(r[0])
++	p.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
++	p.Loadout.Grenades = map[string]int{"smoke": 1}
++	s.Step(map[PlayerID]Input{p.ID: {Yaw: 0, Pitch: 85, Slot: SlotGrenade}})
++	evs := s.Step(map[PlayerID]Input{p.ID: {Yaw: 0, Pitch: 85, Buttons: BtnFire}})
++	if _, ok := findEvent(evs, EvGrenadeThrown); !ok {
++		t.Fatalf("no EvGrenadeThrown")
++	}
++	projs := s.Projectiles()
++	if len(projs) != 1 {
++		t.Fatalf("projectiles = %d, want 1", len(projs))
++	}
++	id := projs[0].ID
++	const centerMaxY = 200.0 - GrenadeRadius // ceiling underside 200 minus sphere radius
++	var ceilingBounce Event
++	bounced := false
++	maxY := projs[0].Pos.Y
++	for i := 0; i < 120; i++ {
++		evs = s.Step(nil)
++		for _, e := range evs {
++			if e.Type == EvGrenadeBounce && e.Value == int32(id) && e.Pos2.Y < -0.5 {
++				ceilingBounce = e
++				bounced = true
++			}
++		}
++		projs = s.Projectiles()
++		if len(projs) != 1 {
++			t.Fatalf("tick %d: projectile vanished before fuse", i)
++		}
++		pr := projs[0]
++		if pr.Pos.Y > maxY {
++			maxY = pr.Pos.Y
++		}
++		if pr.Pos.Y > centerMaxY+0.05 {
++			t.Fatalf("tick %d: projectile tunneled into ceiling: y=%v > %v", i, pr.Pos.Y, centerMaxY)
++		}
++		if bounced && pr.Pos.Y < centerMaxY-30 {
++			break
++		}
++	}
++	if !bounced {
++		t.Fatalf("no ceiling EvGrenadeBounce with downward normal")
++	}
++	if math.Abs(ceilingBounce.Pos.Y-centerMaxY) > 0.05 {
++		t.Errorf("ceiling bounce y = %v, want ~%v", ceilingBounce.Pos.Y, centerMaxY)
++	}
++	if ceilingBounce.Dir.Y >= 0 {
++		t.Errorf("post-bounce vy = %v, want downward", ceilingBounce.Dir.Y)
++	}
++	// Post-tick positions already include the downward motion after the bounce
++	// inside the same tick; the exact contact point is checked on the event.
++	if maxY < centerMaxY-2.0 {
++		t.Errorf("projectile never reached the ceiling: max y = %v, want near %v", maxY, centerMaxY)
++	}
++}
++
++func TestGrenadeFallsOffLedge(t *testing.T) {
++	ledge := Solid{ID: "ledge", Kind: "box", Min: Vec3{X: 200, Y: 0, Z: -100}, Max: Vec3{X: 600, Y: 100, Z: 100}, Material: "concrete"}
++	s, _ := newArenaSimWorld(t, arenaWorld(ledge), nil)
++	startLive(t, s, 1, 1)
++	spawnTestProjectile(s, "smoke", Vec3{X: 598, Y: 100 + GrenadeRadius, Z: 0}, Vec3{X: 100}, 0, s.tick+uint32(ticksFor(20)))
++	groundedOnce := false
++	fell := false
++	for i := 0; i < 60; i++ {
++		stepTicks(s, 1, nil)
++		projs := s.Projectiles()
++		if len(projs) != 1 {
++			t.Fatalf("tick %d: projectile vanished", i)
++		}
++		pr := projs[0]
++		if pr.Grounded {
++			groundedOnce = true
++			if math.Abs(pr.Pos.Y-(100+GrenadeRadius)) > 0.05 {
++				t.Errorf("tick %d: grounded on ledge y=%v, want %v", i, pr.Pos.Y, 100+GrenadeRadius)
++			}
++			continue
++		}
++		if !groundedOnce || pr.Pos.X <= 600 {
++			continue
++		}
++		// Rolled off the ledge: must be falling with no rolling friction.
++		if pr.Pos.Y >= 100+GrenadeRadius {
++			t.Errorf("tick %d: off-ledge projectile not falling: y=%v", i, pr.Pos.Y)
++		}
++		h0 := pr.Vel.Len2D()
++		y0 := pr.Pos.Y
++		stepTicks(s, 1, nil)
++		pr = s.Projectiles()[0]
++		if pr.Grounded {
++			t.Fatalf("tick %d: off-ledge projectile re-grounded mid-air", i)
++		}
++		if pr.Pos.Y >= y0 {
++			t.Errorf("off-ledge projectile did not fall: y %v -> %v", y0, pr.Pos.Y)
++		}
++		if math.Abs(pr.Vel.Len2D()-h0) > 1e-9 {
++			t.Errorf("rolling friction applied mid-air: horizontal speed %v -> %v", h0, pr.Vel.Len2D())
++		}
++		fell = true
++		break
++	}
++	if !fell {
++		t.Fatalf("projectile never rolled off the ledge into free fall")
++	}
++}
++
+ func TestGrenadeInventoryAndCap(t *testing.T) {
+ 	s, _ := newArenaSim(t, nil)
+ 	r, _ := startLive(t, s, 1, 1)
+ 	p := s.Player(r[0])
+ 	p.Move.Pos = Vec3{X: 0, Y: 0, Z: 0}
+ 	p.Loadout.Grenades = map[string]int{"frag": 2, "smoke": 1, "flashbang": 1}
+ 
+ 	// Slot 4 selects the first owned grenade type (sorted: flashbang).
+ 	evs := s.Step(map[PlayerID]Input{p.ID: {Slot: SlotGrenade}})
+ 	if p.ActiveSlot != SlotGrenade || p.ActiveGrenade != "flashbang" {

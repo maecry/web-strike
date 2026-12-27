@@ -1,0 +1,112 @@
+# Review package: 2968d59..HEAD
+
+## Commits
+commit aa49beef92479936bf442b7aceb0282b30d2ad3f
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 21:53:07 2026 +0700
+
+    fix: unlock tick mutex on panic and reject non-finite aim input
+
+## Files changed
+ internal/lobby/server.go | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/internal/lobby/server.go b/internal/lobby/server.go
+index 1875ab8..5c86993 100644
+--- a/internal/lobby/server.go
++++ b/internal/lobby/server.go
+@@ -4,20 +4,21 @@
+ package lobby
+ 
+ import (
+ 	"bytes"
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"io/fs"
+ 	"log"
++	"math"
+ 	"net/http"
+ 	"net/url"
+ 	"path"
+ 	"sort"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"time"
+ 	"unicode"
+ 	"unicode/utf8"
+@@ -681,20 +682,25 @@ func (srv *Server) handleHelloLocked(c *client, data []byte) {
+ }
+ 
+ func (srv *Server) handleBinary(c *client, data []byte) {
+ 	if len(data) != proto.InputSize {
+ 		return // wrong-size binary frames are ignored
+ 	}
+ 	in, err := proto.DecodeInput(data)
+ 	if err != nil {
+ 		return
+ 	}
++	// Hostile binary frames must not inject NaN/Inf aim into snapshots.
++	if math.IsNaN(float64(in.Yaw)) || math.IsInf(float64(in.Yaw), 0) ||
++		math.IsNaN(float64(in.Pitch)) || math.IsInf(float64(in.Pitch), 0) {
++		return
++	}
+ 	srv.mu.Lock()
+ 	defer srv.mu.Unlock()
+ 	if !c.joined {
+ 		return
+ 	}
+ 	// Out-of-order / duplicate sequence numbers are ignored (wrap-safe compare).
+ 	if in.Seq != 0 {
+ 		if c.seenSeq && int32(in.Seq-c.maxSeq) <= 0 {
+ 			return
+ 		}
+@@ -705,22 +711,22 @@ func (srv *Server) handleBinary(c *client, data []byte) {
+ 	c.pending = &cp
+ }
+ 
+ // ---- 64 Hz loop ----
+ 
+ // stepOnce advances the simulation one tick: drains the latest queued input
+ // per client (at most one per client), steps the sim, broadcasts lobby changes
+ // on phase/host transitions and sends every client its own snapshot.
+ func (srv *Server) stepOnce() {
+ 	srv.mu.Lock()
++	defer srv.mu.Unlock() // deferred so a tick panic recovered by Run cannot leave the mutex locked
+ 	if srv.closed {
+-		srv.mu.Unlock()
+ 		return
+ 	}
+ 	phaseBefore := srv.sim.Phase()
+ 	hostBefore := srv.lobbyLocked().Host
+ 	clients := srv.sortedClientsLocked()
+ 
+ 	inputs := make(map[game.PlayerID]game.Input, len(clients))
+ 	for _, c := range clients {
+ 		if c.pending == nil {
+ 			continue
+@@ -743,21 +749,20 @@ func (srv *Server) stepOnce() {
+ 		snap := srv.sim.BuildSnapshot(c.id)
+ 		snap.AckSeq = c.ackSeq
+ 		frame := outFrame{typ: websocket.MessageBinary, data: proto.EncodeSnapshot(snap)}
+ 		if !send(c, frame) {
+ 			failed = append(failed, c)
+ 		}
+ 	}
+ 	if len(failed) > 0 {
+ 		srv.dropListLocked(failed)
+ 	}
+-	srv.mu.Unlock()
+ }
+ 
+ // Run drives the 64 Hz tick loop until ctx is cancelled, then closes every
+ // connection and returns nil. Errors are logged only.
+ func (srv *Server) Run(ctx context.Context) error {
+ 	ticker := time.NewTicker(time.Second / game.TickRate)
+ 	defer ticker.Stop()
+ 	for {
+ 		select {
+ 		case <-ctx.Done():

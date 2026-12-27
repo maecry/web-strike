@@ -1,0 +1,3295 @@
+# Review package: 0ae2d6d..95ee7a9
+
+## Commits
+commit 95ee7a92964d2ad1071e2a1cc1df5f533736a8ee
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 21:09:50 2026 +0700
+
+    feat: prove real viewmodel and operator models in browser
+
+## Files changed
+ client/index.html                                  |    1 +
+ client/playwright.config.ts                        |   20 +
+ client/src/debug/modelViewer.ts                    |  174 ++++
+ client/src/main.ts                                 |    9 +-
+ client/src/modelLoader.ts                          |   45 +
+ client/src/styles.css                              |    9 +-
+ client/src/vendor/source-model/LICENSE             |   21 +
+ client/src/vendor/source-model/MDLLoader.js        | 1006 ++++++++++++++++++++
+ .../src/vendor/source-model/SourceModelLoader.js   |  258 +++++
+ client/src/vendor/source-model/VMTLoader.js        |   92 ++
+ client/src/vendor/source-model/VTFLoader.js        |  285 ++++++
+ client/src/vendor/source-model/VTXLoader.js        |  309 ++++++
+ client/src/vendor/source-model/VVDLoader.js        |  220 +++++
+ client/tests/model-proof.spec.ts                   |   81 ++
+ client/tsconfig.json                               |    1 +
+ client/vite.config.ts                              |    2 +
+ cmd/server/main.go                                 |   28 +-
+ scripts/prepare.ps1                                |   20 +
+ tools/importer/src/media.test.ts                   |    4 +-
+ tools/importer/src/media.ts                        |   38 +-
+ tools/importer/src/models.test.ts                  |  124 +++
+ tools/importer/src/models.ts                       |  208 ++++
+ 22 files changed, 2936 insertions(+), 19 deletions(-)
+
+## Diff
+diff --git a/client/index.html b/client/index.html
+index b377ecb..a770ba9 100644
+--- a/client/index.html
++++ b/client/index.html
+@@ -1,12 +1,13 @@
+ <!doctype html>
+ <html lang="en">
+   <head>
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <title>Web-Strike</title>
++    <link rel="icon" href="data:," />
+   </head>
+   <body>
+     <div id="app"></div>
+     <script type="module" src="/src/main.ts"></script>
+   </body>
+ </html>
+diff --git a/client/playwright.config.ts b/client/playwright.config.ts
+new file mode 100644
+index 0000000..a4fb381
+--- /dev/null
++++ b/client/playwright.config.ts
+@@ -0,0 +1,20 @@
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { defineConfig } from '@playwright/test';
++
++export default defineConfig({
++  testDir: './tests',
++  outputDir: join(tmpdir(), 'webstrike-model-proof'),
++  timeout: 60_000,
++  use: {
++    baseURL: 'http://127.0.0.1:18080',
++    viewport: { width: 900, height: 900 },
++  },
++  webServer: {
++    command: 'go run ./cmd/server -addr 127.0.0.1:18080',
++    cwd: '..',
++    url: 'http://127.0.0.1:18080/api/health',
++    reuseExistingServer: true,
++    timeout: 120_000,
++  },
++});
+diff --git a/client/src/debug/modelViewer.ts b/client/src/debug/modelViewer.ts
+new file mode 100644
+index 0000000..d733721
+--- /dev/null
++++ b/client/src/debug/modelViewer.ts
+@@ -0,0 +1,174 @@
++import * as THREE from 'three';
++import { loadSourceModel, type SourceModelStats } from '../modelLoader';
++
++declare global {
++  interface Window {
++    __modelReady?: boolean;
++    __modelError?: string;
++    __modelStats?: SourceModelStats;
++  }
++}
++
++const BACKGROUND = 0x4a505c;
++const WEAPON_IDS = new Set(['marauder']);
++const OPERATOR_TEAMS = new Set(['raiders', 'wardens']);
++
++interface WeaponsResponse {
++  weapons: Record<string, { model: { view: string } }>;
++}
++
++interface ManifestResponse {
++  operators: { raiders: string; wardens: string };
++}
++
++async function fetchJson<T>(url: string): Promise<T> {
++  const res = await fetch(url);
++  if (!res.ok) throw new Error(`GET ${url} failed with ${res.status}`);
++  return (await res.json()) as T;
++}
++
++/** Maps `?debugModel=` ids to model base URLs served by the local API. */
++async function resolveModelUrl(debugId: string): Promise<string> {
++  if (WEAPON_IDS.has(debugId)) {
++    const weapons = await fetchJson<WeaponsResponse>('/api/weapons');
++    const url = weapons.weapons[debugId]?.model.view;
++    if (!url) throw new Error(`weapons.json has no model.view for "${debugId}"`);
++    return url;
++  }
++  const match = /^operator_(raiders|wardens)$/.exec(debugId);
++  if (match) {
++    const team = match[1] as 'raiders' | 'wardens';
++    if (!OPERATOR_TEAMS.has(team)) throw new Error(`Unknown operator team "${team}"`);
++    const manifest = await fetchJson<ManifestResponse>('/api/manifest');
++    const url = manifest.operators?.[team];
++    if (!url) throw new Error(`manifest.operators.${team} is empty`);
++    return url;
++  }
++  throw new Error(`Unknown debug model "${debugId}"`);
++}
++
++function rotateBoneWorld(bone: THREE.Bone, axis: THREE.Vector3, angle: number): void {
++  const parent = bone.parent;
++  if (!parent) return;
++  parent.updateWorldMatrix(true, false);
++  const parentQuat = new THREE.Quaternion();
++  parent.getWorldQuaternion(parentQuat);
++  const delta = new THREE.Quaternion().setFromAxisAngle(axis, angle);
++  const localDelta = parentQuat.clone().invert().multiply(delta).multiply(parentQuat);
++  bone.quaternion.premultiply(localDelta);
++  bone.updateMatrixWorld(true);
++}
++
++/**
++ * Lowers the reference T-pose arms into a relaxed standing pose. Source player models face +Y with
++ * arms spread along +/-X and up +Z, so the upper arms rotate about Y and the forearms bend about X.
++ */
++function poseOperator(bones: THREE.Bone[]): void {
++  const byName = new Map(bones.map((bone) => [bone.name, bone]));
++  const xAxis = new THREE.Vector3(1, 0, 0);
++  const yAxis = new THREE.Vector3(0, 1, 0);
++  for (const side of ['L', 'R'] as const) {
++    const upper = byName.get(`ValveBiped.Bip01_${side}_UpperArm`);
++    const forearm = byName.get(`ValveBiped.Bip01_${side}_Forearm`);
++    const sign = side === 'L' ? 1 : -1;
++    if (upper) rotateBoneWorld(upper, yAxis, sign * THREE.MathUtils.degToRad(40));
++    if (forearm) rotateBoneWorld(forearm, xAxis, THREE.MathUtils.degToRad(15));
++  }
++  for (const bone of bones) {
++    if (bone.parent && !(bone.parent as THREE.Bone).isBone) bone.updateMatrixWorld(true);
++  }
++}
++
++/** Renders a reference model on a neutral backdrop with a fixed, bbox-normalized camera. */
++export async function startModelViewer(debugId: string, container: HTMLElement): Promise<void> {
++  window.__modelError = undefined;
++  window.__modelReady = false;
++  window.__modelStats = undefined;
++  try {
++    const modelUrl = await resolveModelUrl(debugId);
++    const model = await loadSourceModel(modelUrl);
++    const isOperator = debugId.startsWith('operator_');
++
++    if (isOperator) poseOperator(model.bones);
++
++    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
++    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
++    renderer.setSize(window.innerWidth, window.innerHeight);
++    renderer.setClearColor(BACKGROUND, 1);
++    renderer.domElement.style.display = 'block';
++    container.appendChild(renderer.domElement);
++
++    const scene = new THREE.Scene();
++    scene.background = new THREE.Color(BACKGROUND);
++    scene.add(new THREE.AmbientLight(0xffffff, 2.0));
++    const key = new THREE.DirectionalLight(0xffffff, 3.0);
++    key.position.set(3, 4, 5);
++    scene.add(key);
++    const fill = new THREE.DirectionalLight(0xdbe6ff, 1.1);
++    fill.position.set(-4, 2, 3);
++    scene.add(fill);
++
++    // Source models are Z-up; rotate into Three.js Y-up for display.
++    const root = new THREE.Group();
++    root.add(model.group);
++    root.rotation.x = -Math.PI / 2;
++    scene.add(root);
++    root.updateMatrixWorld(true);
++
++    // Fit the camera to sampled mesh vertices (not AABB corners) so diagonal models fill the frame.
++    root.updateMatrixWorld(true);
++    const points: THREE.Vector3[] = [];
++    const sample = new THREE.Vector3();
++    root.traverse((object: THREE.Object3D) => {
++      const mesh = object as THREE.SkinnedMesh;
++      if (!mesh.isMesh) return;
++      const position = mesh.geometry.attributes.position;
++      if (!position) return;
++      const stride = Math.max(1, Math.floor(position.count / 4000));
++      for (let i = 0; i < position.count; i += stride) {
++        if (mesh.isSkinnedMesh) mesh.getVertexPosition(i, sample);
++        else sample.fromBufferAttribute(position, i);
++        sample.applyMatrix4(mesh.matrixWorld);
++        points.push(sample.clone());
++      }
++    });
++    if (points.length === 0) points.push(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
++    const box = new THREE.Box3().setFromPoints(points);
++    const center = box.getCenter(new THREE.Vector3());
++    const size = box.getSize(new THREE.Vector3());
++    root.position.sub(center);
++    root.updateMatrixWorld(true);
++    for (const p of points) p.sub(center);
++
++    const radius = Math.max(size.length() / 2, 0.001);
++    const fov = isOperator ? 30 : 28;
++    const camera = new THREE.PerspectiveCamera(fov, window.innerWidth / window.innerHeight, Math.max(radius / 100, 0.01), radius * 30);
++    // Operators face Source -Y, which the Z-up to Y-up rotation maps to Three.js +Z.
++    // Viewmodels run along Source Y (-Z in Three.js), so the camera sits broadside along Three.js X.
++    const dir = (isOperator ? new THREE.Vector3(0.4, 0.12, 1) : new THREE.Vector3(1, 0.22, 0.18)).normalize();
++    let dist = (radius / Math.sin(THREE.MathUtils.degToRad(fov / 2))) * 2;
++    const corner = new THREE.Vector3();
++    for (let pass = 0; pass < 2; pass++) {
++      camera.position.copy(dir).multiplyScalar(dist);
++      camera.lookAt(0, 0, 0);
++      camera.updateMatrixWorld(true);
++      let maxNdc = 0;
++      for (const p of points) {
++        corner.copy(p).project(camera);
++        maxNdc = Math.max(maxNdc, Math.abs(corner.x), Math.abs(corner.y));
++      }
++      if (maxNdc > 0) dist *= maxNdc / 0.92;
++    }
++    camera.position.copy(dir).multiplyScalar(dist);
++    camera.lookAt(0, 0, 0);
++
++    renderer.render(scene, camera);
++    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
++    renderer.render(scene, camera);
++
++    window.__modelStats = model.stats;
++    window.__modelReady = true;
++  } catch (err) {
++    window.__modelError = err instanceof Error ? err.message : String(err);
++  }
++}
+diff --git a/client/src/main.ts b/client/src/main.ts
+index fd115bf..02ecab6 100644
+--- a/client/src/main.ts
++++ b/client/src/main.ts
+@@ -1,5 +1,12 @@
+ import './styles.css';
++import { startModelViewer } from './debug/modelViewer';
+ 
+ const app = document.querySelector<HTMLDivElement>('#app');
+ if (!app) throw new Error('#app root element missing');
+-app.textContent = 'WEB-STRIKE booting';
++
++const debugModel = new URLSearchParams(window.location.search).get('debugModel');
++if (debugModel) {
++  void startModelViewer(debugModel, app);
++} else {
++  app.textContent = 'WEB-STRIKE booting';
++}
+diff --git a/client/src/modelLoader.ts b/client/src/modelLoader.ts
+new file mode 100644
+index 0000000..a01086c
+--- /dev/null
++++ b/client/src/modelLoader.ts
+@@ -0,0 +1,45 @@
++import type * as THREE from 'three';
++import { SourceModelLoader } from './vendor/source-model/SourceModelLoader.js';
++
++export interface SourceModelStats {
++  meshes: number;
++  triangles: number;
++  bones: number;
++}
++
++export interface LoadedSourceModel {
++  group: THREE.Group;
++  bones: THREE.Bone[];
++  stats: SourceModelStats;
++}
++
++interface RawSourceModel {
++  group: THREE.Group;
++  bones: THREE.Bone[];
++}
++
++/** Loads a Source MDL/VVD/VTX bundle plus its VMT/VTF materials from a public URL base. */
++export function loadSourceModel(baseUrl: string): Promise<LoadedSourceModel> {
++  return new Promise((resolve, reject) => {
++    new SourceModelLoader().load(
++      baseUrl,
++      (raw: RawSourceModel) => {
++        const { group, bones } = raw;
++        let meshes = 0;
++        let triangles = 0;
++        group.updateMatrixWorld(true);
++        group.traverse((object: THREE.Object3D) => {
++          const mesh = object as THREE.Mesh;
++          if (!mesh.isMesh) return;
++          meshes += 1;
++          const geometry = mesh.geometry;
++          if (geometry.index) triangles += Math.floor(geometry.index.count / 3);
++          else if (geometry.attributes.position) triangles += Math.floor(geometry.attributes.position.count / 3);
++        });
++        resolve({ group, bones, stats: { meshes, triangles, bones: bones.length } });
++      },
++      undefined,
++      (err: unknown) => reject(err instanceof Error ? err : new Error(String(err))),
++    );
++  });
++}
+diff --git a/client/src/styles.css b/client/src/styles.css
+index 09c29ed..8ebedd9 100644
+--- a/client/src/styles.css
++++ b/client/src/styles.css
+@@ -1,8 +1,11 @@
+ html,
+-body {
++body,
++#app {
+   margin: 0;
++  width: 100%;
+   height: 100%;
+-  background: #0b0f14;
+-  color: #e6e9ee;
++  overflow: hidden;
++  background: #4a505c;
++  color: #e5e7eb;
+   font-family: system-ui, sans-serif;
+ }
+diff --git a/client/src/vendor/source-model/LICENSE b/client/src/vendor/source-model/LICENSE
+new file mode 100644
+index 0000000..96befc9
+--- /dev/null
++++ b/client/src/vendor/source-model/LICENSE
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2019 Garrett Johnson
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/client/src/vendor/source-model/MDLLoader.js b/client/src/vendor/source-model/MDLLoader.js
+new file mode 100644
+index 0000000..6b361d0
+--- /dev/null
++++ b/client/src/vendor/source-model/MDLLoader.js
+@@ -0,0 +1,1006 @@
++import {
++	DefaultLoadingManager,
++	FileLoader,
++	Vector3,
++	Quaternion,
++	Euler,
++	Matrix4
++} from 'three';
++
++// MDL: https://developer.valvesoftware.com/wiki/MDL
++// https://github.com/ValveSoftware/source-sdk-2013/blob/master/sp/src/public/studio.h
++
++const MDLLoader = function ( manager ) {
++
++	this.manager = ( manager !== undefined ) ? manager : DefaultLoadingManager;
++
++};
++
++MDLLoader.prototype = {
++
++	constructor: MDLLoader,
++
++	load: function ( url, onLoad, onProgress, onError ) {
++
++		const scope = this;
++
++		const loader = new FileLoader( this.manager );
++		loader.setPath( this.path );
++		loader.setResponseType( 'arraybuffer' );
++		loader.load( url, function ( text ) {
++
++			onLoad( scope.parse( text ) );
++
++		}, onProgress, onError );
++
++	},
++
++	parse: function ( buffer ) {
++
++		function readString( dataView, offset, count = Infinity ) {
++
++			let str = '';
++			for ( let j = 0; j < count; j ++ ) {
++
++				const c = dataView.getUint8( j + offset );
++				if ( c === 0 ) break;
++
++				str += String.fromCharCode( c );
++
++			}
++
++			return str;
++
++		}
++
++		// studiohdr_t
++		function parseHeader( buffer ) {
++
++			const dataView = new DataView( buffer );
++			let i = 0;
++
++			// int id;
++			const id = dataView.getInt32( i, true );
++			i += 4;
++
++			// int version;
++			const version = dataView.getInt32( i, true );
++			i += 4;
++
++			// int checksum;
++			const checksum = dataView.getInt32( i, true );
++			i += 4;
++
++			// char name[64];
++			const name = readString( dataView, i, 64 );
++			i += 64;
++
++			// int length;
++			const length = dataView.getInt32( i, true );
++			i += 4;
++
++			// Vector eyeposition;
++			const eyeposition = new Vector3();
++			eyeposition.x = dataView.getFloat32( i + 0, true );
++			eyeposition.y = dataView.getFloat32( i + 4, true );
++			eyeposition.z = dataView.getFloat32( i + 8, true );
++			i += 12;
++
++			// Vector illumposition;
++			const illumposition = new Vector3();
++			illumposition.x = dataView.getFloat32( i + 0, true );
++			illumposition.y = dataView.getFloat32( i + 4, true );
++			illumposition.z = dataView.getFloat32( i + 8, true );
++			i += 12;
++
++			// Vector hull_min;
++			const hullMin = new Vector3();
++			hullMin.x = dataView.getFloat32( i + 0, true );
++			hullMin.y = dataView.getFloat32( i + 4, true );
++			hullMin.z = dataView.getFloat32( i + 8, true );
++			i += 12;
++
++			// Vector hull_max;
++			const hullMax = new Vector3();
++			hullMax.x = dataView.getFloat32( i + 0, true );
++			hullMax.y = dataView.getFloat32( i + 4, true );
++			hullMax.z = dataView.getFloat32( i + 8, true );
++			i += 12;
++
++			// Vector view_bbmin;
++			const viewBbmin = new Vector3();
++			viewBbmin.x = dataView.getFloat32( i + 0, true );
++			viewBbmin.y = dataView.getFloat32( i + 4, true );
++			viewBbmin.z = dataView.getFloat32( i + 8, true );
++			i += 12;
++
++			// Vector view_bbmax;
++			const viewBbmax = new Vector3();
++			viewBbmax.x = dataView.getFloat32( i + 0, true );
++			viewBbmax.y = dataView.getFloat32( i + 4, true );
++			viewBbmax.z = dataView.getFloat32( i + 8, true );
++			i += 12;
++
++			// int flags;
++			const flags = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numbones;
++			const numbones = dataView.getInt32( i, true );
++			i += 4;
++
++			// int boneindex;
++			const boneindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numbonecontrollers;
++			const numbonecontrollers = dataView.getInt32( i, true );
++			i += 4;
++
++			// int bonecontrollerindex;
++			const bonecontrollerindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numhitboxsets;
++			const numhitboxsets = dataView.getInt32( i, true );
++			i += 4;
++
++			// int hitboxsetindex;
++			const hitboxsetindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numlocalanim;
++			const numlocalanim = dataView.getInt32( i, true );
++			i += 4;
++
++			// int localanimindex;
++			const localanimindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numlocalseq;
++			const numlocalseq = dataView.getInt32( i, true );
++			i += 4;
++
++			// int localseqindex;
++			const localseqindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// mutable int activitylistversion;
++			const activitylistversion = dataView.getInt32( i, true );
++			i += 4;
++
++			// mutable int eventsindexed;
++			const eventsindexed = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numtextures;
++			const numtextures = dataView.getInt32( i, true );
++			i += 4;
++
++			// int textureindex;
++			const textureindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numcdtextures;
++			const numcdtextures = dataView.getInt32( i, true );
++			i += 4;
++
++			// int cdtextureindex;
++			const cdtextureindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numskinref;
++			const numskinref = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numskinfamilies;
++			const numskinfamilies = dataView.getInt32( i, true );
++			i += 4;
++
++			// int skinindex;
++			const skinindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numbodyparts;
++			const numbodyparts = dataView.getInt32( i, true );
++			i += 4;
++
++			// int bodypartindex;
++			const bodypartindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numlocalattachments;
++			const numlocalattachments = dataView.getInt32( i, true );
++			i += 4;
++
++			// int localattachmentindex;
++			const localattachmentindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numlocalnodes;
++			const numlocalnodes = dataView.getInt32( i, true );
++			i += 4;
++
++			// int localnodeindex;
++			const localnodeindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int localnodenameindex;
++			const localnodenameindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numflexdesc;
++			const numflexdesc = dataView.getInt32( i, true );
++			i += 4;
++
++			// int flexdescindex;
++			const flexdescindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numflexcontrollers;
++			const numflexcontrollers = dataView.getInt32( i, true );
++			i += 4;
++
++			// int flexcontrollerindex;
++			const flexcontrollerindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numflexrules;
++			const numflexrules = dataView.getInt32( i, true );
++			i += 4;
++
++			// int flexruleindex;
++			const flexruleindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numikchains;
++			const numikchains = dataView.getInt32( i, true );
++			i += 4;
++
++			// int ikchainindex;
++			const ikchainindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int nummouths;
++			const nummouths = dataView.getInt32( i, true );
++			i += 4;
++
++			// int mouthindex;
++			const mouthindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numlocalposeparameters;
++			const numlocalposeparameters = dataView.getInt32( i, true );
++			i += 4;
++
++			// int localposeparamindex;
++			const localposeparamindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int surfacepropindex;
++			const surfacepropindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int keyvalueindex;
++			const keyvalueindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int keyvaluesize;
++			const keyvaluesize = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numlocalikautoplaylocks;
++			const numlocalikautoplaylocks = dataView.getInt32( i, true );
++			i += 4;
++
++			// int localikautoplaylockindex;
++			const localikautoplaylockindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// float mass;
++			const mass = dataView.getFloat32( i, true );
++			i += 4;
++
++			// int contents;
++			const contents = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numincludemodels;
++			const numincludemodels = dataView.getInt32( i, true );
++			i += 4;
++
++			// int includemodelindex;
++			const includemodelindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// mutable void *virtualModel;
++			i += 4;
++
++			// int szanimblocknameindex;
++			const szanimblocknameindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int numanimblocks;
++			const numanimblocks = dataView.getInt32( i, true );
++			i += 4;
++
++			// int animblockindex;
++			const animblockindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// TODO: load anim blocks
++
++			// mutable void *animblockModel;
++			i += 4;
++
++			// int bonetablebynameindex;
++			const bonetablebynameindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// void *pVertexBase;
++			i += 4;
++
++			// void *pIndexBase;
++			i += 4;
++
++			// byte constdirectionallightdot;
++			const constdirectionallightdot = dataView.getUint8( i, true );
++			i += 1;
++
++			// byte rootLOD;
++			const rootLOD = dataView.getUint8( i, true );
++			i += 1;
++
++			// byte numAllowedRootLODs;
++			const numAllowedRootLODs = dataView.getUint8( i, true );
++			i += 1;
++
++			// byte unused[1];
++			i += 1;
++
++			// int unused4;
++			i += 4;
++
++			// int numflexcontrollerui;
++			const numflexcontrollerui = dataView.getInt32( i, true );
++			i += 4;
++
++			// int flexcontrolleruiindex;
++			const flexcontrolleruiindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// float flVertAnimFixedPointScale;
++			const flVertAnimFixedPointScale = dataView.getFloat32( i, true );
++			i += 4;
++
++			// int unused3[1];
++			i += 4;
++
++			// int studiohdr2index;
++			const studiohdr2index = dataView.getInt32( i, true );
++			i += 4;
++
++			// int unused2[1];
++			i += 4;
++
++			return {
++				id,
++				version,
++				checksum,
++				name,
++				length,
++				eyeposition,
++				illumposition,
++				hullMin,
++				hullMax,
++				viewBbmin,
++				viewBbmax,
++				flags,
++				numbones,
++				boneindex,
++				numbonecontrollers,
++				bonecontrollerindex,
++				numhitboxsets,
++				hitboxsetindex,
++				numlocalanim,
++				localanimindex,
++				numlocalseq,
++				localseqindex,
++				activitylistversion,
++				eventsindexed,
++				numtextures,
++				textureindex,
++				numcdtextures,
++				cdtextureindex,
++				numskinref,
++				numskinfamilies,
++				skinindex,
++				numbodyparts,
++				bodypartindex,
++				numlocalattachments,
++				localattachmentindex,
++				numlocalnodes,
++				localnodeindex,
++				localnodenameindex,
++				numflexdesc,
++				flexdescindex,
++				numflexcontrollers,
++				flexcontrollerindex,
++				numflexrules,
++				flexruleindex,
++				numikchains,
++				ikchainindex,
++				nummouths,
++				mouthindex,
++				numlocalposeparameters,
++				localposeparamindex,
++				surfacepropindex,
++				keyvalueindex,
++				keyvaluesize,
++				numlocalikautoplaylocks,
++				localikautoplaylockindex,
++				mass,
++				contents,
++				numincludemodels,
++				includemodelindex,
++				// virtualModel,
++				szanimblocknameindex,
++				numanimblocks,
++				animblockindex,
++				// animblockModel,
++				bonetablebynameindex,
++				// pVertexBase,
++				// pIndexBase,
++				constdirectionallightdot,
++				rootLOD,
++				numAllowedRootLODs,
++				// unused,
++				// unused4,
++				numflexcontrollerui,
++				flexcontrolleruiindex,
++				flVertAnimFixedPointScale,
++				// unused3,
++				studiohdr2index,
++				// unused2
++			};
++
++		}
++
++		function parseSecondaryHeader( buffer, offset ) {
++
++			if ( offset === 0 ) return null;
++
++			const dataView = new DataView( buffer );
++			let i = offset;
++
++			// int
++			const srcbonetransformCount = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const srcbonetransformIndex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const illumpositionattachmentindex = dataView.getInt32( i, true );
++			i += 4;
++
++			// float
++			const flMaxEyeDeflection = dataView.getFloat32( i, true );
++			i += 4;
++
++			// int
++			const linearboneIndex = dataView.getInt32( i, true );
++			i += 4;
++
++			// int[64]
++			const unknown = null;
++			i += 64 * 4;
++
++			return {
++				srcbonetransformCount,
++				srcbonetransformIndex,
++				illumpositionattachmentindex,
++				flMaxEyeDeflection,
++				linearboneIndex,
++				unknown
++			};
++
++
++		}
++
++		function readData( header, header2, buffer ) {
++
++			const dataView = new DataView( buffer );
++			const textures = [];
++			// struct mstudiotexture_t
++			for ( let i = 0; i < header.numtextures; i ++ ) {
++
++				const offset = header.textureindex + i * 16 * 4;
++				const sznameindex = dataView.getInt32( offset, true );
++				// var flags = dataView.getInt32( offset + 4, true );
++				// var used = dataView.getInt32( offset + 8, true );
++
++				// int unused1
++				// void* material
++				// void* clientmaterial
++				// int unused[10]
++
++				textures.push( readString( dataView, offset + sznameindex ) );
++
++			}
++
++			const textureDirectories = [];
++			for ( let i = 0; i < header.numcdtextures; i ++ ) {
++
++				const offset = header.cdtextureindex + i * 4;
++				const ptr = dataView.getInt32( offset, true );
++				textureDirectories.push( readString( dataView, ptr ) );
++
++			}
++
++			const includeModels = [];
++			// struct mstudiomodelgroup_t
++			for ( let i = 0; i < header.numincludemodels; i ++ ) {
++
++				const offset = header.includemodelindex + i * 8;
++				const model = {};
++				model.label = readString( dataView, offset + dataView.getInt32( offset + 0, true ) );
++				model.name = readString( dataView, offset + dataView.getInt32( offset + 4, true ) );
++				includeModels.push( model );
++
++			}
++
++			// struct mstudiobodyparts_t
++			const bodyParts = [];
++			for ( let i = 0; i < header.numbodyparts; i ++ ) {
++
++				const offset = header.bodypartindex + i * 16;
++				const bodyPart = {};
++				bodyPart.name = readString( dataView, offset + dataView.getInt32( offset + 0, true ) );
++				bodyPart.nummodels = dataView.getInt32( offset + 4, true );
++				bodyPart.base = dataView.getInt32( offset + 8, true );
++				bodyPart.modelindex = dataView.getInt32( offset + 12, true );
++				bodyPart.models = [];
++				bodyParts.push( bodyPart );
++
++				// struct mstudiomodel_t
++				for ( let i2 = 0; i2 < bodyPart.nummodels; i2 ++ ) {
++
++					const offset2 = offset + bodyPart.modelindex + i2 * 148;
++					const model = {};
++					model.name = readString( dataView, offset2 + 0, 64 );
++					model.type = dataView.getInt32( offset2 + 64, true );
++					model.boundingradius = dataView.getFloat32( offset2 + 64 + 4, true );
++
++					model.nummeshes = dataView.getInt32( offset2 + 64 + 8, true );
++					model.meshindex = dataView.getInt32( offset2 + 64 + 12, true );
++
++					model.numvertices = dataView.getInt32( offset2 + 64 + 16, true );
++					model.vertexindex = dataView.getInt32( offset2 + 64 + 20, true );
++					model.tangentsindex = dataView.getInt32( offset2 + 64 + 24, true );
++
++					model.numattachments = dataView.getInt32( offset2 + 64 + 28, true );
++					model.attachmentindex = dataView.getInt32( offset2 + 64 + 32, true );
++					model.numeyeballs = dataView.getInt32( offset2 + 64 + 36, true );
++					model.eyeballindex = dataView.getInt32( offset2 + 64 + 40, true );
++
++					// 108 bytes so far
++
++					// mstudio_modelvertexdata_t -- contains two void pointers
++
++					// int unused[8]
++
++					// 108 + 8 + 8 * 4 = 148 bytes
++
++					model.meshes = [];
++					bodyPart.models.push( model );
++
++					// TODO: Some times the amount of meshes here is (seemingly incorrectly) huge
++					// and causes an out of memory crash
++
++					// struct mstudiomesh_t
++					for ( let i3 = 0; i3 < model.nummeshes; i3 ++ ) {
++
++						const offset3 = offset2 + model.meshindex + i3 * 116;
++						const mesh = {};
++						mesh.material = dataView.getInt32( offset3 + 0, true );
++						mesh.modelindex = dataView.getInt32( offset3 + 4, true );
++
++						mesh.numvertices = dataView.getInt32( offset3 + 8, true );
++						mesh.vertexoffset = dataView.getInt32( offset3 + 12, true );
++
++						mesh.numflexes = dataView.getInt32( offset3 + 16, true );
++						mesh.flexindex = dataView.getInt32( offset3 + 20, true );
++
++						mesh.materialtype = dataView.getInt32( offset3 + 24, true );
++						mesh.materialparam = dataView.getInt32( offset3 + 28, true );
++
++						mesh.meshid = dataView.getInt32( offset3 + 32, true );
++						mesh.center = new Vector3(
++							dataView.getFloat32( offset3 + 36, true ),
++							dataView.getFloat32( offset3 + 40, true ),
++							dataView.getFloat32( offset3 + 44, true ),
++						);
++
++						// 48 bytes total
++
++						// TODO: should we parse this?
++						// mstudio_modelvertexdata_t vertexdata (36 bytes)
++						//     mstudio_modelvertexdata_t    *modelvertexdata; -- 4
++						//     int                           numLODVertexes[MAX_NUM_LODS]; -- 4 * 8
++
++						// 84 bytes total
++
++						// int unused[8]
++
++						// 116 total
++
++						model.meshes.push( mesh );
++
++					}
++
++				}
++
++			}
++
++			// mstudiobone_t
++			const bones = [];
++			for ( let i = 0; i < header.numbones; i ++ ) {
++
++				const offset = header.boneindex + i * 216;
++				const bone = {};
++
++				bone.name = readString( dataView, offset + dataView.getInt32( offset + 0, true ) );
++				bone.parent = dataView.getInt32( offset + 4, true );
++
++				const bonecontroller = new Array( 6 );
++				for ( let i = 0; i < 6; i ++ ) {
++
++					bonecontroller[ i ] = dataView.getInt32( offset + 8 + i * 4, true );
++
++				}
++
++				bone.bonecontroller = bonecontroller;
++
++				// 6 * 4 = 24
++				// 8 + 24 = 32
++
++				bone.pos = new Vector3();
++				bone.pos.x = dataView.getFloat32( offset + 32, true );
++				bone.pos.y = dataView.getFloat32( offset + 36, true );
++				bone.pos.z = dataView.getFloat32( offset + 40, true );
++
++				bone.quaternion = new Quaternion();
++				bone.quaternion.x = dataView.getFloat32( offset + 44, true );
++				bone.quaternion.y = dataView.getFloat32( offset + 48, true );
++				bone.quaternion.z = dataView.getFloat32( offset + 52, true );
++				bone.quaternion.w = dataView.getFloat32( offset + 56, true );
++
++				bone.radianEuler = new Euler();
++				bone.radianEuler.x = dataView.getFloat32( offset + 60, true );
++				bone.radianEuler.y = dataView.getFloat32( offset + 64, true );
++				bone.radianEuler.z = dataView.getFloat32( offset + 68, true );
++
++				bone.posscale = new Vector3();
++				bone.posscale.x = dataView.getFloat32( offset + 72, true );
++				bone.posscale.y = dataView.getFloat32( offset + 76, true );
++				bone.posscale.z = dataView.getFloat32( offset + 80, true );
++
++				bone.rotscale = new Vector3();
++				bone.rotscale.x = dataView.getFloat32( offset + 84, true );
++				bone.rotscale.y = dataView.getFloat32( offset + 88, true );
++				bone.rotscale.z = dataView.getFloat32( offset + 92, true );
++
++				const posToBone = new Matrix4();
++				posToBone.identity();
++				for ( let i = 0; i < 12; i ++ ) {
++
++					posToBone.elements[ i ] = dataView.getFloat32( offset + 96 + i * 4, true );
++
++				}
++
++				bone.posToBone = posToBone;
++				// console.log( posToBone.elements )
++
++				// postobone
++				// 3 * 4 * 4 bytes = 48
++				// 96 + 48 = 144
++
++				bone.qAlignment = new Quaternion();
++				bone.qAlignment.x = dataView.getFloat32( offset + 144, true );
++				bone.qAlignment.y = dataView.getFloat32( offset + 148, true );
++				bone.qAlignment.z = dataView.getFloat32( offset + 152, true );
++				bone.qAlignment.w = dataView.getFloat32( offset + 156, true );
++
++				bone.flags = dataView.getInt32( offset + 160, true );
++				bone.proctype = dataView.getInt32( offset + 164, true );
++				bone.procindex = dataView.getInt32( offset + 168, true );
++				bone.physicsbone = dataView.getInt32( offset + 172, true );
++				bone.surfacepropidx = dataView.getInt32( offset + 176, true );
++				bone.contents = dataView.getInt32( offset + 180, true );
++
++				// unused
++				// 4 * 8 bytes = 32
++				// 184 + 32 = 216
++
++				bones.push( bone );
++
++			}
++
++			const boneControllers = [];
++			for ( let i = 0; i < header.numbonecontrollers; i ++ ) {
++
++				const boneController = {};
++				const offset = header.bonecontrollerindex + i * 56;
++
++				boneController.bone = dataView.getInt32( offset, true );
++				boneController.type = dataView.getInt32( offset + 4, true ); // X Y Z XR YR ZR M
++				boneController.start = dataView.getFloat32( offset + 8, true );
++				boneController.end = dataView.getFloat32( offset + 12, true );
++				boneController.rest = dataView.getInt32( offset + 16, true );
++				boneController.inputfield = dataView.getInt32( offset + 20, true );
++
++				// int unused[8]
++
++				boneControllers.push( boneController );
++
++			}
++
++			const animDescriptions = [];
++			// struct mstudioanimdesc_t
++			for ( let i = 0; i < header.numlocalanim; i ++ ) {
++
++				const animDesc = {};
++				const offset = header.localanimindex + i * 100;
++
++				animDesc.baseptr = dataView.getInt32( offset, true );
++				animDesc.name = readString( dataView, offset + dataView.getInt32( offset + 4, true ) );
++				animDesc.fps = dataView.getFloat32( offset + 8, true );
++				animDesc.flags = dataView.getInt32( offset + 12, true );
++				animDesc.numframes = dataView.getInt32( offset + 16, true );
++
++				animDesc.nummovements = dataView.getInt32( offset + 20, true );
++				animDesc.movementindex = dataView.getInt32( offset + 24, true );
++
++				// struct mstudiomovement_t
++				animDesc.movements = [];
++				for ( let i2 = 0; i2 < animDesc.nummovements; i2 ++ ) {
++
++					const movement = {};
++					const offset2 = offset + animDesc.movementindex + i2 * 44;
++
++					movement.endframe = dataView.getInt32( offset2, true );
++					movement.motionflags = dataView.getInt32( offset2 + 4, true );
++					movement.v0 = dataView.getFloat32( offset2 + 8, true );
++					movement.v1 = dataView.getFloat32( offset2 + 12, true );
++					movement.angle = dataView.getFloat32( offset2 + 16, true );
++
++					movement.vector = {};
++					movement.vector.x = dataView.getFloat32( offset2 + 20, true );
++					movement.vector.y = dataView.getFloat32( offset2 + 24, true );
++					movement.vector.z = dataView.getFloat32( offset2 + 28, true );
++
++					movement.position = {};
++					movement.position.x = dataView.getFloat32( offset2 + 32, true );
++					movement.position.y = dataView.getFloat32( offset2 + 36, true );
++					movement.position.z = dataView.getFloat32( offset2 + 40, true );
++
++					animDesc.movements.push( movement );
++
++				}
++
++				// int unused[16]
++
++				// 6 * 4 + 28 = 52 bytes
++
++				animDesc.animblock = dataView.getInt32( offset + 52, true );
++				animDesc.animindex = dataView.getInt32( offset + 56, true );
++
++				// TODO: Load anim blocks
++
++				animDesc.numikrules = dataView.getInt32( offset + 60, true );
++				animDesc.ikruleindex = dataView.getInt32( offset + 64, true );
++				animDesc.animblockikruleindex = dataView.getInt32( offset + 68, true );
++
++				// TODO: Load IK Rules
++
++				animDesc.numlocalhierarchy = dataView.getInt32( offset + 72, true );
++				animDesc.numlocalhierarchyindex = dataView.getInt32( offset + 76, true );
++
++				// TODO: Load local hierarchies
++
++				animDesc.sectionindex = dataView.getInt32( offset + 80, true );
++				animDesc.sectionframes = dataView.getInt32( offset + 84, true );
++
++				// TODO: Load animation sections
++
++				animDesc.zeroframespan = dataView.getInt16( offset + 88, true );
++				animDesc.zeroframecount = dataView.getInt16( offset + 80, true );
++				animDesc.zeroframeindex = dataView.getInt32( offset + 92, true );
++
++				// TODO: Load zero frame data
++
++				animDesc.zeroframestalltime = dataView.getFloat32( offset + 96, true );
++
++				animDescriptions.push( animDesc );
++
++			}
++
++			// struct mstudioseqdesc_t
++			const localSequences = [];
++			for ( let i = 0; i < header.numlocalseq; i ++ ) {
++
++				const localSeq = {};
++				const offset = header.localseqindex + i * 212;
++
++				localSeq.baseptr = dataView.getInt32( offset, true );
++				localSeq.label = readString( dataView, offset + dataView.getInt32( offset + 4, true ) );
++				localSeq.activityName = readString( dataView, offset + dataView.getInt32( offset + 8, true ) );
++
++				localSeq.flags = dataView.getInt32( offset + 12, true );
++				localSeq.activity = dataView.getInt32( offset + 16, true );
++				localSeq.actweight = dataView.getInt32( offset + 20, true );
++
++				localSeq.numevents = dataView.getInt32( offset + 24, true );
++				localSeq.eventindex = dataView.getInt32( offset + 28, true );
++
++				// TODO: Load mstudioevent_t
++
++				localSeq.bbmin = {};
++				localSeq.bbmin.x = dataView.getFloat32( offset + 32, true );
++				localSeq.bbmin.y = dataView.getFloat32( offset + 36, true );
++				localSeq.bbmin.z = dataView.getFloat32( offset + 40, true );
++
++				localSeq.bbmax = {};
++				localSeq.bbmax.x = dataView.getFloat32( offset + 44, true );
++				localSeq.bbmax.y = dataView.getFloat32( offset + 48, true );
++				localSeq.bbmax.z = dataView.getFloat32( offset + 52, true );
++
++				localSeq.numblends = dataView.getInt32( offset + 56, true );
++				localSeq.animindexindex = dataView.getInt32( offset + 60, true );
++
++				// TODO: Load inline anim(x, y) structs
++
++				localSeq.movementindex = dataView.getInt32( offset + 64, true );
++				localSeq.groupsize = new Array( 2 );
++				localSeq.groupsize[ 0 ] = dataView.getInt32( offset + 68, true );
++				localSeq.groupsize[ 1 ] = dataView.getInt32( offset + 72, true );
++
++				localSeq.paramindex = new Array( 2 ); // X, Y, Z, XR, YR, ZR
++				localSeq.paramindex[ 0 ] = dataView.getInt32( offset + 76, true );
++				localSeq.paramindex[ 1 ] = dataView.getInt32( offset + 80, true );
++
++				localSeq.paramstart = new Array( 2 );
++				localSeq.paramstart[ 0 ] = dataView.getFloat32( offset + 84, true );
++				localSeq.paramstart[ 1 ] = dataView.getFloat32( offset + 88, true );
++
++				localSeq.paramend = new Array( 2 );
++				localSeq.paramend[ 0 ] = dataView.getFloat32( offset + 92, true );
++				localSeq.paramend[ 1 ] = dataView.getFloat32( offset + 96, true );
++
++				localSeq.paramparent = dataView.getInt32( offset + 100, true );
++
++				localSeq.fadeintime = dataView.getFloat32( offset + 104, true );
++				localSeq.fadeouttime = dataView.getFloat32( offset + 108, true );
++
++				localSeq.localentrynode = dataView.getInt32( offset + 112, true );
++				localSeq.localexitynode = dataView.getInt32( offset + 116, true );
++				localSeq.nodeflags = dataView.getInt32( offset + 120, true );
++
++				localSeq.entryphase = dataView.getFloat32( offset + 124, true );
++				localSeq.exitphase = dataView.getFloat32( offset + 128, true );
++
++				localSeq.lastframe = dataView.getFloat32( offset + 132, true );
++
++				localSeq.nextseq = dataView.getInt32( offset + 136, true );
++				localSeq.pose = dataView.getInt32( offset + 140, true );
++
++				localSeq.numikrules = dataView.getInt32( offset + 144, true );
++
++				localSeq.numautolayers = dataView.getInt32( offset + 148, true );
++				localSeq.autolayerindex = dataView.getInt32( offset + 152, true );
++
++				// TODO: Load autolayers
++
++				localSeq.weightlistindex = dataView.getInt32( offset + 156, true );
++
++				// TODO: Load weights
++
++				localSeq.posekeyindex = dataView.getInt32( offset + 160, true );
++
++				// TODO: load pose keys
++
++				localSeq.numiklocks = dataView.getInt32( offset + 164, true );
++				localSeq.iklockindex = dataView.getInt32( offset + 168, true );
++
++				// TODO: Load ik locks
++
++				localSeq.keyvalueindex = dataView.getInt32( offset + 172, true );
++				localSeq.keyvaluesize = dataView.getInt32( offset + 176, true );
++
++				// TODO: Load key values
++
++				localSeq.cycleposeindex = dataView.getInt32( offset + 180, true );
++
++				// int unused[7]
++
++				// 7 * 4 + 184 = 212 bytes
++
++				localSequences.push( localSeq );
++
++			}
++
++			// mstudioikchain_t
++			const ikchains = [];
++			for ( let i = 0; i < header.numikchains; i ++ ) {
++
++				const offset = header.ikchainindex + i * 16;
++
++				const ikchain = {};
++				ikchain.name = readString( dataView, offset + dataView.getInt32( offset, true ) );
++				ikchain.linktype = dataView.getInt32( offset + 4, true );
++				ikchain.numlinks = dataView.getInt32( offset + 8, true );
++				ikchain.linkindex = dataView.getInt32( offset + 12, true );
++				ikchain.links = [];
++
++				for ( let j = 0; j < ikchain.numlinks; j ++ ) {
++
++					const linkOffset = offset + ikchain.linkindex + j * 28;
++
++					const link = {};
++					link.bone = dataView.getInt32( linkOffset, true );
++					link.kneeDir = {};
++					link.kneeDir.x = dataView.getFloat32( linkOffset + 4, true );
++					link.kneeDir.y = dataView.getFloat32( linkOffset + 8, true );
++					link.kneeDir.z = dataView.getFloat32( linkOffset + 12, true );
++					ikchain.links.push( link );
++
++				}
++
++				ikchains.push( ikchain );
++
++			}
++
++			const skinsTable = [];
++			for ( let i = 0; i < header.numskinfamilies; i ++ ) {
++
++				const offset = header.skinindex + i * header.numskinref * 2;
++				const ref = [];
++				for ( let j = 0; j < header.numskinref; j ++ ) {
++
++					ref.push( dataView.getUint16( offset + j * 2, true ) );
++
++				}
++
++				skinsTable.push( ref );
++
++			}
++
++			const surfaceProp = readString( dataView, header.surfacepropindex );
++
++			return {
++				textures,
++				textureDirectories,
++				includeModels,
++				surfaceProp,
++				bodyParts,
++				bones,
++				boneControllers,
++				animDescriptions,
++				localSequences,
++				skinsTable,
++				ikchains,
++			};
++
++		}
++
++		const header = parseHeader( buffer );
++		const header2 = parseSecondaryHeader( buffer, header.studiohdr2index );
++		return Object.assign( { header, header2, buffer }, readData( header, header2, buffer ) );
++
++	}
++
++};
++
++export { MDLLoader };
+diff --git a/client/src/vendor/source-model/SourceModelLoader.js b/client/src/vendor/source-model/SourceModelLoader.js
+new file mode 100644
+index 0000000..756f900
+--- /dev/null
++++ b/client/src/vendor/source-model/SourceModelLoader.js
+@@ -0,0 +1,258 @@
++// Vendored from gkjohnson/source-engine-model-loader (MIT, see LICENSE), adapted for current Three.js:
++// names bones, renders the default model of each body part, converts strips to triangles, skips removed
++// material.skinning, and resolves only after every material texture has loaded.
++import {
++	Bone,
++	BufferAttribute,
++	BufferGeometry,
++	DefaultLoadingManager,
++	Group,
++	MeshPhongMaterial,
++	Skeleton,
++	SkinnedMesh,
++	TriangleStripDrawMode,
++} from 'three';
++import { toTrianglesDrawMode } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
++import { MDLLoader } from './MDLLoader.js';
++import { VMTLoader } from './VMTLoader.js';
++import { VTXLoader } from './VTXLoader.js';
++import { VVDLoader } from './VVDLoader.js';
++
++class SourceModelLoader {
++
++	constructor( manager ) {
++
++		this.manager = ( manager !== undefined ) ? manager : DefaultLoadingManager;
++
++	}
++
++	load( url, onLoad, onProgress, onError ) {
++
++		const fail = err => {
++
++			if ( onError ) onError( err );
++			else console.error( err );
++
++		};
++
++		function reverseInPlace( array ) {
++
++			const halfLen = array.length / 2;
++			for ( let i = 0, i2 = array.length - 1; i < halfLen; i ++, i2 -- ) {
++
++				const tmp = array[ i ];
++				array[ i ] = array[ i2 ];
++				array[ i2 ] = tmp;
++
++			}
++
++			return array;
++
++		}
++
++		function toGeometryIndex( vtxBuffer, model, mesh, stripGroup, strip ) {
++
++			const vtxDataView = new DataView( vtxBuffer );
++			const indexArray = new Uint32Array( strip.numIndices );
++
++			for ( let i = 0, l = strip.numIndices; i < l; i ++ ) {
++
++				const index = strip.indexOffset + i;
++				const index2 = vtxDataView.getUint16( stripGroup.indexDataStart + index * 2, true );
++				const index3 = vtxDataView.getUint16( stripGroup.vertexDataStart + index2 * 9 + 4, true );
++				const index4 = mesh.vertexoffset + index3;
++				const index5 = index4 + model.vertexindex / 48;
++
++				indexArray[ i ] = index5;
++
++			}
++
++			reverseInPlace( indexArray );
++			return new BufferAttribute( indexArray, 1, false );
++
++		}
++
++		const mdlpr = new Promise( ( resolve, reject ) => {
++
++			new MDLLoader( this.manager ).load( `${ url }.mdl`, resolve, undefined, reject );
++
++		} );
++
++		const vvdpr = new Promise( ( resolve, reject ) => {
++
++			new VVDLoader( this.manager ).load( `${ url }.vvd`, resolve, undefined, reject );
++
++		} );
++
++		const vtxpr = new Promise( ( resolve, reject ) => {
++
++			new VTXLoader( this.manager ).load( `${ url }.dx90.vtx`, resolve, undefined, reject );
++
++		} );
++
++		Promise
++			.all( [ mdlpr, vvdpr, vtxpr ] )
++			.then( ( [ mdl, vvd, vtx ] ) => {
++
++				const vmtLoader = new VMTLoader( this.manager );
++				const tokens = url.split( '/models/' );
++				tokens.pop();
++				const path = tokens.join( '/models/' ) + '/materials/';
++
++				const loadMaterial = ( textureName, dirs, dirIndex ) => {
++
++					if ( dirIndex >= dirs.length ) {
++
++						return Promise.resolve( new MeshPhongMaterial( { color: 0x888888 } ) );
++
++					}
++
++					const dir = dirs[ dirIndex ].replace( /\\/g, '/' ).toLowerCase().replace( /^\/+/, '' ).replace( /\/?$/, '/' );
++					const vmtUrl = `${ path }${ dir }${ textureName.toLowerCase() }.vmt`;
++					return new Promise( resolve => {
++
++						vmtLoader.load( vmtUrl, material => {
++
++							material.name = textureName;
++							resolve( material );
++
++						}, undefined, () => {
++
++							resolve( loadMaterial( textureName, dirs, dirIndex + 1 ) );
++
++						} );
++
++					} );
++
++				};
++
++				const promises = mdl.textures.map( t => loadMaterial( t, mdl.textureDirectories, 0 ) );
++				return Promise.all( promises ).then( materials => ( { materials, mdl, vvd, vtx } ) );
++
++			} )
++			.then( ( { mdl, vvd, vtx, materials } ) => {
++
++				if ( mdl.header.checksum !== vvd.header.checksum || mdl.header.checksum !== vtx.header.checksum ) {
++
++					console.warn( 'SourceModelLoader: File checksums do not match.' );
++
++				}
++
++				if ( mdl.numbodyparts !== vtx.numBodyParts ) {
++
++					console.warn( 'SourceModelLoader: Number of body parts does not match.' );
++
++				}
++
++				const group = new Group();
++				const bones = mdl.bones.map( b => {
++
++					const bone = new Bone();
++					bone.name = b.name;
++					bone.position.set( b.pos.x, b.pos.y, b.pos.z );
++					bone.quaternion.set( b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w );
++					return bone;
++
++				} );
++
++				bones.forEach( ( b, i ) => {
++
++					const parent = mdl.bones[ i ].parent;
++					if ( parent === - 1 ) {
++
++						group.add( b );
++
++					} else {
++
++						bones[ parent ].add( b );
++
++					}
++
++				} );
++
++				const skeleton = new Skeleton( bones );
++				group.updateMatrixWorld( true );
++
++				const meshMaterial = ( mdlMesh ) => {
++
++					const index = mdl.skinsTable[ 0 ][ mdlMesh.material ];
++					return materials[ index ] || materials[ 0 ] || new MeshPhongMaterial();
++
++				};
++
++				vtx.bodyParts.forEach( ( vtxBodyPart, i ) => {
++
++					const mdlBodyPart = mdl.bodyParts[ i ];
++					if ( mdlBodyPart.nummodels !== vtxBodyPart.numModels ) {
++
++						console.warn( 'SourceModelLoader: Number of models does not match.' );
++
++					}
++
++					// Render only the default model of each body part (bodygroup index 0).
++					const vtxModel = vtxBodyPart.models[ 0 ];
++					const mdlModel = mdlBodyPart.models[ 0 ];
++					if ( ! vtxModel || ! mdlModel ) return;
++
++					const vtxLod = vtxModel.lods[ 0 ];
++					if ( ! vtxLod ) return;
++
++					if ( mdlModel.nummeshes !== vtxLod.numMeshes ) {
++
++						console.warn( 'SourceModelLoader: Number of meshes does not match.', mdlModel.nummeshes, vtxLod.numMeshes );
++						return;
++
++					}
++
++					vtxLod.meshes.forEach( ( vtxMesh, i4 ) => {
++
++						const mdlMesh = mdlModel.meshes[ i4 ];
++						const material = meshMaterial( mdlMesh );
++
++						vtxMesh.stripGroups.forEach( vtxStripGroup => {
++
++							vtxStripGroup.strips.forEach( vtxStrip => {
++
++								if ( vtxStrip.numIndices === 0 ) return;
++
++								const indexAttr = toGeometryIndex( vtx.buffer, mdlModel, mdlMesh, vtxStripGroup, vtxStrip );
++								let geometry = new BufferGeometry();
++								geometry.setIndex( indexAttr );
++								geometry.setAttribute( 'position', vvd.attributes.position );
++								geometry.setAttribute( 'uv', vvd.attributes.uv );
++								geometry.setAttribute( 'normal', vvd.attributes.normal );
++								geometry.setAttribute( 'skinWeight', vvd.attributes.skinWeight );
++								geometry.setAttribute( 'skinIndex', vvd.attributes.skinIndex );
++
++								if ( vtxStrip.flags & 2 ) {
++
++									geometry = toTrianglesDrawMode( geometry, TriangleStripDrawMode );
++
++								}
++
++								const mesh = new SkinnedMesh( geometry, material );
++								mesh.frustumCulled = false;
++								mesh.bind( skeleton );
++								mesh.userData.materialIndex = mdlMesh.material;
++								group.add( mesh );
++
++							} );
++
++						} );
++
++					} );
++
++				} );
++
++				group.userData.skinsTable = mdl.skinsTable;
++				group.userData.materials = materials;
++				onLoad( { group, vvd, mdl, vtx, materials, bones, skeleton } );
++
++			} )
++			.catch( fail );
++
++	}
++
++}
++
++export { SourceModelLoader };
+diff --git a/client/src/vendor/source-model/VMTLoader.js b/client/src/vendor/source-model/VMTLoader.js
+new file mode 100644
+index 0000000..c46c868
+--- /dev/null
++++ b/client/src/vendor/source-model/VMTLoader.js
+@@ -0,0 +1,92 @@
++// Vendored from gkjohnson/source-engine-model-loader (MIT, see LICENSE), adapted for current Three.js:
++// loads $basetexture as an sRGB map (model albedo) and resolves only after the VTF has decoded.
++import {
++	DefaultLoadingManager,
++	DoubleSide,
++	FileLoader,
++	MeshPhongMaterial,
++} from 'three';
++import { VTFLoader } from './VTFLoader.js';
++
++const VMTLoader = function ( manager ) {
++
++	this.manager = ( manager !== undefined ) ? manager : DefaultLoadingManager;
++
++};
++
++VMTLoader.prototype = {
++
++	constructor: VMTLoader,
++
++	load: function ( url, onLoad, onProgress, onError ) {
++
++		const scope = this;
++		const loader = new FileLoader( this.manager );
++		loader.setPath( this.path );
++		loader.setResponseType( 'text' );
++		loader.load( url, function ( text ) {
++
++			scope.parse( text, url ).then( onLoad, function ( err ) {
++
++				if ( onError ) onError( err );
++				else throw err;
++
++			} );
++
++		}, onProgress, onError );
++
++	},
++
++	parse: function ( string, url ) {
++
++		const match = /["']?\$basetexture["']?\s+(?:"([^"]*)"|'([^']*)'|([^\s{}]+))/i.exec( string );
++		let baseTexture = ( match?.[ 1 ] ?? match?.[ 2 ] ?? match?.[ 3 ] ?? '' ).trim();
++
++		if ( baseTexture === '' ) {
++
++			// Materials without a base texture (e.g. weapon glass with $color/$additive) render as faint glass.
++			const glass = new MeshPhongMaterial( {
++				color: 0x9fd0ff,
++				transparent: true,
++				opacity: 0.35,
++				depthWrite: false,
++				side: DoubleSide,
++			} );
++			return Promise.resolve( glass );
++
++		}
++
++		baseTexture = baseTexture.replace( /\\/g, '/' ).toLowerCase();
++		if ( baseTexture.startsWith( 'materials/' ) ) baseTexture = baseTexture.slice( 'materials/'.length );
++		if ( ! baseTexture.endsWith( '.vtf' ) ) baseTexture += '.vtf';
++
++		const lowerUrl = url.toLowerCase();
++		const materialsIndex = lowerUrl.lastIndexOf( '/materials/' );
++		const basePath = materialsIndex === -1
++			? '/assets/local/materials/'
++			: url.slice( 0, materialsIndex + '/materials/'.length );
++		const vtfUrl = `${ basePath }${ baseTexture }`;
++
++		return new Promise( ( resolve, reject ) => {
++
++			new VTFLoader( this.manager ).load( vtfUrl, texture => {
++
++				const material = new MeshPhongMaterial( {
++					map: texture,
++					color: 0xffffff,
++					specular: 0x181818,
++					shininess: 6,
++					side: DoubleSide,
++				} );
++				material.name = baseTexture;
++				resolve( material );
++
++			}, undefined, reject );
++
++		} );
++
++	},
++
++};
++
++export { VMTLoader };
+diff --git a/client/src/vendor/source-model/VTFLoader.js b/client/src/vendor/source-model/VTFLoader.js
+new file mode 100644
+index 0000000..6b0bcf0
+--- /dev/null
++++ b/client/src/vendor/source-model/VTFLoader.js
+@@ -0,0 +1,285 @@
++// Vendored from gkjohnson/source-engine-model-loader (MIT, see LICENSE), adapted for current Three.js:
++// decodes VTF 7.0-7.5 mip 0 to RGBA8888 and returns a DataTexture instead of removed RGB/encoding constants.
++import {
++	ClampToEdgeWrapping,
++	DataTexture,
++	DefaultLoadingManager,
++	FileLoader,
++	LinearFilter,
++	LinearMipmapLinearFilter,
++	RGBAFormat,
++	SRGBColorSpace,
++	UnsignedByteType,
++} from 'three';
++
++const VTFLoader = function ( manager ) {
++
++	this.manager = ( manager !== undefined ) ? manager : DefaultLoadingManager;
++
++};
++
++VTFLoader.prototype = {
++
++	constructor: VTFLoader,
++
++	load: function ( url, onLoad, onProgress, onError ) {
++
++		const scope = this;
++		const loader = new FileLoader( this.manager );
++		loader.setPath( this.path );
++		loader.setResponseType( 'arraybuffer' );
++		loader.load( url, function ( buffer ) {
++
++			try {
++
++				onLoad( scope.parse( buffer ) );
++
++			} catch ( err ) {
++
++				if ( onError ) onError( err );
++				else throw err;
++
++			}
++
++		}, onProgress, onError );
++
++	},
++
++	parse: function ( buffer ) {
++
++		const bytes = new Uint8Array( buffer );
++		const view = new DataView( buffer );
++		const tag = String.fromCharCode( bytes[ 0 ], bytes[ 1 ], bytes[ 2 ], bytes[ 3 ] );
++		if ( tag !== 'VTF\0' ) throw new Error( 'VTFLoader: missing VTF signature' );
++
++		const major = view.getUint32( 4, true );
++		const minor = view.getUint32( 8, true );
++		if ( major !== 7 || minor > 5 ) throw new Error( `VTFLoader: unsupported version ${ major }.${ minor }` );
++		const headerSize = view.getUint32( 12, true );
++		const width = view.getUint16( 16, true );
++		const height = view.getUint16( 18, true );
++		const flags = view.getUint32( 20, true );
++		const frames = Math.max( 1, view.getUint16( 24, true ) );
++		const format = view.getUint32( 52, true );
++		const mipCount = Math.max( 1, view.getUint8( 56 ) );
++		const lowResFormat = view.getUint32( 57, true );
++		const lowResWidth = view.getUint8( 61 );
++		const lowResHeight = view.getUint8( 62 );
++		const depth = minor >= 2 ? Math.max( 1, view.getUint16( 63, true ) ) : 1;
++		const faces = ( flags & 0x4000 ) !== 0 ? 6 : 1;
++
++		function imageSize( w, h, fmt ) {
++
++			switch ( fmt ) {
++
++			case 0: case 1: case 12: return w * h * 4;
++			case 2: case 3: return w * h * 3;
++			case 13: return Math.max( 1, Math.ceil( w / 4 ) ) * Math.max( 1, Math.ceil( h / 4 ) ) * 8;
++			case 14: case 15: return Math.max( 1, Math.ceil( w / 4 ) ) * Math.max( 1, Math.ceil( h / 4 ) ) * 16;
++			default: throw new Error( `VTFLoader: unsupported image format ${ fmt }` );
++
++			}
++
++		}
++
++		const lowResBytes = ( lowResFormat === 0xffffffff || lowResWidth === 0 || lowResHeight === 0 )
++			? 0
++			: imageSize( lowResWidth, lowResHeight, lowResFormat );
++		let skipped = 0;
++		for ( let mip = mipCount - 1; mip >= 1; mip -- ) {
++
++			skipped += imageSize( Math.max( 1, width >> mip ), Math.max( 1, height >> mip ), format ) * frames * faces * depth;
++
++		}
++
++		const offset = headerSize + lowResBytes + skipped;
++		const size = imageSize( width, height, format );
++		if ( offset + size > bytes.length ) {
++
++			throw new Error( `VTFLoader: truncated VTF (need ${ size } bytes at ${ offset }, have ${ bytes.length })` );
++
++		}
++
++		const src = bytes.subarray( offset, offset + size );
++		let rgba;
++		if ( format === 13 || format === 14 || format === 15 ) {
++
++			rgba = decodeDxt( src, width, height, format );
++
++		} else {
++
++			rgba = decodeUncompressed( src, width, height, format );
++
++		}
++
++		const texture = new DataTexture( rgba, width, height, RGBAFormat, UnsignedByteType );
++		texture.colorSpace = SRGBColorSpace;
++		texture.flipY = false;
++		texture.wrapS = ClampToEdgeWrapping;
++		texture.wrapT = ClampToEdgeWrapping;
++		texture.magFilter = LinearFilter;
++		texture.minFilter = LinearMipmapLinearFilter;
++		texture.generateMipmaps = true;
++		texture.needsUpdate = true;
++		return texture;
++
++	},
++
++};
++
++function expand5( v ) {
++
++	return ( v << 3 ) | ( v >> 2 );
++
++}
++
++function expand6( v ) {
++
++	return ( v << 2 ) | ( v >> 4 );
++
++}
++
++function decodeDxtColorBlock( data, off, width, height, bx, by, forceFourColor, writeDxt1Alpha, rgba ) {
++
++	const c0 = data[ off ] | ( data[ off + 1 ] << 8 );
++	const c1 = data[ off + 2 ] | ( data[ off + 3 ] << 8 );
++	const r = [ expand5( ( c0 >> 11 ) & 0x1f ), expand5( ( c1 >> 11 ) & 0x1f ), 0, 0 ];
++	const g = [ expand6( ( c0 >> 5 ) & 0x3f ), expand6( ( c1 >> 5 ) & 0x3f ), 0, 0 ];
++	const b = [ expand5( c0 & 0x1f ), expand5( c1 & 0x1f ), 0, 0 ];
++	const a = [ 255, 255, 255, 255 ];
++	if ( forceFourColor || c0 > c1 ) {
++
++		r[ 2 ] = ( 2 * r[ 0 ] + r[ 1 ] ) / 3 | 0;
++		g[ 2 ] = ( 2 * g[ 0 ] + g[ 1 ] ) / 3 | 0;
++		b[ 2 ] = ( 2 * b[ 0 ] + b[ 1 ] ) / 3 | 0;
++		r[ 3 ] = ( r[ 0 ] + 2 * r[ 1 ] ) / 3 | 0;
++		g[ 3 ] = ( g[ 0 ] + 2 * g[ 1 ] ) / 3 | 0;
++		b[ 3 ] = ( b[ 0 ] + 2 * b[ 1 ] ) / 3 | 0;
++
++	} else {
++
++		r[ 2 ] = ( r[ 0 ] + r[ 1 ] ) >> 1;
++		g[ 2 ] = ( g[ 0 ] + g[ 1 ] ) >> 1;
++		b[ 2 ] = ( b[ 0 ] + b[ 1 ] ) >> 1;
++		a[ 3 ] = 0;
++
++	}
++
++	const bits = data[ off + 4 ] | ( data[ off + 5 ] << 8 ) | ( data[ off + 6 ] << 16 ) | ( data[ off + 7 ] << 24 );
++	for ( let i = 0; i < 16; i ++ ) {
++
++		const px = bx * 4 + ( i & 3 );
++		const py = by * 4 + ( i >> 2 );
++		if ( px >= width || py >= height ) continue;
++		const sel = ( bits >>> ( 2 * i ) ) & 3;
++		const di = ( py * width + px ) * 4;
++		rgba[ di ] = r[ sel ];
++		rgba[ di + 1 ] = g[ sel ];
++		rgba[ di + 2 ] = b[ sel ];
++		if ( writeDxt1Alpha ) rgba[ di + 3 ] = a[ sel ];
++
++	}
++
++}
++
++function decodeDxtAlphaBlock( data, off, width, height, bx, by, format, rgba ) {
++
++	for ( let i = 0; i < 16; i ++ ) {
++
++		const px = bx * 4 + ( i & 3 );
++		const py = by * 4 + ( i >> 2 );
++		if ( px >= width || py >= height ) continue;
++		let alpha;
++		if ( format === 14 ) {
++
++			const byte = data[ off + ( i >> 1 ) ];
++			alpha = ( ( i & 1 ) === 0 ? byte & 0x0f : byte >> 4 ) * 17;
++
++		} else {
++
++			const a0 = data[ off ];
++			const a1 = data[ off + 1 ];
++			const alphas = [ a0, a1, 0, 0, 0, 0, 0, 0 ];
++			if ( a0 > a1 ) {
++
++				for ( let k = 1; k <= 6; k ++ ) alphas[ 1 + k ] = ( ( 7 - k ) * a0 + k * a1 ) / 7 | 0;
++
++			} else {
++
++				for ( let k = 1; k <= 4; k ++ ) alphas[ 1 + k ] = ( ( 5 - k ) * a0 + k * a1 ) / 5 | 0;
++				alphas[ 6 ] = 0;
++				alphas[ 7 ] = 255;
++
++			}
++
++			const bit = i * 3;
++			const byte = bit >> 3;
++			const shift = bit & 7;
++			let value = data[ off + 2 + byte ] >> shift;
++			if ( shift > 5 ) value |= data[ off + 2 + byte + 1 ] << ( 8 - shift );
++			alpha = alphas[ value & 7 ];
++
++		}
++
++		rgba[ ( py * width + px ) * 4 + 3 ] = alpha;
++
++	}
++
++}
++
++function decodeDxt( data, width, height, format ) {
++
++	const rgba = new Uint8Array( width * height * 4 );
++	const blockBytes = format === 13 ? 8 : 16;
++	const blocksX = Math.max( 1, Math.ceil( width / 4 ) );
++	const blocksY = Math.max( 1, Math.ceil( height / 4 ) );
++	for ( let by = 0; by < blocksY; by ++ ) {
++
++		for ( let bx = 0; bx < blocksX; bx ++ ) {
++
++			const off = ( by * blocksX + bx ) * blockBytes;
++			if ( format === 13 ) {
++
++				decodeDxtColorBlock( data, off, width, height, bx, by, false, true, rgba );
++
++			} else {
++
++				decodeDxtAlphaBlock( data, off, width, height, bx, by, format, rgba );
++				decodeDxtColorBlock( data, off + 8, width, height, bx, by, true, false, rgba );
++
++			}
++
++		}
++
++	}
++
++	return rgba;
++
++}
++
++function decodeUncompressed( data, width, height, format ) {
++
++	const count = width * height;
++	const rgba = new Uint8Array( count * 4 );
++	for ( let i = 0; i < count; i ++ ) {
++
++		const si = ( format === 2 || format === 3 ) ? i * 3 : i * 4;
++		const di = i * 4;
++		switch ( format ) {
++
++		case 0: rgba[ di ] = data[ si ]; rgba[ di + 1 ] = data[ si + 1 ]; rgba[ di + 2 ] = data[ si + 2 ]; rgba[ di + 3 ] = data[ si + 3 ]; break;
++		case 1: rgba[ di ] = data[ si + 3 ]; rgba[ di + 1 ] = data[ si + 2 ]; rgba[ di + 2 ] = data[ si + 1 ]; rgba[ di + 3 ] = data[ si ]; break;
++		case 2: rgba[ di ] = data[ si ]; rgba[ di + 1 ] = data[ si + 1 ]; rgba[ di + 2 ] = data[ si + 2 ]; rgba[ di + 3 ] = 255; break;
++		case 3: rgba[ di ] = data[ si + 2 ]; rgba[ di + 1 ] = data[ si + 1 ]; rgba[ di + 2 ] = data[ si ]; rgba[ di + 3 ] = 255; break;
++		case 12: rgba[ di ] = data[ si + 2 ]; rgba[ di + 1 ] = data[ si + 1 ]; rgba[ di + 2 ] = data[ si ]; rgba[ di + 3 ] = data[ si + 3 ]; break;
++		default: throw new Error( `VTFLoader: unsupported image format ${ format }` );
++
++		}
++
++	}
++
++	return rgba;
++
++}
++
++export { VTFLoader };
+diff --git a/client/src/vendor/source-model/VTXLoader.js b/client/src/vendor/source-model/VTXLoader.js
+new file mode 100644
+index 0000000..577b386
+--- /dev/null
++++ b/client/src/vendor/source-model/VTXLoader.js
+@@ -0,0 +1,309 @@
++﻿import {
++	DefaultLoadingManager,
++	FileLoader
++} from 'three';
++
++// VTX: https://developer.valvesoftware.com/wiki/VTX
++
++const VTXLoader = function ( manager ) {
++
++	this.manager = ( manager !== undefined ) ? manager : DefaultLoadingManager;
++
++};
++
++VTXLoader.prototype = {
++
++	constructor: VTXLoader,
++
++	load: function ( url, onLoad, onProgress, onError ) {
++
++		const scope = this;
++
++		const loader = new FileLoader( this.manager );
++		loader.setPath( this.path );
++		loader.setResponseType( 'arraybuffer' );
++		loader.load( url, function ( text ) {
++
++			onLoad( scope.parse( text ) );
++
++		}, onProgress, onError );
++
++	},
++
++	parse: function ( buffer ) {
++
++		function readString( dataView, offset, count = Infinity ) {
++
++			let str = '';
++			for ( let j = 0; j < count; j ++ ) {
++
++				const c = dataView.getUint8( j + offset );
++				if ( c === 0 ) break;
++
++				str += String.fromCharCode( c );
++
++			}
++
++			return str;
++
++		}
++
++		// struct FileHeader_t
++		function parseHeader( buffer ) {
++
++			const dataView = new DataView( buffer );
++			let i = 0;
++
++			// int
++			const version = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const vertCacheSize = dataView.getInt32( i, true );
++			i += 4;
++
++			// short
++			const maxBonesPerStrip = dataView.getUint16( i, true );
++			i += 2;
++
++			// short
++			const maxBonesPerTri = dataView.getUint16( i, true );
++			i += 2;
++
++			// int
++			const maxBonesPerVert = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const checksum = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const numLODs = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const materialReplacementListOffset = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const numBodyParts = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const bodyPartOffset = dataView.getInt32( i, true );
++			i += 4;
++
++			return {
++				version,
++				vertCacheSize,
++				maxBonesPerStrip,
++				maxBonesPerTri,
++				maxBonesPerVert,
++				checksum,
++				numLODs,
++				materialReplacementListOffset,
++				numBodyParts,
++				bodyPartOffset
++			};
++
++
++		}
++
++		// struct StripHeader_t
++		function parseStrips( buffer, numStrips, stripOffset ) {
++
++			const dataView = new DataView( buffer );
++			const res = [];
++
++			for ( let i = 0; i < numStrips; i ++ ) {
++
++				// TODO: This offset seems to make things work correctly for the ball and chain
++				// but it's unclear why... padding?
++				// var offset = stripOffset + i * 27;
++				const offset = stripOffset + i * 27;
++				const strip = {};
++				strip.numIndices = dataView.getInt32( offset + 0, true );
++				strip.indexOffset = dataView.getInt32( offset + 4, true );
++
++				strip.numVerts = dataView.getInt32( offset + 8, true );
++				strip.vertOffset = dataView.getInt32( offset + 12, true );
++
++				strip.numBones = dataView.getInt16( offset + 16, true );
++
++				strip.flags = dataView.getUint8( offset + 18, true );
++
++				// TODO: parse these into an array
++				strip.numBoneStateChanges = dataView.getInt32( offset + 19, true );
++				strip.boneStateChangeOffset = dataView.getInt32( offset + 23, true );
++
++
++				res.push( strip );
++
++			}
++
++			return res;
++
++		}
++
++		// struct StripGroupHeader_t
++		function parseStripGroups( buffer, numStripGroups, stripGroupHeaderOffset ) {
++
++			const dataView = new DataView( buffer );
++			const res = [];
++			for ( let i = 0; i < numStripGroups; i ++ ) {
++
++				// TODO: Looking at the padding offsets in the MGSBox model it looks like
++				// this struct has as stride of 33 but counting up yields 25?
++				// var offset = stripGroupHeaderOffset + i * 25;
++				const offset = stripGroupHeaderOffset + i * 25;
++				const stripGroup = {};
++				stripGroup.numVerts = dataView.getInt32( offset + 0, true );
++				stripGroup.vertOffset = dataView.getInt32( offset + 4, true );
++
++				stripGroup.numIndices = dataView.getInt32( offset + 8, true );
++				stripGroup.indexOffset = dataView.getInt32( offset + 12, true );
++
++				stripGroup.numStrips = dataView.getInt32( offset + 16, true );
++				stripGroup.stripOffset = dataView.getInt32( offset + 20, true );
++
++				stripGroup.flags = dataView.getUint8( offset + 24, true );
++
++				stripGroup.strips = parseStrips( buffer, stripGroup.numStrips, offset + stripGroup.stripOffset );
++
++				stripGroup.indexDataStart = offset + stripGroup.indexOffset;
++				stripGroup.vertexDataStart = offset + stripGroup.vertOffset;
++
++				res.push( stripGroup );
++
++			}
++
++			return res;
++
++		}
++
++		// struct MeshHeader_t
++		function parseMeshes( buffer, numMeshes, meshOffset ) {
++
++			const dataView = new DataView( buffer );
++			const res = [];
++			for ( let i = 0; i < numMeshes; i ++ ) {
++
++				const offset = meshOffset + i * 9;
++				const mesh = {};
++				mesh.numStripGroups = dataView.getInt32( offset + 0, true );
++				mesh.stripGroupHeaderOffset = dataView.getInt32( offset + 4, true );
++				mesh.flags = dataView.getUint8( offset + 8, true );
++				mesh.stripGroups = parseStripGroups( buffer, mesh.numStripGroups, offset + mesh.stripGroupHeaderOffset );
++				res.push( mesh );
++
++			}
++
++			return res;
++
++		}
++
++		// struct ModelLODHeader_t
++		function parseLods( buffer, numLODs, lodOffset ) {
++
++			const dataView = new DataView( buffer );
++			const res = [];
++			for ( let i = 0; i < numLODs; i ++ ) {
++
++				const offset = lodOffset + i * 12;
++				const lod = {};
++				lod.numMeshes = dataView.getInt32( offset + 0, true );
++				lod.meshOffset = dataView.getInt32( offset + 4, true );
++				lod.switchPoint = dataView.getFloat32( offset + 8, true );
++				lod.meshes = parseMeshes( buffer, lod.numMeshes, offset + lod.meshOffset );
++
++				res.push( lod );
++
++			}
++
++			return res;
++
++		}
++
++		// struct ModelHeader_t
++		function parseModels( buffer, numModels, modelOffset ) {
++
++			const dataView = new DataView( buffer );
++			const res = [];
++			for ( let i = 0; i < numModels; i ++ ) {
++
++				const offset = modelOffset + i * 8;
++				const model = {};
++				model.numLODs = dataView.getInt32( offset + 0, true );
++				model.lodOffset = dataView.getInt32( offset + 4, true );
++				model.lods = parseLods( buffer, model.numLODs, offset + model.lodOffset );
++
++				res.push( model );
++
++			}
++
++			return res;
++
++		}
++
++		// struct BodyPartHeader_t
++		function parseBodyParts( buffer, numBodyParts, bodyPartOffset ) {
++
++			const dataView = new DataView( buffer );
++			const res = [];
++			for ( let i = 0; i < numBodyParts; i ++ ) {
++
++				const offset = bodyPartOffset + i * 8;
++				const bodyPart = {};
++				bodyPart.numModels = dataView.getInt32( offset + 0, true );
++				bodyPart.modelOffset = dataView.getInt32( offset + 4, true );
++				bodyPart.models = parseModels( buffer, bodyPart.numModels, offset + bodyPart.modelOffset );
++
++				res.push( bodyPart );
++
++			}
++
++			return res;
++
++		}
++
++		function parseMaterialReplacement( buffer, matReplacementNum, matReplacementOffset ) {
++
++			const dataView = new DataView( buffer );
++			const res = [];
++			for ( let i = 0; i < matReplacementNum; i ++ ) {
++
++				const offset = matReplacementOffset + i * 8;
++				const replaceMaterial = {};
++				replaceMaterial.numReplacements = dataView.getInt32( offset + 0, true );
++				replaceMaterial.replacementOffset = dataView.getInt32( offset + 4, true );
++				replaceMaterial.replacements = [];
++
++				for ( let j = 0; j < replaceMaterial.numReplacements; j ++ ) {
++
++					const offset2 = replaceMaterial.replacementOffset + i * 6;
++					const replacement = {};
++					replacement.materialID = dataView.getInt16( offset2 + 0, true );
++					replacement.name = readString( dataView, dataView.getInt32( offset2 + 2, true ) );
++
++				}
++
++				res.push( replaceMaterial );
++
++			}
++
++			return res;
++
++		}
++
++		const header = parseHeader( buffer );
++		const bodyParts = parseBodyParts( buffer, header.numBodyParts, header.bodyPartOffset );
++		const materialReplacements = parseMaterialReplacement( buffer, header.numLODs, header.materialReplacementListOffset );
++
++		return { header, bodyParts, materialReplacements, buffer };
++
++	}
++
++};
++
++export { VTXLoader };
+diff --git a/client/src/vendor/source-model/VVDLoader.js b/client/src/vendor/source-model/VVDLoader.js
+new file mode 100644
+index 0000000..53c5dc7
+--- /dev/null
++++ b/client/src/vendor/source-model/VVDLoader.js
+@@ -0,0 +1,220 @@
++import {
++	DefaultLoadingManager,
++	FileLoader,
++	InterleavedBuffer,
++	BufferAttribute,
++	InterleavedBufferAttribute
++} from 'three';
++
++
++// VVD: https://developer.valvesoftware.com/wiki/VVD
++
++function memcopy( dst, dstStart, src, srcStart, len ) {
++
++	for ( let i = 0; i < len; i ++ ) {
++
++		dst[ dstStart + i ] = src[ srcStart + i ];
++
++	}
++
++}
++
++const VVDLoader = function ( manager ) {
++
++	this.manager = ( manager !== undefined ) ? manager : DefaultLoadingManager;
++
++};
++
++VVDLoader.prototype = {
++
++	constructor: VVDLoader,
++
++	load: function ( url, onLoad, onProgress, onError ) {
++
++		const scope = this;
++
++		const loader = new FileLoader( this.manager );
++		loader.setPath( this.path );
++		loader.setResponseType( 'arraybuffer' );
++		loader.load( url, function ( text ) {
++
++			onLoad( scope.parse( text ) );
++
++		}, onProgress, onError );
++
++	},
++
++	parse: function ( buffer ) {
++
++		// https://github.com/ValveSoftware/source-sdk-2013/blob/0d8dceea4310fde5706b3ce1c70609d72a38efdf/sp/src/public/studio.h#L398
++		const MAX_NUM_LODS = 8;
++		// const MAX_NUM_BONES_PER_VERT = 3;
++
++		// struct vertexFileHeader_t
++		function parseHeader( buffer ) {
++
++			const dataView = new DataView( buffer );
++			let i = 0;
++
++			// int
++			const id = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const version = dataView.getInt32( i, true );
++			i += 4;
++
++			// long
++			const checksum = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const numLODs = dataView.getUint32( i, true );
++			i += 4;
++
++			// int
++			const numLODVertexes = [];
++			for ( let j = 0; j < MAX_NUM_LODS; j ++ ) {
++
++				numLODVertexes.push( dataView.getInt32( i, true ) );
++				i += 4;
++
++			}
++
++			// int
++			const numFixups = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const fixupTableStart = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const vertexDataStart = dataView.getInt32( i, true );
++			i += 4;
++
++			// int
++			const tangentDataStart = dataView.getInt32( i, true );
++			i += 4;
++
++			return {
++				id,
++				version,
++				checksum,
++				numLODs,
++				numLODVertexes,
++				numFixups,
++				fixupTableStart,
++				vertexDataStart,
++				tangentDataStart,
++				buffer
++			};
++
++		}
++
++		function parseFixups( buffer, numFixups, fixupTableStart ) {
++
++			const dataView = new DataView( buffer );
++			let offset = fixupTableStart;
++			const res = [];
++			for ( let i = 0; i < numFixups; i ++ ) {
++
++				const fixup = {};
++				fixup.lod = dataView.getInt32( offset + 0, true );
++				fixup.sourceVertexID = dataView.getInt32( offset + 4, true );
++				fixup.numVertexes = dataView.getInt32( offset + 8, true );
++				offset += 12;
++
++				res.push( fixup );
++
++			}
++
++			return res;
++
++		}
++
++		function getBufferAttribute( buffer, len, start ) {
++
++			const interleavedFloat32Array = new Float32Array( buffer, start, len / 4 );
++			const interleavedFloat32Buffer = new InterleavedBuffer( interleavedFloat32Array, 48 / 4 );
++			const interleavedUint8Array = new Uint8Array( buffer, start, len );
++			const interleavedUint8Buffer = new InterleavedBuffer( interleavedUint8Array, 48 );
++
++			// VVD file describes three bone weights and indices while THREE.js requires four
++			const totalVerts = len / 48;
++			const skinWeightArray = new Float32Array( totalVerts * 4 );
++			const skinIndexArray = new Uint8Array( totalVerts * 4 );
++
++			for ( let i = 0; i < totalVerts; i ++ ) {
++
++				const i4 = i * 4;
++				const floatIndex = i * 12;
++				skinWeightArray[ i4 + 0 ] = interleavedFloat32Array[ floatIndex + 0 ];
++				skinWeightArray[ i4 + 1 ] = interleavedFloat32Array[ floatIndex + 1 ];
++				skinWeightArray[ i4 + 2 ] = interleavedFloat32Array[ floatIndex + 2 ];
++				skinWeightArray[ i4 + 3 ] = 0;
++
++				const uint8Index = i * 12 * 4 + 12;
++				skinIndexArray[ i4 + 0 ] = interleavedUint8Array[ uint8Index + 0 ];
++				skinIndexArray[ i4 + 1 ] = interleavedUint8Array[ uint8Index + 1 ];
++				skinIndexArray[ i4 + 2 ] = interleavedUint8Array[ uint8Index + 2 ];
++				skinIndexArray[ i4 + 3 ] = 0;
++
++			}
++
++			return {
++
++				skinWeight: new BufferAttribute( skinWeightArray, 4, false ),
++				skinIndex: new BufferAttribute( skinIndexArray, 4, false ),
++				numBones: new InterleavedBufferAttribute( interleavedUint8Buffer, 1, 15, false ),
++
++				position: new InterleavedBufferAttribute( interleavedFloat32Buffer, 3, 4, false ),
++				normal: new InterleavedBufferAttribute( interleavedFloat32Buffer, 3, 7, false ),
++				uv: new InterleavedBufferAttribute( interleavedFloat32Buffer, 2, 10, false ),
++
++			};
++
++		}
++
++		const header = parseHeader( buffer );
++		const fixups = parseFixups( buffer, header.numFixups, header.fixupTableStart );
++
++		// apply fixups
++		let attributes;
++		const vertArrayLength = header.tangentDataStart - header.vertexDataStart;
++		if ( fixups.length !== 0 ) {
++
++			const vertexDataStart = header.vertexDataStart;
++			const newBuffer = new ArrayBuffer( vertArrayLength );
++			const newUint8Buffer = new Uint8Array( newBuffer );
++			const ogUint8Buffer = new Uint8Array( buffer );
++			let target = 0;
++			for ( let i = 0; i < fixups.length; i ++ ) {
++
++				const fixup = fixups[ i ];
++				memcopy(
++					newUint8Buffer,
++					target * 48,
++					ogUint8Buffer,
++					vertexDataStart + fixup.sourceVertexID * 48,
++					fixup.numVertexes * 48,
++				);
++				target += fixup.numVertexes;
++
++			}
++
++			attributes = getBufferAttribute( newBuffer, vertArrayLength, 0 );
++
++		} else {
++
++			attributes = getBufferAttribute( buffer, vertArrayLength, header.vertexDataStart );
++
++		}
++
++		return { header, fixups, attributes, buffer };
++
++	}
++
++};
++
++export { VVDLoader };
+diff --git a/client/tests/model-proof.spec.ts b/client/tests/model-proof.spec.ts
+new file mode 100644
+index 0000000..fc5d6a0
+--- /dev/null
++++ b/client/tests/model-proof.spec.ts
+@@ -0,0 +1,81 @@
++import { expect, test } from '@playwright/test';
++
++const DEBUG_MODELS = ['marauder', 'operator_raiders', 'operator_wardens'] as const;
++
++interface ModelState {
++  ready: boolean;
++  error: string | undefined;
++  stats: { meshes: number; triangles: number; bones: number } | undefined;
++}
++
++for (const id of DEBUG_MODELS) {
++  test(`${id} renders the real reference model`, async ({ page }, testInfo) => {
++    const consoleErrors: string[] = [];
++    page.on('console', (msg) => {
++      if (msg.type() === 'error') consoleErrors.push(msg.text());
++    });
++    page.on('pageerror', (err) => consoleErrors.push(String(err)));
++
++    // Frame tall operators in a square viewport and the long rifle in a wide one.
++    await page.setViewportSize(
++      id.startsWith('operator') ? { width: 900, height: 900 } : { width: 1280, height: 720 },
++    );
++    await page.goto(`/?debugModel=${id}`);
++    await page.waitForFunction(
++      () => {
++        const w = window as unknown as { __modelReady?: boolean; __modelError?: string };
++        return w.__modelReady === true || Boolean(w.__modelError);
++      },
++      undefined,
++      { timeout: 20_000 },
++    );
++
++    const state = await page.evaluate<ModelState>(() => {
++      const w = window as unknown as {
++        __modelReady?: boolean;
++        __modelError?: string;
++        __modelStats?: { meshes: number; triangles: number; bones: number };
++      };
++      return { ready: w.__modelReady === true, error: w.__modelError, stats: w.__modelStats };
++    });
++
++    expect(state.error, `__modelError for ${id}`).toBeFalsy();
++    expect(state.ready, `__modelReady for ${id}`).toBe(true);
++    expect(state.stats, `__modelStats for ${id}`).toBeDefined();
++    expect(state.stats!.meshes).toBeGreaterThan(0);
++    expect(state.stats!.triangles).toBeGreaterThan(0);
++    if (id.startsWith('operator')) {
++      expect(state.stats!.bones).toBeGreaterThan(0);
++    }
++
++    const screenshot = testInfo.outputPath(`model-${id}.png`);
++    await page.screenshot({ path: screenshot });
++
++    // Sample the rendered WebGL canvas and require at least 10% of pixels to differ from the page background.
++    const differingFraction = await page.evaluate(() => {
++      const canvas = document.querySelector<HTMLCanvasElement>('canvas');
++      if (!canvas) return 0;
++      const bg = getComputedStyle(document.body).backgroundColor;
++      const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(bg);
++      const bgRgb = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
++      const size = 96;
++      const off = document.createElement('canvas');
++      off.width = size;
++      off.height = size;
++      const ctx = off.getContext('2d');
++      if (!ctx) return 0;
++      ctx.drawImage(canvas, 0, 0, size, size);
++      const data = ctx.getImageData(0, 0, size, size).data;
++      let differing = 0;
++      for (let i = 0; i < data.length; i += 4) {
++        const diff =
++          Math.abs(data[i]! - bgRgb[0]!) + Math.abs(data[i + 1]! - bgRgb[1]!) + Math.abs(data[i + 2]! - bgRgb[2]!);
++        if (diff > 24) differing++;
++      }
++      return differing / (size * size);
++    });
++    expect(differingFraction, `pixels differing from background for ${id}`).toBeGreaterThanOrEqual(0.1);
++
++    expect(consoleErrors, `console errors for ${id}`).toEqual([]);
++  });
++}
+diff --git a/client/tsconfig.json b/client/tsconfig.json
+index 59c5da3..4cce762 100644
+--- a/client/tsconfig.json
++++ b/client/tsconfig.json
+@@ -1,18 +1,19 @@
+ {
+   "compilerOptions": {
+     "target": "ES2022",
+     "lib": ["ES2022", "DOM", "DOM.Iterable"],
+     "module": "ESNext",
+     "moduleResolution": "bundler",
+     "types": ["vite/client"],
+     "strict": true,
+     "noEmit": true,
++    "allowJs": true,
+     "skipLibCheck": true,
+     "isolatedModules": true,
+     "verbatimModuleSyntax": true,
+     "noUnusedLocals": true,
+     "noUnusedParameters": true,
+     "noFallthroughCasesInSwitch": true
+   },
+   "include": ["src"]
+ }
+diff --git a/client/vite.config.ts b/client/vite.config.ts
+index 31185e4..410c111 100644
+--- a/client/vite.config.ts
++++ b/client/vite.config.ts
+@@ -1,8 +1,10 @@
+ import { defineConfig } from 'vite';
+ 
+ export default defineConfig({
+   base: '/',
+   build: {
+     outDir: 'dist',
++    // Keep the client bundle out of /assets/, which the Go server reserves for generated game assets.
++    assetsDir: 'static',
+   },
+ });
+diff --git a/cmd/server/main.go b/cmd/server/main.go
+index fb81460..e868f6e 100644
+--- a/cmd/server/main.go
++++ b/cmd/server/main.go
+@@ -8,39 +8,65 @@ import (
+ 	"net/http"
+ 	"strings"
+ 
+ 	"webstrike"
+ )
+ 
+ const placeholderPage = `<!doctype html>
+ <html><head><meta charset="utf-8"><title>WEB-STRIKE</title></head>
+ <body><p>WEB-STRIKE booting - build the client into generated/webroot to see the game.</p></body></html>`
+ 
++func serveEmbedded(name string) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		data, err := fs.ReadFile(webstrike.Generated, name)
++		if err != nil {
++			http.NotFound(w, r)
++			return
++		}
++		w.Header().Set("Content-Type", "application/json; charset=utf-8")
++		_, _ = w.Write(data)
++	}
++}
++
+ func main() {
+ 	addr := flag.String("addr", ":8080", "listen address")
+ 	flag.Parse()
+ 
+ 	webroot, err := fs.Sub(webstrike.Generated, "generated/webroot")
+ 	if err != nil {
+ 		log.Fatal(err)
+ 	}
++	assets, err := fs.Sub(webstrike.Generated, "generated/assets")
++	if err != nil {
++		log.Fatal(err)
++	}
+ 
+ 	var root http.Handler = http.FileServer(http.FS(webroot))
+ 	if _, err := fs.Stat(webroot, "index.html"); err != nil {
+ 		// Until the built client is copied into generated/webroot, serve a placeholder page.
+ 		root = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 			if r.URL.Path != "/" {
+ 				http.NotFound(w, r)
+ 				return
+ 			}
+ 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+ 			_, _ = w.Write([]byte(placeholderPage))
+ 		})
+ 	}
+ 
++	mux := http.NewServeMux()
++	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "application/json; charset=utf-8")
++		_, _ = w.Write([]byte(`{"ok":true}`))
++	})
++	mux.HandleFunc("/api/manifest", serveEmbedded("generated/assets/manifest.json"))
++	mux.HandleFunc("/api/weapons", serveEmbedded("generated/data/weapons.json"))
++	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(assets))))
++	mux.Handle("/", root)
++
+ 	host := *addr
+ 	if strings.HasPrefix(host, ":") {
+ 		host = "localhost" + host
+ 	}
+ 	log.Printf("web-strike listening on http://%s", host)
+-	log.Fatal(http.ListenAndServe(*addr, root))
++	log.Fatal(http.ListenAndServe(*addr, mux))
+ }
+diff --git a/scripts/prepare.ps1 b/scripts/prepare.ps1
+new file mode 100644
+index 0000000..8a9b10e
+--- /dev/null
++++ b/scripts/prepare.ps1
+@@ -0,0 +1,20 @@
++param(
++  [Parameter(Mandatory = $true)]
++  [string]$SourceDir
++)
++
++$ErrorActionPreference = 'Stop'
++$root = Split-Path -Parent $PSScriptRoot
++Set-Location $root
++
++& npm --prefix tools/importer run import -- "$SourceDir" "$root"
++if ($LASTEXITCODE -ne 0) { throw "Importer failed with exit code $LASTEXITCODE" }
++
++& npm --prefix client run build
++if ($LASTEXITCODE -ne 0) { throw "Client build failed with exit code $LASTEXITCODE" }
++
++$webroot = Join-Path $root 'generated\webroot'
++if (-not (Test-Path $webroot)) { New-Item -ItemType Directory -Path $webroot | Out-Null }
++Get-ChildItem -Path $webroot -Force | Where-Object { $_.Name -ne '.keep' } | Remove-Item -Recurse -Force
++Copy-Item -Path (Join-Path $root 'client\dist\*') -Destination $webroot -Recurse -Force
++Write-Host "Prepared generated assets and webroot in $root"
+diff --git a/tools/importer/src/media.test.ts b/tools/importer/src/media.test.ts
+index cb0bdab..5ac4664 100644
+--- a/tools/importer/src/media.test.ts
++++ b/tools/importer/src/media.test.ts
+@@ -170,22 +170,22 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
+ 
+   it('writes weapons.json and import-report.json with per-category totals', () => {
+     const weapons = JSON.parse(
+       readFileSync(join(repoRoot, 'generated', 'data', 'weapons.json'), 'utf8'),
+     );
+     expect(weapons).toEqual(result.weapons);
+     const report = JSON.parse(readFileSync(join(repoRoot, 'generated', 'data', 'import-report.json'), 'utf8'));
+     expect(report.stage).toBe('full');
+     expect(report.warnings).toEqual(result.warnings);
+     const categories = report.categories;
+-    expect(Object.keys(categories).sort()).toEqual(['fx', 'icons', 'materials', 'sounds'].sort());
+-    for (const key of ['fx', 'icons', 'materials', 'sounds']) {
++    expect(Object.keys(categories).sort()).toEqual(['fx', 'icons', 'materials', 'models', 'sounds'].sort());
++    for (const key of ['fx', 'icons', 'materials', 'models', 'sounds']) {
+       expect(categories[key].count).toBeGreaterThan(0);
+       expect(categories[key].bytes).toBeGreaterThan(0);
+     }
+     const categoryBytes = Object.values<{ bytes: number }>(categories).reduce((sum, c) => sum + c.bytes, 0);
+     expect(categoryBytes).toBe(result.totalBytes);
+     expect(report.totalBytes).toBe(result.totalBytes);
+   });
+ 
+   it('resolves every weapon icon, sound, model and item icon to files in generated/', async () => {
+     const manifest = result.manifest;
+diff --git a/tools/importer/src/media.ts b/tools/importer/src/media.ts
+index 1763856..18bb6a7 100644
+--- a/tools/importer/src/media.ts
++++ b/tools/importer/src/media.ts
+@@ -5,34 +5,41 @@ import { buildGameData, loadTuning, SOUND_NAMES, type GameData, type Tuning } fr
+ import {
+   fileRecord,
+   MAP_MATERIAL_KEYS,
+   PARTICLE_KEYS,
+   type FileRecord,
+   type Manifest,
+   type MapMaterialKey,
+   type ParticleKey,
+ } from './manifest';
+ import { GEAR_IDS, GRENADE_IDS, ROSTER, WEAPON_IDS } from './roster';
++import { runModelStage } from './models';
+ import { openVPK, type VPK } from './vpk';
+ import { decodeVTF } from './vtf';
+ 
+ export interface CategoryTotals {
+   count: number;
+   bytes: number;
+ }
+ 
+ export interface ImportReport {
+   stage: 'full';
+   sourceDir: string;
+   generatedAt: string;
+   totalBytes: number;
+-  categories: { icons: CategoryTotals; sounds: CategoryTotals; materials: CategoryTotals; fx: CategoryTotals };
++  categories: {
++    icons: CategoryTotals;
++    sounds: CategoryTotals;
++    materials: CategoryTotals;
++    fx: CategoryTotals;
++    models: CategoryTotals;
++  };
+   counts: { weapons: number; grenades: number; gear: number };
+   warnings: string[];
+ }
+ 
+ export interface ImportResult {
+   files: FileRecord[];
+   totalBytes: number;
+   warnings: string[];
+   weapons: GameData;
+   manifest: Manifest;
+@@ -292,53 +299,60 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
+   for (const key of PARTICLE_KEYS) add('fx', `/assets/local/fx/${key}.webp`, sprites.particles[key]);
+   add('fx', `/assets/local/fx/radar.webp`, sprites.radar);
+ 
+   const files = pending
+     .map((asset) => fileRecord(asset.urlPath, asset.data))
+     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+   const materials = {} as Record<MapMaterialKey, string>;
+   for (const key of MAP_MATERIAL_KEYS) materials[key] = `/assets/local/materials/${key}.webp`;
+   const particles = {} as Record<ParticleKey, string>;
+   for (const key of PARTICLE_KEYS) particles[key] = `/assets/local/fx/${key}.webp`;
+-  const manifest: Manifest = {
+-    version: 1,
+-    materials,
+-    operators: { raiders: '', wardens: '' },
+-    particles,
+-    radar: { iconUrl: '/assets/local/fx/radar.webp' },
+-    files,
+-  };
+ 
+   const categoryTotals: ImportReport['categories'] = {
+     icons: { count: 0, bytes: 0 },
+     sounds: { count: 0, bytes: 0 },
+     materials: { count: 0, bytes: 0 },
+     fx: { count: 0, bytes: 0 },
++    models: { count: 0, bytes: 0 },
+   };
+   const assetsRoot = join(repoRoot, 'generated', 'assets');
+   for (const asset of pending) {
+     const absPath = join(assetsRoot, ...asset.urlPath.slice('/assets/'.length).split('/'));
+     mkdirSync(dirname(absPath), { recursive: true });
+     writeFileSync(absPath, asset.data);
+     const totals = categoryTotals[asset.category];
+     totals.count += 1;
+     totals.bytes += asset.data.length;
+   }
+-  mkdirSync(assetsRoot, { recursive: true });
+-  writeFileSync(join(assetsRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+ 
+   const dataDir = join(repoRoot, 'generated', 'data');
+   mkdirSync(dataDir, { recursive: true });
+   writeFileSync(join(dataDir, 'weapons.json'), `${JSON.stringify(weapons, null, 2)}\n`);
+ 
++  const modelStage = runModelStage(vpk, assetsRoot, weapons, files);
++  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
++  categoryTotals.models.count = modelStage.files.length;
++  categoryTotals.models.bytes = modelStage.files.reduce((sum, file) => sum + file.size, 0);
++
++  const manifest: Manifest = {
++    version: 1,
++    materials,
++    operators: modelStage.operators,
++    particles,
++    radar: { iconUrl: '/assets/local/fx/radar.webp' },
++    files,
++  };
++  mkdirSync(assetsRoot, { recursive: true });
++  writeFileSync(join(assetsRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
++
+   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+-  const warnings = ['manifest.operators is empty: operator models are extracted by the model stage (Task 6)'];
++  const warnings: string[] = [];
+   const report: ImportReport = {
+     stage: 'full',
+     sourceDir,
+     generatedAt: new Date().toISOString(),
+     totalBytes,
+     categories: categoryTotals,
+     counts: {
+       weapons: Object.keys(weapons.weapons).length,
+       grenades: Object.keys(weapons.grenades).length,
+       gear: Object.keys(weapons.gear).length,
+diff --git a/tools/importer/src/models.test.ts b/tools/importer/src/models.test.ts
+new file mode 100644
+index 0000000..d830ce2
+--- /dev/null
++++ b/tools/importer/src/models.test.ts
+@@ -0,0 +1,124 @@
++import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { afterAll, beforeAll, describe, expect, it } from 'vitest';
++import { runImport, type ImportResult } from './media';
++import { fileRecord, type FileRecord } from './manifest';
++import { extractModelBundle, OPERATOR_MODELS } from './models';
++import { openVPK, type VPK } from './vpk';
++
++const sourceDir = process.env.SOURCE_GAME_DIR;
++const hasInstall = Boolean(sourceDir && sourceDir.length > 0);
++const TUNING_PATH = join(import.meta.dirname, '../../../shared/data/tuning.json');
++
++function urlToGenerated(repoRoot: string, url: string): string {
++  expect(url.startsWith('/assets/'), url).toBe(true);
++  return join(repoRoot, 'generated', ...url.slice(1).split('/'));
++}
++
++describe.skipIf(!hasInstall)('extractModelBundle (reference install)', () => {
++  let vpk: VPK;
++  let workDir = '';
++
++  beforeAll(() => {
++    vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
++  });
++
++  afterAll(() => {
++    if (workDir) rmSync(workDir, { recursive: true, force: true });
++  });
++
++  it('extracts .mdl/.vvd/.dx90.vtx and VMT/VTF materials for the Marauder viewmodel', () => {
++    workDir = mkdtempSync(join(tmpdir(), 'webstrike-model-'));
++    const outDir = join(workDir, 'assets');
++    const files: FileRecord[] = [];
++    const base = '/assets/local/models/weapons/v_rif_ak47';
++    extractModelBundle(vpk, outDir, base, files);
++
++    for (const ext of ['.mdl', '.vvd', '.dx90.vtx']) {
++      const abs = join(outDir, 'local', 'models', 'weapons', `v_rif_ak47${ext}`);
++      expect(existsSync(abs), ext).toBe(true);
++      const data = readFileSync(abs);
++      const rec = files.find((f) => f.path === `${base}${ext}`);
++      expect(rec, `${ext} in manifest files`).toBeDefined();
++      expect(rec!.sha256).toBe(fileRecord(`${base}${ext}`, data).sha256);
++      expect(rec!.size).toBe(data.length);
++    }
++
++    const mdl = readFileSync(join(outDir, 'local', 'models', 'weapons', 'v_rif_ak47.mdl'));
++    expect(mdl.toString('latin1', 0, 4)).toBe('IDST');
++
++    const vmt = files.filter((f) => f.path.endsWith('.vmt'));
++    const vtf = files.filter((f) => f.path.endsWith('.vtf'));
++    expect(vmt.length).toBeGreaterThan(0);
++    expect(vtf.length).toBeGreaterThan(0);
++    for (const f of [...vmt, ...vtf]) {
++      expect(f.path.startsWith('/assets/local/materials/'), f.path).toBe(true);
++      const abs = join(outDir, ...f.path.slice('/assets/'.length).split('/'));
++      expect(existsSync(abs), f.path).toBe(true);
++      const data = readFileSync(abs);
++      expect(f.size).toBe(data.length);
++      expect(f.sha256).toBe(fileRecord(f.path, data).sha256);
++    }
++
++    // Re-extracting the same bundle appends no duplicate manifest entries.
++    const count = files.length;
++    extractModelBundle(vpk, outDir, base, files);
++    expect(files.length).toBe(count);
++  });
++
++  it('throws naming the missing model base', () => {
++    const files: FileRecord[] = [];
++    const missing = '/assets/local/models/weapons/v_does_not_exist';
++    expect(() => extractModelBundle(vpk, join(tmpdir(), 'webstrike-model-missing'), missing, files)).toThrow(
++      /models\/weapons\/v_does_not_exist/,
++    );
++    expect(files.length).toBe(0);
++  });
++});
++
++describe.skipIf(!hasInstall)('runImport model stage (reference install)', () => {
++  let repoRoot = '';
++  let result: ImportResult;
++
++  beforeAll(async () => {
++    repoRoot = mkdtempSync(join(tmpdir(), 'webstrike-model-import-'));
++    mkdirSync(join(repoRoot, 'shared', 'data'), { recursive: true });
++    copyFileSync(TUNING_PATH, join(repoRoot, 'shared', 'data', 'tuning.json'));
++    result = await runImport(sourceDir ?? '', repoRoot);
++  }, 300_000);
++
++  afterAll(() => {
++    if (repoRoot) rmSync(repoRoot, { recursive: true, force: true });
++  });
++
++  it('sets manifest operators to non-empty URLs with extracted .mdl files', () => {
++    const { operators } = result.manifest;
++    for (const team of ['raiders', 'wardens'] as const) {
++      expect(operators[team], `operators.${team}`).toMatch(/^\/assets\/local\/models\//);
++      expect(OPERATOR_MODELS[team]).toMatch(/^models\/player\//);
++      const mdlUrl = `${operators[team]}.mdl`;
++      expect(result.manifest.files.some((f) => f.path === mdlUrl), mdlUrl).toBe(true);
++      const abs = urlToGenerated(repoRoot, mdlUrl);
++      expect(existsSync(abs), mdlUrl).toBe(true);
++      expect(readFileSync(abs).toString('latin1', 0, 4)).toBe('IDST');
++      expect(existsSync(urlToGenerated(repoRoot, `${operators[team]}.vvd`))).toBe(true);
++      expect(existsSync(urlToGenerated(repoRoot, `${operators[team]}.dx90.vtx`))).toBe(true);
++    }
++  });
++
++  it('extracts all 14 weapon viewmodel bundles and lists them in manifest files', () => {
++    const ids = Object.keys(result.weapons.weapons);
++    expect(ids.length).toBe(14);
++    for (const id of ids) {
++      const view = result.weapons.weapons[id]!.model.view;
++      for (const ext of ['.mdl', '.vvd', '.dx90.vtx']) {
++        const url = `${view}${ext}`;
++        expect(result.manifest.files.some((f) => f.path === url), url).toBe(true);
++        expect(existsSync(urlToGenerated(repoRoot, url)), url).toBe(true);
++      }
++    }
++    expect(result.manifest.files.some((f) => f.path.endsWith('.vmt'))).toBe(true);
++    expect(result.manifest.files.some((f) => f.path.endsWith('.vtf'))).toBe(true);
++  });
++});
+diff --git a/tools/importer/src/models.ts b/tools/importer/src/models.ts
+new file mode 100644
+index 0000000..4f3b959
+--- /dev/null
++++ b/tools/importer/src/models.ts
+@@ -0,0 +1,208 @@
++import { mkdirSync, writeFileSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import type { GameData } from './items';
++import { fileRecord, type FileRecord } from './manifest';
++import type { VPK } from './vpk';
++
++/** Reference operator models, mapped to original Web-Strike teams inside the importer only. */
++export const OPERATOR_MODELS = {
++  raiders: 'models/player/tm_phoenix',
++  wardens: 'models/player/ctm_sas',
++} as const;
++
++const MODEL_URL_PREFIX = '/assets/local/models/';
++const MODEL_ASSETS_PREFIX = '/assets/';
++const MDL_VERSION = 49;
++
++function normalizeVpkPath(path: string): string {
++  return path
++    .replace(/\\/g, '/')
++    .toLowerCase()
++    .replace(/\/+/g, '/')
++    .replace(/^\/+/, '');
++}
++
++function readCString(buf: Buffer, offset: number, what: string): string {
++  if (offset < 0 || offset >= buf.length) throw new Error(`Invalid MDL "${what}": string offset ${offset} out of range`);
++  const end = buf.indexOf(0, offset);
++  return buf.toString('latin1', offset, end === -1 ? buf.length : end);
++}
++
++interface MdlMaterialRefs {
++  textures: string[];
++  cdtextures: string[];
++}
++
++/** Reads the texture names and texture directories from a Source MDL v49 header. */
++export function parseMdlMaterialRefs(mdl: Buffer, vpkPath: string): MdlMaterialRefs {
++  if (mdl.length < 0xdc || mdl.toString('latin1', 0, 4) !== 'IDST') {
++    throw new Error(`Invalid MDL "${vpkPath}": missing IDST signature`);
++  }
++  const version = mdl.readInt32LE(4);
++  if (version !== MDL_VERSION) {
++    throw new Error(`Unsupported MDL "${vpkPath}": version ${version} (expected ${MDL_VERSION})`);
++  }
++  const numTextures = mdl.readInt32LE(204);
++  const textureIndex = mdl.readInt32LE(208);
++  const numCdTextures = mdl.readInt32LE(212);
++  const cdTextureIndex = mdl.readInt32LE(216);
++  if (
++    numTextures < 0 ||
++    numCdTextures < 0 ||
++    textureIndex < 0 ||
++    cdTextureIndex < 0 ||
++    textureIndex + numTextures * 64 > mdl.length ||
++    cdTextureIndex + numCdTextures * 4 > mdl.length
++  ) {
++    throw new Error(`Invalid MDL "${vpkPath}": texture tables out of range`);
++  }
++  const textures: string[] = [];
++  for (let i = 0; i < numTextures; i++) {
++    const off = textureIndex + i * 64;
++    textures.push(readCString(mdl, off + mdl.readInt32LE(off), vpkPath).toLowerCase());
++  }
++  const cdtextures: string[] = [];
++  for (let i = 0; i < numCdTextures; i++) {
++    cdtextures.push(normalizeVpkPath(readCString(mdl, mdl.readInt32LE(cdTextureIndex + i * 4), vpkPath)));
++  }
++  return { textures, cdtextures };
++}
++
++/** Returns the normalized path under `materials/` for a VMT's `$basetexture`, or null if absent/empty. */
++function findBaseTexture(vmtText: string): string | null {
++  const match = /\$basetexture["']?\s+(?:"([^"]*)"|'([^']*)'|([^\s{}]+))/i.exec(vmtText);
++  let base = (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim();
++  if (base === '') return null;
++  base = normalizeVpkPath(base);
++  if (base.startsWith('materials/')) base = base.slice('materials/'.length);
++  if (!base.endsWith('.vtf')) base += '.vtf';
++  return base;
++}
++
++function modelUrlToVpkBase(modelBase: string): string {
++  if (!modelBase.startsWith(MODEL_URL_PREFIX)) {
++    throw new Error(`Model base "${modelBase}" must start with "${MODEL_URL_PREFIX}"`);
++  }
++  const rest = modelBase.slice(MODEL_URL_PREFIX.length);
++  if (rest === '' || rest.includes('..') || rest.includes('\0') || rest.includes(':')) {
++    throw new Error(`Refusing unsafe model base "${modelBase}"`);
++  }
++  return `models/${rest}`;
++}
++
++function urlToOutPath(outDir: string, urlPath: string): string {
++  return join(outDir, ...urlPath.slice(MODEL_ASSETS_PREFIX.length).split('/'));
++}
++
++function writeAsset(outDir: string, urlPath: string, data: Buffer): void {
++  const abs = urlToOutPath(outDir, urlPath);
++  mkdirSync(dirname(abs), { recursive: true });
++  writeFileSync(abs, data);
++}
++
++/**
++ * Extracts a Source model bundle (`.mdl`, `.vvd`, `.dx90.vtx` plus every referenced `$basetexture`
++ * material `.vmt` + `.vtf`) from the VPK into `outDir` (the `generated/assets` directory) and
++ * appends the written files to `manifestFiles`, skipping paths already listed.
++ *
++ * `modelBase` is a public URL base such as `/assets/local/models/weapons/v_rif_ak47`.
++ */
++export function extractModelBundle(
++  vpk: VPK,
++  outDir: string,
++  modelBase: string,
++  manifestFiles: FileRecord[],
++): void {
++  const vpkBase = modelUrlToVpkBase(modelBase);
++  const mdlPath = `${vpkBase}.mdl`;
++  const mdlEntry = vpk.find(mdlPath);
++  if (!mdlEntry) throw new Error(`Missing VPK entry "${mdlPath}" required for model "${modelBase}"`);
++  const mdl = vpk.read(mdlEntry);
++
++  const pending: { urlPath: string; data: Buffer }[] = [];
++  pending.push({ urlPath: `${modelBase}.mdl`, data: mdl });
++  for (const ext of ['.vvd', '.dx90.vtx']) {
++    const vpkPath = `${vpkBase}${ext}`;
++    const entry = vpk.find(vpkPath);
++    if (!entry) throw new Error(`Missing VPK entry "${vpkPath}" required for model "${modelBase}"`);
++    pending.push({ urlPath: `${modelBase}${ext}`, data: vpk.read(entry) });
++  }
++
++  const { textures, cdtextures } = parseMdlMaterialRefs(mdl, mdlPath);
++  if (textures.length > 0 && cdtextures.length === 0) {
++    throw new Error(`Invalid MDL "${mdlPath}": has textures but no texture directories`);
++  }
++
++  for (const texture of textures) {
++    let vmtFound = false;
++    const tried: string[] = [];
++    for (const dir of cdtextures) {
++      const rel = normalizeVpkPath(`${dir}/${texture}`);
++      const vmtRel = `${rel}.vmt`;
++      const vmtVpkPath = `materials/${vmtRel}`;
++      tried.push(vmtVpkPath);
++      const vmtEntry = vpk.find(vmtVpkPath);
++      if (!vmtEntry) continue;
++      vmtFound = true;
++      const vmtBuf = vpk.read(vmtEntry);
++      pending.push({ urlPath: `/assets/local/materials/${vmtRel}`, data: vmtBuf });
++
++      const baseTexture = findBaseTexture(vmtBuf.toString('latin1'));
++      if (baseTexture !== null) {
++        const vtfVpkPath = `materials/${baseTexture}`;
++        const vtfEntry = vpk.find(vtfVpkPath);
++        if (!vtfEntry) {
++          throw new Error(
++            `Missing VPK entry "${vtfVpkPath}" required for material "${vmtVpkPath}" of model "${modelBase}"`,
++          );
++        }
++        pending.push({ urlPath: `/assets/local/materials/${baseTexture}`, data: vpk.read(vtfEntry) });
++      }
++      break;
++    }
++    if (!vmtFound) {
++      throw new Error(
++        `Missing VPK entry "${tried[0] ?? `materials/${texture}.vmt`}" required for model "${modelBase}" texture "${texture}" (tried: ${tried.join(', ')})`,
++      );
++    }
++  }
++
++  const listed = new Set(manifestFiles.map((file) => file.path));
++  for (const asset of pending) {
++    writeAsset(outDir, asset.urlPath, asset.data);
++    if (!listed.has(asset.urlPath)) {
++      manifestFiles.push(fileRecord(asset.urlPath, asset.data));
++      listed.add(asset.urlPath);
++    }
++  }
++}
++
++export interface ModelStageResult {
++  operators: { raiders: string; wardens: string };
++  files: FileRecord[];
++}
++
++/** Extracts every weapon viewmodel plus both operator models and resolves their manifest URLs. */
++export function runModelStage(
++  vpk: VPK,
++  outDir: string,
++  weapons: GameData,
++  manifestFiles: FileRecord[],
++): ModelStageResult {
++  const operators: { raiders: string; wardens: string } = {
++    raiders: `${MODEL_URL_PREFIX}${OPERATOR_MODELS.raiders.replace(/^models\//, '')}`,
++    wardens: `${MODEL_URL_PREFIX}${OPERATOR_MODELS.wardens.replace(/^models\//, '')}`,
++  };
++  const bases = [
++    ...Object.values(weapons.weapons).map((weapon) => weapon.model.view),
++    operators.raiders,
++    operators.wardens,
++  ];
++  const added: FileRecord[] = [];
++  for (const base of bases) {
++    const before = manifestFiles.length;
++    extractModelBundle(vpk, outDir, base, manifestFiles);
++    added.push(...manifestFiles.slice(before));
++  }
++  return { operators, files: added };
++}

@@ -1,0 +1,2145 @@
+# Review package: aa49bee..1143eff
+
+## Commits
+commit 1143eff873a7a3d728cf45f7698b986e1cc3e00b
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 21:55:31 2026 +0700
+
+    feat: add client protocol lobby ui and matchmaking flow
+
+## Files changed
+ client/index.html               |  97 ++++++-
+ client/package.json             |   2 +-
+ client/src/env.d.ts             |   7 +
+ client/src/main.ts              | 134 +++++++++-
+ client/src/net/connection.ts    | 179 +++++++++++++
+ client/src/net/protocol.test.ts | 131 ++++++++++
+ client/src/net/protocol.ts      | 553 ++++++++++++++++++++++++++++++++++++++++
+ client/src/styles.css           | 548 +++++++++++++++++++++++++++++++++++++++
+ client/src/ui/lobby.ts          | 276 ++++++++++++++++++++
+ client/tests/lobby.spec.ts      |  88 +++++++
+ 10 files changed, 2011 insertions(+), 4 deletions(-)
+
+## Diff
+diff --git a/client/index.html b/client/index.html
+index a770ba9..ced9591 100644
+--- a/client/index.html
++++ b/client/index.html
+@@ -1,13 +1,106 @@
+ <!doctype html>
+ <html lang="en">
+   <head>
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+-    <title>Web-Strike</title>
++    <title>Web-Strike — siesta</title>
+     <link rel="icon" href="data:," />
+   </head>
+   <body>
+-    <div id="app"></div>
++    <div id="app">
++      <div id="lobby" data-state="menu" data-phase="lobby">
++        <header class="lobby-header">
++          <div class="lobby-brand">
++            <p class="lobby-kicker">Web-Strike // LAN tactical shooter</p>
++            <h1 class="lobby-title">Siesta</h1>
++            <p class="lobby-sub">Desert three-lane · first to <span id="lobby-first-to-label">8</span> rounds</p>
++          </div>
++          <form id="connect-form" class="connect-form" autocomplete="off">
++            <label class="field-label" for="player-name">Callsign</label>
++            <div class="connect-row">
++              <input
++                id="player-name"
++                data-role="name"
++                name="name"
++                type="text"
++                maxlength="24"
++                placeholder="Enter callsign"
++                spellcheck="false"
++                autocomplete="off"
++              />
++              <button id="connect-btn" data-role="connect" type="submit" class="btn btn-primary">Connect</button>
++            </div>
++          </form>
++        </header>
++
++        <main class="lobby-main">
++          <section class="panel teams-panel" aria-labelledby="teams-title">
++            <h2 id="teams-title">Teams</h2>
++            <div class="team-buttons">
++              <button type="button" class="btn team-btn team-raiders" data-team="raiders" aria-pressed="false" disabled>
++                <span class="team-name">Raiders</span>
++                <span class="team-role">Attackers</span>
++                <span id="team-count-raiders" class="team-count">0/5</span>
++              </button>
++              <button type="button" class="btn team-btn team-wardens" data-team="wardens" aria-pressed="false" disabled>
++                <span class="team-name">Wardens</span>
++                <span class="team-role">Defenders</span>
++                <span id="team-count-wardens" class="team-count">0/5</span>
++              </button>
++            </div>
++
++            <div class="lobby-controls">
++              <button id="ready-btn" data-role="ready" type="button" class="btn btn-ready" aria-pressed="false" data-ready="false" disabled>
++                Ready
++              </button>
++              <div class="first-to-box">
++                <label class="field-label" for="first-to">First to</label>
++                <select id="first-to" data-role="first-to" disabled>
++                  <option value="5">5</option>
++                  <option value="8" selected>8</option>
++                  <option value="13">13</option>
++                </select>
++                <span id="host-note" class="host-note">Host picks the match length</span>
++              </div>
++            </div>
++
++            <p id="lobby-status" data-role="status" class="lobby-status" role="status" aria-live="polite"></p>
++          </section>
++
++          <section class="panel roster-panel" aria-labelledby="roster-title">
++            <div class="panel-head">
++              <h2 id="roster-title">Players</h2>
++              <span id="lobby-count" class="count">0/10</span>
++            </div>
++            <div id="lobby-players" data-role="players" class="player-grid"></div>
++          </section>
++
++          <section class="panel keybinds-panel" aria-labelledby="keybinds-title">
++            <h2 id="keybinds-title">Controls</h2>
++            <dl class="keybinds">
++              <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
++              <div><dt>Mouse</dt><dd>Aim</dd></div>
++              <div><dt><kbd>LMB</kbd></dt><dd>Fire</dd></div>
++              <div><dt><kbd>RMB</kbd></dt><dd>Alt-fire / scope</dd></div>
++              <div><dt><kbd>Space</kbd></dt><dd>Jump</dd></div>
++              <div><dt><kbd>Ctrl</kbd> / <kbd>C</kbd></dt><dd>Crouch</dd></div>
++              <div><dt><kbd>Shift</kbd></dt><dd>Walk (silent)</dd></div>
++              <div><dt><kbd>R</kbd></dt><dd>Reload</dd></div>
++              <div><dt><kbd>E</kbd></dt><dd>Use / plant / defuse / pick up</dd></div>
++              <div><dt><kbd>B</kbd></dt><dd>Buy menu</dd></div>
++              <div><dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>Primary, pistol, blade, grenades, Charge</dd></div>
++              <div><dt><kbd>Q</kbd></dt><dd>Last weapon</dd></div>
++              <div><dt><kbd>Tab</kbd></dt><dd>Scoreboard</dd></div>
++              <div><dt><kbd>Esc</kbd></dt><dd>Release mouse</dd></div>
++            </dl>
++          </section>
++        </main>
++      </div>
++
++      <div id="match-placeholder" hidden>
++        <p>siesta — loading world…</p>
++      </div>
++    </div>
+     <script type="module" src="/src/main.ts"></script>
+   </body>
+ </html>
+diff --git a/client/package.json b/client/package.json
+index 64f54b8..934d038 100644
+--- a/client/package.json
++++ b/client/package.json
+@@ -1,19 +1,19 @@
+ {
+   "name": "web-strike-client",
+   "private": true,
+   "version": "0.1.0",
+   "type": "module",
+   "scripts": {
+     "dev": "vite",
+     "build": "tsc --noEmit && vite build",
+-    "test": "vitest",
++    "test": "vitest src",
+     "test:e2e": "playwright test"
+   },
+   "dependencies": {
+     "three": "^0.188.0"
+   },
+   "devDependencies": {
+     "@playwright/test": "^1.66.1",
+     "@types/three": "^0.188.0",
+     "typescript": "^7.1.2",
+     "vite": "^8.4.6",
+diff --git a/client/src/env.d.ts b/client/src/env.d.ts
+index 11f02fe..dc52fd0 100644
+--- a/client/src/env.d.ts
++++ b/client/src/env.d.ts
+@@ -1 +1,8 @@
+ /// <reference types="vite/client" />
++
++type AppState = 'menu' | 'lobby' | 'loading' | 'match' | 'error';
++
++interface Window {
++  __appState?: AppState;
++  __bootstrap?: { map: unknown; weapons: unknown; manifest: unknown };
++}
+diff --git a/client/src/main.ts b/client/src/main.ts
+index 02ecab6..46b3ea5 100644
+--- a/client/src/main.ts
++++ b/client/src/main.ts
+@@ -1,12 +1,144 @@
+ import './styles.css';
+ import { startModelViewer } from './debug/modelViewer';
++import { Connection, defaultWsUrl } from './net/connection';
++import type { LobbyState, Notice, Snapshot, Welcome } from './net/protocol';
++import { LobbyView } from './ui/lobby';
+ 
+ const app = document.querySelector<HTMLDivElement>('#app');
+ if (!app) throw new Error('#app root element missing');
+ 
+ const debugModel = new URLSearchParams(window.location.search).get('debugModel');
+ if (debugModel) {
++  // The model-proof page only shows its canvas; drop the lobby overlay markup.
++  app.replaceChildren();
+   void startModelViewer(debugModel, app);
+ } else {
+-  app.textContent = 'WEB-STRIKE booting';
++  startApp(app);
++}
++
++async function fetchJSON(url: string): Promise<unknown> {
++  const res = await fetch(url);
++  if (!res.ok) throw new Error(`GET ${url} failed with ${res.status}`);
++  return res.json();
++}
++
++function disconnectText(reason: string): string {
++  if (!reason || reason.startsWith('connection closed')) return 'Disconnected — reload to rejoin';
++  return reason;
++}
++
++function startApp(root: HTMLElement): void {
++  let state: AppState = 'menu';
++  let conn: Connection | null = null;
++  let bootstrapPromise: Promise<void> | null = null;
++  let inMatch = false;
++
++  function setState(next: AppState): void {
++    state = next;
++    window.__appState = next;
++  }
++  setState('menu');
++
++  const view = new LobbyView(root, {
++    onConnect(name) {
++      connect(name);
++    },
++    onTeam(team) {
++      conn?.sendTeam(team);
++    },
++    onReady(ready) {
++      conn?.sendReady(ready);
++    },
++    onFirstTo(firstTo) {
++      conn?.sendSetting(firstTo);
++    },
++  });
++
++  function loadBootstrap(): Promise<void> {
++    if (!bootstrapPromise) {
++      bootstrapPromise = Promise.all([
++        fetchJSON('/api/map'),
++        fetchJSON('/api/weapons'),
++        fetchJSON('/api/manifest'),
++      ])
++        .then(([map, weapons, manifest]) => {
++          window.__bootstrap = { map, weapons, manifest };
++        })
++        .catch((err: unknown) => {
++          bootstrapPromise = null;
++          throw err;
++        });
++    }
++    return bootstrapPromise;
++  }
++
++  function enterMatch(): void {
++    if (inMatch) return;
++    inMatch = true;
++    setState('loading');
++    view.setOverlay('match');
++    void loadBootstrap()
++      .then(() => {
++        if (!inMatch || state !== 'loading') return;
++        // Task 13 hook will build the scene here before flipping to match.
++        setState('match');
++      })
++      .catch(() => {
++        if (!inMatch) return;
++        inMatch = false;
++        view.setOverlay('lobby');
++        setState('error');
++        view.showError('Failed to load game data — reload to try again');
++      });
++  }
++
++  function leaveMatch(): void {
++    if (!inMatch) return;
++    inMatch = false;
++    view.setOverlay('lobby');
++    setState('lobby');
++  }
++
++  function onSnapshot(snap: Snapshot): void {
++    if (snap.phase === 'lobby') {
++      leaveMatch();
++      return;
++    }
++    enterMatch();
++  }
++
++  function onClosed(reason: string): void {
++    const wasActive = state === 'loading' || state === 'match';
++    conn = null;
++    inMatch = false;
++    if (wasActive) {
++      setState('error');
++      view.showDisconnected('Disconnected — reload to rejoin');
++      return;
++    }
++    if (state === 'menu') setState('error');
++    view.showDisconnected(disconnectText(reason));
++  }
++
++  function connect(name: string): void {
++    if (conn || state !== 'menu') return;
++    const c = new Connection(defaultWsUrl());
++    conn = c;
++    view.setConnecting();
++    c.onWelcome = (welcome: Welcome) => {
++      setState('lobby');
++      view.setConnected(welcome);
++      // Warm the bootstrap cache while players are still in the lobby.
++      void loadBootstrap().catch(() => {
++        // Retried when the match starts.
++      });
++    };
++    c.onLobby = (lobby: LobbyState) => {
++      view.setLobby(lobby);
++    };
++    c.onSnapshot = (snap: Snapshot) => onSnapshot(snap);
++    c.onNotice = (notice: Notice) => view.showNotice(notice);
++    c.onClose = (reason: string) => onClosed(reason);
++    c.connect(name);
++  }
+ }
+diff --git a/client/src/net/connection.ts b/client/src/net/connection.ts
+new file mode 100644
+index 0000000..432854d
+--- /dev/null
++++ b/client/src/net/connection.ts
+@@ -0,0 +1,179 @@
++import {
++  decodeJSON,
++  decodeSnapshot,
++  encodeInput,
++  PROTOCOL_VERSION,
++  type InputFrame,
++  type LobbyState,
++  type Notice,
++  type Phase,
++  type Snapshot,
++  type Team,
++  type Welcome,
++} from './protocol';
++
++const HIDDEN_CLOSE_MS = 30_000;
++const DISCONNECTED_TEXT = 'Disconnected — reload to rejoin';
++
++interface ErrorMessage {
++  type: 'error';
++  message: string;
++}
++
++type ServerMessage = Welcome | LobbyState | Notice | ErrorMessage | { type?: string };
++
++/** Same-origin WebSocket URL: ws:// (or wss:// behind https) on the page's host + /ws. */
++export function defaultWsUrl(loc: Pick<Location, 'protocol' | 'host'> = window.location): string {
++  const scheme = loc.protocol === 'https:' ? 'wss://' : 'ws://';
++  return `${scheme}${loc.host}/ws`;
++}
++
++/**
++ * Single WebSocket connection to the game server. Text frames are protocol 1
++ * JSON messages; binary frames are snapshots out and 24-byte inputs in.
++ * Never auto-reconnects: a closed socket stays closed until the page reloads.
++ */
++export class Connection {
++  onWelcome?: (w: Welcome) => void;
++  onLobby?: (l: LobbyState) => void;
++  onSnapshot?: (s: Snapshot) => void;
++  onNotice?: (n: Notice) => void;
++  onClose?: (reason: string) => void;
++
++  private readonly url: string;
++  private ws: WebSocket | null = null;
++  private lastError = '';
++  private lastPhase: Phase | null = null;
++  private hiddenAt: number | null = null;
++  private visibilityClose = false;
++
++  constructor(url: string) {
++    this.url = url;
++    if (typeof document !== 'undefined') {
++      document.addEventListener('visibilitychange', () => this.onVisibilityChange());
++      if (document.hidden) this.hiddenAt = Date.now();
++    }
++  }
++
++  get connected(): boolean {
++    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
++  }
++
++  connect(name: string): void {
++    if (this.ws) return;
++    this.lastError = '';
++    this.visibilityClose = false;
++    const ws = new WebSocket(this.url);
++    ws.binaryType = 'arraybuffer';
++    this.ws = ws;
++    ws.onopen = () => {
++      this.sendJSON({ type: 'hello', protocol: PROTOCOL_VERSION, name });
++    };
++    ws.onmessage = (ev: MessageEvent) => this.onMessage(ev.data);
++    ws.onclose = (ev: CloseEvent) => this.handleClose(ev);
++    ws.onerror = () => {
++      // The close event that follows carries the reason.
++    };
++  }
++
++  sendInput(i: InputFrame): void {
++    const ws = this.ws;
++    if (ws && ws.readyState === WebSocket.OPEN) ws.send(encodeInput(i));
++  }
++
++  sendTeam(team: Team): void {
++    this.sendJSON({ type: 'team', team });
++  }
++
++  sendReady(ready: boolean): void {
++    this.sendJSON({ type: 'ready', ready });
++  }
++
++  sendSetting(firstTo: 5 | 8 | 13): void {
++    this.sendJSON({ type: 'setting', firstTo });
++  }
++
++  sendBuy(item: string): void {
++    this.sendJSON({ type: 'buy', item });
++  }
++
++  sendSell(item: string): void {
++    this.sendJSON({ type: 'sell', item });
++  }
++
++  private sendJSON(msg: object): void {
++    const ws = this.ws;
++    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
++  }
++
++  private onMessage(data: unknown): void {
++    if (typeof data === 'string') {
++      let msg: ServerMessage;
++      try {
++        msg = decodeJSON<ServerMessage>(data);
++      } catch {
++        return; // Ignore malformed text from the server; it must never crash the client.
++      }
++      if (!msg || typeof msg !== 'object') return;
++      switch (msg.type) {
++        case 'welcome':
++          this.onWelcome?.(msg as Welcome);
++          break;
++        case 'lobby':
++          this.onLobby?.(msg as LobbyState);
++          break;
++        case 'notice':
++          this.onNotice?.(msg as Notice);
++          break;
++        case 'error':
++          this.lastError = (msg as ErrorMessage).message || 'server error';
++          break;
++        default:
++          break;
++      }
++      return;
++    }
++    if (data instanceof ArrayBuffer) {
++      let snap: Snapshot;
++      try {
++        snap = decodeSnapshot(data);
++      } catch {
++        return; // Ignore a bad snapshot frame rather than tearing down the page.
++      }
++      this.lastPhase = snap.phase;
++      this.onSnapshot?.(snap);
++    }
++  }
++
++  private handleClose(ev: CloseEvent): void {
++    this.ws = null;
++    const visibilityClose = this.visibilityClose;
++    this.visibilityClose = false;
++    const reason = visibilityClose
++      ? DISCONNECTED_TEXT
++      : this.lastError || ev.reason || `connection closed (${ev.code})`;
++    if (typeof window !== 'undefined') {
++      const state = window.__appState;
++      if (state === 'loading' || state === 'match') window.__appState = 'error';
++    }
++    this.onClose?.(reason);
++  }
++
++  // Spec hidden-tab rule: coming back to a tab hidden for 30 s or more during a
++  // match closes the socket so the sim does not keep a zombie player.
++  private onVisibilityChange(): void {
++    if (typeof document === 'undefined') return;
++    if (document.hidden) {
++      this.hiddenAt = Date.now();
++      return;
++    }
++    const hiddenAt = this.hiddenAt;
++    this.hiddenAt = null;
++    if (hiddenAt === null || Date.now() - hiddenAt < HIDDEN_CLOSE_MS) return;
++    if (this.lastPhase === null || this.lastPhase === 'lobby') return;
++    const ws = this.ws;
++    if (!ws || ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) return;
++    this.visibilityClose = true;
++    ws.close();
++  }
++}
+diff --git a/client/src/net/protocol.test.ts b/client/src/net/protocol.test.ts
+new file mode 100644
+index 0000000..00e60b0
+--- /dev/null
++++ b/client/src/net/protocol.test.ts
+@@ -0,0 +1,131 @@
++import { describe, expect, it } from 'vitest';
++import { decodeJSON, decodeSnapshot, encodeInput } from './protocol';
++
++// The client tsconfig has no Node types, so load node:fs dynamically.
++async function readFixture(name: string): Promise<Uint8Array> {
++  const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as {
++    readFileSync(path: URL): Uint8Array;
++  };
++  return fs.readFileSync(new URL(`../../../shared/testdata/${name}`, import.meta.url));
++}
++
++function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
++  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
++}
++
++function toHex(buf: ArrayBuffer): string {
++  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
++}
++
++describe('encodeInput', () => {
++  it('matches the pinned 24-byte little-endian layout', () => {
++    const buf = encodeInput({
++      seq: 1,
++      tick: 64,
++      buttons: 0x201,
++      yaw: -90,
++      pitch: 12.5,
++      forward: 1,
++      side: -1,
++      slot: 3,
++    });
++    expect(buf.byteLength).toBe(24);
++    expect(toHex(buf)).toBe('0100000040000000010200000000b4c20000484101ff0300');
++  });
++
++  it('matches the Go cross-language vector (negative axes, floats)', () => {
++    const buf = encodeInput({
++      seq: 0x01020304,
++      tick: 0x05060708,
++      buttons: 0x090a0b0c,
++      yaw: 1.5,
++      pitch: -2.25,
++      forward: -1,
++      side: 1,
++      slot: 5,
++    });
++    expect(toHex(buf)).toBe('04030201080706050c0b0a090000c03f000010c0ff010500');
++  });
++
++  it('masks unsigned fields and writes a zero pad byte', () => {
++    const buf = encodeInput({
++      seq: 0xdeadbeef,
++      tick: 0xffffffff,
++      buttons: -1,
++      yaw: 0,
++      pitch: 0,
++      forward: 0,
++      side: 0,
++      slot: 255,
++    });
++    expect(toHex(buf)).toBe('efbeaddeffffffffffffffff00000000000000000000ff00');
++  });
++});
++
++describe('decodeSnapshot', () => {
++  it('decodes shared/testdata/snapshot_v1.bin to the exact JSON fixture shape', async () => {
++    const bin = await readFixture('snapshot_v1.bin');
++    const json = await readFixture('snapshot_v1.json');
++    expect(bin.byteLength).toBe(680);
++
++    const decoded = decodeSnapshot(toArrayBuffer(bin));
++    const expected: unknown = JSON.parse(new TextDecoder().decode(json));
++
++    expect(decoded).toStrictEqual(expected);
++  });
++
++  it('decodes the header fields and phase names from the fixture', async () => {
++    const bin = await readFixture('snapshot_v1.bin');
++    const snap = decodeSnapshot(toArrayBuffer(bin));
++    expect(snap.tick).toBe(7488);
++    expect(snap.phase).toBe('live');
++    expect(snap.phaseEndsAt).toBe(175.5);
++    expect(snap.you.grenades).toEqual([1, 2, 1, 0, 0]);
++    expect(snap.bomb.planted).toBe(true);
++    expect(snap.spotted).toEqual([2]);
++    expect(snap.events.map((e) => e.type)).toEqual([
++      'shot',
++      'kill',
++      'grenade-thrown',
++      'smoke-bloom',
++      'flash',
++      'explosion',
++      'round-start',
++      'round-end',
++      'zoom',
++    ]);
++  });
++
++  it('throws readable errors on unknown magic, version, truncation and trailing bytes', async () => {
++    const bin = await readFixture('snapshot_v1.bin');
++    const good = toArrayBuffer(bin);
++
++    const badMagic = new Uint8Array(good.slice(0));
++    badMagic.set([0x58, 0x53, 0x53, 0x31], 0); // "XSS1"
++    expect(() => decodeSnapshot(badMagic.buffer)).toThrow(/magic/i);
++
++    const badVersion = new Uint8Array(good.slice(0));
++    badVersion[4] = 2;
++    expect(() => decodeSnapshot(badVersion.buffer)).toThrow(/version/i);
++
++    const truncated = new Uint8Array(good, 0, 40).slice().buffer;
++    expect(() => decodeSnapshot(truncated)).toThrow(/truncated/i);
++
++    const tooShort = new Uint8Array([0x57, 0x53]).buffer;
++    expect(() => decodeSnapshot(tooShort)).toThrow(/truncated/i);
++
++    const trailing = new Uint8Array(good.byteLength + 1);
++    trailing.set(new Uint8Array(good), 0);
++    expect(() => decodeSnapshot(trailing.buffer)).toThrow(/trailing/i);
++  });
++});
++
++describe('decodeJSON', () => {
++  it('parses typed JSON messages', () => {
++    expect(decodeJSON<{ type: string }>('{"type":"welcome"}')).toEqual({ type: 'welcome' });
++  });
++
++  it('throws a readable error for malformed JSON', () => {
++    expect(() => decodeJSON('{nope')).toThrow(/invalid JSON/i);
++  });
++});
+diff --git a/client/src/net/protocol.ts b/client/src/net/protocol.ts
+new file mode 100644
+index 0000000..9cf7fad
+--- /dev/null
++++ b/client/src/net/protocol.ts
+@@ -0,0 +1,553 @@
++// Wire codec for the Web-Strike protocol 1. Mirrors internal/net/protocol.go:
++// all multi-byte numbers are little-endian, strings are u16 byte length + UTF-8.
++// Input frames are 24 bytes; snapshots start with magic "WSS1" + version 1.
++
++export type Team = 'raiders' | 'wardens';
++export type Phase = 'lobby' | 'freeze' | 'live' | 'round-end' | 'halftime' | 'match-end';
++export type HitGroup = 'chest' | 'head' | 'stomach' | 'legs';
++export type EventType =
++  | 'shot'
++  | 'impact'
++  | 'dry-fire'
++  | 'reload-start'
++  | 'reload-end'
++  | 'switch'
++  | 'zoom'
++  | 'hit-confirm'
++  | 'damage'
++  | 'kill'
++  | 'footstep'
++  | 'landed'
++  | 'jumped'
++  | 'grenade-thrown'
++  | 'grenade-bounce'
++  | 'explosion'
++  | 'flash'
++  | 'smoke-bloom'
++  | 'smoke-end'
++  | 'fire-start'
++  | 'fire-end'
++  | 'plant-start'
++  | 'planted'
++  | 'defuse-start'
++  | 'defused'
++  | 'bomb-pickup'
++  | 'bomb-drop'
++  | 'round-start'
++  | 'round-end'
++  | 'match-end'
++  | 'buy'
++  | 'sell'
++  | 'pickup'
++  | 'drop';
++
++export interface Vec3 {
++  x: number;
++  y: number;
++  z: number;
++}
++
++export interface InputFrame {
++  seq: number;
++  tick: number;
++  buttons: number;
++  yaw: number;
++  pitch: number;
++  forward: number;
++  side: number;
++  slot: number;
++}
++
++export interface PlayerPrivate {
++  money: number;
++  primary: string;
++  secondary: string;
++  grenades: number[];
++  hasBomb: boolean;
++  defuseKit: boolean;
++  ownedSlots: number;
++}
++
++export interface PlayerState {
++  id: number;
++  team: Team;
++  pos: Vec3;
++  vel: Vec3;
++  onGround: boolean;
++  duckFrac: number;
++  stamina: number;
++  yaw: number;
++  pitch: number;
++  flags: number;
++  health: number;
++  armor: number;
++  helmet: boolean;
++  activeSlot: number;
++  weaponId: string;
++  ammo: number;
++  reserve: number;
++  zoomLevel: number;
++}
++
++export interface ProjectileState {
++  id: number;
++  kind: string;
++  pos: Vec3;
++  vel: Vec3;
++  owner: number;
++  startTick: number;
++  endTick: number;
++  radius: number;
++  grounded: boolean;
++  resting: boolean;
++}
++
++export interface SmokeState {
++  id: number;
++  pos: Vec3;
++  radius: number;
++  owner: number;
++  startTick: number;
++  endTick: number;
++}
++
++export interface FireState {
++  id: number;
++  kind: string;
++  pos: Vec3;
++  radius: number;
++  owner: number;
++  startTick: number;
++  endTick: number;
++  nextDamageTick: number;
++}
++
++export interface BombState {
++  carrier: number;
++  planted: boolean;
++  pos: Vec3;
++  plantTick: number;
++  explodeTick: number;
++  defuser: number;
++  defuseEndTick: number;
++  plantProgress: number;
++  defuseProgress: number;
++}
++
++export interface Event {
++  type: EventType;
++  actor: number;
++  target: number;
++  pos: Vec3;
++  pos2: Vec3;
++  weapon: string;
++  value: number;
++  flags: number;
++  dir: Vec3;
++  group: HitGroup;
++  radius: number;
++}
++
++export interface Snapshot {
++  tick: number;
++  ackSeq: number;
++  self: number;
++  phase: Phase;
++  phaseEndsAt: number;
++  round: number;
++  scoreRaiders: number;
++  scoreWardens: number;
++  firstTo: number;
++  you: PlayerPrivate;
++  players: PlayerState[];
++  projectiles: ProjectileState[];
++  smokes: SmokeState[];
++  fires: FireState[];
++  bomb: BombState;
++  spotted: number[];
++  events: Event[];
++}
++
++export interface LobbyPlayer {
++  id: number;
++  name: string;
++  team: Team;
++  ready: boolean;
++  connected: boolean;
++}
++
++export interface LobbyState {
++  type: 'lobby';
++  host: number;
++  firstTo: number;
++  phase: Phase;
++  round: number;
++  scoreRaiders: number;
++  scoreWardens: number;
++  players: LobbyPlayer[];
++}
++
++export interface Welcome {
++  type: 'welcome';
++  playerId: number;
++  protocol: number;
++  tickRate: number;
++  host: boolean;
++}
++
++export interface Notice {
++  type: 'notice';
++  code: string;
++  message: string;
++}
++
++export const PROTOCOL_VERSION = 1;
++export const INPUT_SIZE = 24;
++export const SNAPSHOT_MAGIC = 'WSS1';
++export const SNAPSHOT_VERSION = 1;
++
++/** PlayerState.flags bits. */
++export const PLAYER_FLAG_ALIVE = 1 << 0;
++export const PLAYER_FLAG_ON_GROUND = 1 << 1;
++export const PLAYER_FLAG_DUCKING = 1 << 2;
++export const PLAYER_FLAG_SCOPED = 1 << 3;
++export const PLAYER_FLAG_SILENCED = 1 << 4;
++
++/** Input button bits. */
++export const BTN_JUMP = 1 << 0;
++export const BTN_DUCK = 1 << 1;
++export const BTN_WALK = 1 << 2;
++export const BTN_FIRE = 1 << 3;
++export const BTN_ALT = 1 << 4;
++export const BTN_RELOAD = 1 << 5;
++export const BTN_USE = 1 << 6;
++export const BTN_CYCLE_GRENADE = 1 << 7;
++export const BTN_LAST_WEAPON = 1 << 8;
++export const BTN_DROP = 1 << 9;
++
++const PHASES: Phase[] = ['lobby', 'freeze', 'live', 'round-end', 'halftime', 'match-end'];
++
++const EVENT_TYPES: EventType[] = [
++  'shot',
++  'impact',
++  'dry-fire',
++  'reload-start',
++  'reload-end',
++  'switch',
++  'zoom',
++  'hit-confirm',
++  'damage',
++  'kill',
++  'footstep',
++  'landed',
++  'jumped',
++  'grenade-thrown',
++  'grenade-bounce',
++  'explosion',
++  'flash',
++  'smoke-bloom',
++  'smoke-end',
++  'fire-start',
++  'fire-end',
++  'plant-start',
++  'planted',
++  'defuse-start',
++  'defused',
++  'bomb-pickup',
++  'bomb-drop',
++  'round-start',
++  'round-end',
++  'match-end',
++  'buy',
++  'sell',
++  'pickup',
++  'drop',
++];
++
++const HIT_GROUPS: HitGroup[] = ['chest', 'head', 'stomach', 'legs'];
++
++export function encodeInput(i: InputFrame): ArrayBuffer {
++  const buf = new ArrayBuffer(INPUT_SIZE);
++  const view = new DataView(buf);
++  view.setUint32(0, i.seq >>> 0, true);
++  view.setUint32(4, i.tick >>> 0, true);
++  view.setUint32(8, i.buttons >>> 0, true);
++  view.setFloat32(12, i.yaw, true);
++  view.setFloat32(16, i.pitch, true);
++  view.setInt8(20, i.forward);
++  view.setInt8(21, i.side);
++  view.setUint8(22, i.slot & 0xff);
++  view.setUint8(23, 0);
++  return buf;
++}
++
++const decoder = new TextDecoder('utf-8');
++
++class Reader {
++  private readonly view: DataView;
++  private readonly bytes: Uint8Array;
++  private off = 0;
++
++  constructor(buf: ArrayBuffer) {
++    this.view = new DataView(buf);
++    this.bytes = new Uint8Array(buf);
++  }
++
++  get offset(): number {
++    return this.off;
++  }
++
++  get length(): number {
++    return this.bytes.byteLength;
++  }
++
++  private need(n: number, what: string): void {
++    if (this.off + n > this.bytes.byteLength) {
++      throw new Error(`snapshot: truncated frame while reading ${what} at byte ${this.off}`);
++    }
++  }
++
++  u8(what: string): number {
++    this.need(1, what);
++    return this.view.getUint8(this.off++);
++  }
++
++  u16(what: string): number {
++    this.need(2, what);
++    const v = this.view.getUint16(this.off, true);
++    this.off += 2;
++    return v;
++  }
++
++  u32(what: string): number {
++    this.need(4, what);
++    const v = this.view.getUint32(this.off, true);
++    this.off += 4;
++    return v;
++  }
++
++  i32(what: string): number {
++    this.need(4, what);
++    const v = this.view.getInt32(this.off, true);
++    this.off += 4;
++    return v;
++  }
++
++  f32(what: string): number {
++    this.need(4, what);
++    const v = this.view.getFloat32(this.off, true);
++    this.off += 4;
++    return v;
++  }
++
++  f64(what: string): number {
++    this.need(8, what);
++    const v = this.view.getFloat64(this.off, true);
++    this.off += 8;
++    return v;
++  }
++
++  bool(what: string): boolean {
++    return this.u8(what) !== 0;
++  }
++
++  str(what: string): string {
++    const n = this.u16(`${what}.len`);
++    this.need(n, what);
++    const s = decoder.decode(this.bytes.subarray(this.off, this.off + n));
++    this.off += n;
++    return s;
++  }
++
++  vec3(what: string): Vec3 {
++    return { x: this.f32(`${what}.x`), y: this.f32(`${what}.y`), z: this.f32(`${what}.z`) };
++  }
++}
++
++function readEvent(r: Reader): Event {
++  const id = r.u8('event.type');
++  const type = EVENT_TYPES[id] ?? ('unknown' as EventType);
++  const mask = r.u16('event.mask');
++  const e: Event = {
++    type,
++    actor: 0,
++    target: 0,
++    pos: { x: 0, y: 0, z: 0 },
++    pos2: { x: 0, y: 0, z: 0 },
++    weapon: '',
++    value: 0,
++    flags: 0,
++    dir: { x: 0, y: 0, z: 0 },
++    group: 'chest',
++    radius: 0,
++  };
++  if (mask & 0x0001) e.actor = r.u32('event.actor');
++  if (mask & 0x0002) e.target = r.u32('event.target');
++  if (mask & 0x0004) e.pos = r.vec3('event.pos');
++  if (mask & 0x0008) e.pos2 = r.vec3('event.pos2');
++  if (mask & 0x0010) e.weapon = r.str('event.weapon');
++  if (mask & 0x0020) e.value = r.i32('event.value');
++  if (mask & 0x0040) e.flags = r.u8('event.flags');
++  if (mask & 0x0080) e.dir = r.vec3('event.dir');
++  if (mask & 0x0100) e.group = HIT_GROUPS[r.u8('event.group')] ?? 'chest';
++  if (mask & 0x0200) e.radius = r.f32('event.radius');
++  return e;
++}
++
++function readPlayer(r: Reader): PlayerState {
++  return {
++    id: r.u32('player.id'),
++    team: r.u8('player.team') === 2 ? 'wardens' : 'raiders',
++    pos: r.vec3('player.pos'),
++    vel: r.vec3('player.vel'),
++    onGround: r.bool('player.onGround'),
++    duckFrac: r.f32('player.duckFrac'),
++    stamina: r.f32('player.stamina'),
++    yaw: r.f32('player.yaw'),
++    pitch: r.f32('player.pitch'),
++    flags: r.u8('player.flags'),
++    health: r.u16('player.health'),
++    armor: r.u16('player.armor'),
++    helmet: r.bool('player.helmet'),
++    activeSlot: r.u8('player.activeSlot'),
++    weaponId: r.str('player.weaponId'),
++    ammo: r.u16('player.ammo'),
++    reserve: r.u16('player.reserve'),
++    zoomLevel: r.u8('player.zoomLevel'),
++  };
++}
++
++export function decodeSnapshot(buf: ArrayBuffer): Snapshot {
++  const r = new Reader(buf);
++  if (r.length < 5) throw new Error(`snapshot: truncated frame (${r.length} bytes, need at least 5)`);
++  if (r.u8('magic0') !== 0x57 || r.u8('magic1') !== 0x53 || r.u8('magic2') !== 0x53 || r.u8('magic3') !== 0x31) {
++    throw new Error('snapshot: bad magic (want WSS1)');
++  }
++  const version = r.u8('version');
++  if (version !== SNAPSHOT_VERSION) {
++    throw new Error(`snapshot: unsupported version ${version} (want ${SNAPSHOT_VERSION})`);
++  }
++
++  const tick = r.u32('tick');
++  const ackSeq = r.u32('ackSeq');
++  const self = r.u32('self');
++  const phaseId = r.u8('phase');
++  const phase = PHASES[phaseId];
++  if (!phase) throw new Error(`snapshot: unknown phase ${phaseId}`);
++  const phaseEndsAt = r.f64('phaseEndsAt');
++  const round = r.u16('round');
++  const scoreRaiders = r.u16('scoreRaiders');
++  const scoreWardens = r.u16('scoreWardens');
++  const firstTo = r.u8('firstTo');
++
++  const you: PlayerPrivate = {
++    money: r.i32('you.money'),
++    primary: r.str('you.primary'),
++    secondary: r.str('you.secondary'),
++    grenades: [r.u8('you.grenades[0]'), r.u8('you.grenades[1]'), r.u8('you.grenades[2]'), r.u8('you.grenades[3]'), r.u8('you.grenades[4]')],
++    hasBomb: r.bool('you.hasBomb'),
++    defuseKit: r.bool('you.defuseKit'),
++    ownedSlots: r.u8('you.ownedSlots'),
++  };
++
++  const playerCount = r.u8('players.count');
++  const players: PlayerState[] = [];
++  for (let i = 0; i < playerCount; i++) players.push(readPlayer(r));
++
++  const projectileCount = r.u16('projectiles.count');
++  const projectiles: ProjectileState[] = [];
++  for (let i = 0; i < projectileCount; i++) {
++    projectiles.push({
++      id: r.u32('projectile.id'),
++      kind: r.str('projectile.kind'),
++      pos: r.vec3('projectile.pos'),
++      vel: r.vec3('projectile.vel'),
++      owner: r.u32('projectile.owner'),
++      startTick: r.u32('projectile.startTick'),
++      endTick: r.u32('projectile.endTick'),
++      radius: r.f32('projectile.radius'),
++      grounded: r.bool('projectile.grounded'),
++      resting: r.bool('projectile.resting'),
++    });
++  }
++
++  const smokeCount = r.u16('smokes.count');
++  const smokes: SmokeState[] = [];
++  for (let i = 0; i < smokeCount; i++) {
++    smokes.push({
++      id: r.u32('smoke.id'),
++      pos: r.vec3('smoke.pos'),
++      radius: r.f32('smoke.radius'),
++      owner: r.u32('smoke.owner'),
++      startTick: r.u32('smoke.startTick'),
++      endTick: r.u32('smoke.endTick'),
++    });
++  }
++
++  const fireCount = r.u16('fires.count');
++  const fires: FireState[] = [];
++  for (let i = 0; i < fireCount; i++) {
++    fires.push({
++      id: r.u32('fire.id'),
++      kind: r.str('fire.kind'),
++      pos: r.vec3('fire.pos'),
++      radius: r.f32('fire.radius'),
++      owner: r.u32('fire.owner'),
++      startTick: r.u32('fire.startTick'),
++      endTick: r.u32('fire.endTick'),
++      nextDamageTick: r.u32('fire.nextDamageTick'),
++    });
++  }
++
++  const bomb: BombState = {
++    carrier: r.u32('bomb.carrier'),
++    planted: r.bool('bomb.planted'),
++    pos: r.vec3('bomb.pos'),
++    plantTick: r.u32('bomb.plantTick'),
++    explodeTick: r.u32('bomb.explodeTick'),
++    defuser: r.u32('bomb.defuser'),
++    defuseEndTick: r.u32('bomb.defuseEndTick'),
++    plantProgress: r.f32('bomb.plantProgress'),
++    defuseProgress: r.f32('bomb.defuseProgress'),
++  };
++
++  const spottedCount = r.u8('spotted.count');
++  const spotted: number[] = [];
++  for (let i = 0; i < spottedCount; i++) spotted.push(r.u32('spotted.id'));
++
++  const eventCount = r.u16('events.count');
++  const events: Event[] = [];
++  for (let i = 0; i < eventCount; i++) events.push(readEvent(r));
++
++  if (r.offset !== r.length) {
++    throw new Error(`snapshot: trailing bytes (${r.length - r.offset} extra at byte ${r.offset})`);
++  }
++
++  return {
++    tick,
++    ackSeq,
++    self,
++    phase,
++    phaseEndsAt,
++    round,
++    scoreRaiders,
++    scoreWardens,
++    firstTo,
++    you,
++    players,
++    projectiles,
++    smokes,
++    fires,
++    bomb,
++    spotted,
++    events,
++  };
++}
++
++export function decodeJSON<T>(data: string): T {
++  try {
++    return JSON.parse(data) as T;
++  } catch (err) {
++    throw new Error(`invalid JSON message: ${(err as Error).message}`);
++  }
++}
+diff --git a/client/src/styles.css b/client/src/styles.css
+index 8ebedd9..d61dc50 100644
+--- a/client/src/styles.css
++++ b/client/src/styles.css
+@@ -1,11 +1,559 @@
++:root {
++  --bg: #0f151d;
++  --bg-panel: #151e29;
++  --bg-raised: #1c2836;
++  --line: #2a394b;
++  --ink: #e8eef5;
++  --ink-dim: #93a4b8;
++  --sand: #d9b36c;
++  --teal: #3fb8b0;
++  --raider: #f0a83c;
++  --raider-soft: rgba(240, 168, 60, 0.14);
++  --warden: #5fb0f0;
++  --warden-soft: rgba(95, 176, 240, 0.14);
++  --danger: #f07178;
++  --heading: 'Bahnschrift SemiCondensed', 'Arial Narrow', 'Roboto Condensed', 'Segoe UI', system-ui, sans-serif;
++  --body: 'Segoe UI', system-ui, -apple-system, sans-serif;
++}
++
+ html,
+ body,
+ #app {
+   margin: 0;
+   width: 100%;
+   height: 100%;
+   overflow: hidden;
+   background: #4a505c;
+   color: #e5e7eb;
+   font-family: system-ui, sans-serif;
+ }
++
++#lobby[hidden],
++#match-placeholder[hidden] {
++  display: none !important;
++}
++
++/* ---- lobby / menu overlay ---- */
++
++#lobby {
++  position: absolute;
++  inset: 0;
++  box-sizing: border-box;
++  overflow-y: auto;
++  display: flex;
++  flex-direction: column;
++  gap: clamp(14px, 2.2vh, 26px);
++  padding: clamp(16px, 2.6vw, 40px);
++  background:
++    radial-gradient(1100px 520px at 12% -10%, rgba(63, 184, 176, 0.13), transparent 62%),
++    radial-gradient(900px 520px at 96% 0%, rgba(217, 179, 108, 0.12), transparent 58%),
++    linear-gradient(180deg, #111a24 0%, var(--bg) 55%, #0b1017 100%);
++  color: var(--ink);
++  font-family: var(--body);
++}
++
++.lobby-header {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: flex-end;
++  justify-content: space-between;
++  gap: 16px 28px;
++  border-bottom: 1px solid var(--line);
++  padding-bottom: clamp(12px, 1.8vh, 20px);
++}
++
++.lobby-kicker {
++  margin: 0 0 4px;
++  font-family: var(--heading);
++  font-size: 12px;
++  font-weight: 600;
++  letter-spacing: 0.22em;
++  text-transform: uppercase;
++  color: var(--teal);
++}
++
++.lobby-title {
++  margin: 0;
++  font-family: var(--heading);
++  font-size: clamp(40px, 6vw, 76px);
++  font-stretch: condensed;
++  font-weight: 700;
++  line-height: 0.92;
++  letter-spacing: 0.06em;
++  text-transform: uppercase;
++  color: var(--sand);
++  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.45);
++}
++
++.lobby-sub {
++  margin: 6px 0 0;
++  font-family: var(--heading);
++  font-size: 14px;
++  letter-spacing: 0.16em;
++  text-transform: uppercase;
++  color: var(--ink-dim);
++}
++
++.connect-form {
++  display: flex;
++  flex-direction: column;
++  gap: 6px;
++  min-width: min(100%, 320px);
++}
++
++.field-label {
++  font-family: var(--heading);
++  font-size: 12px;
++  font-weight: 600;
++  letter-spacing: 0.18em;
++  text-transform: uppercase;
++  color: var(--ink-dim);
++}
++
++.connect-row {
++  display: flex;
++  gap: 8px;
++}
++
++#player-name {
++  flex: 1 1 auto;
++  min-width: 0;
++  padding: 10px 12px;
++  border: 1px solid var(--line);
++  border-radius: 4px;
++  background: var(--bg-raised);
++  color: var(--ink);
++  font: 600 16px/1.2 var(--body);
++}
++
++#player-name::placeholder {
++  color: #6f8196;
++  font-weight: 400;
++}
++
++#player-name:focus-visible,
++#first-to:focus-visible,
++.btn:focus-visible {
++  outline: 2px solid var(--teal);
++  outline-offset: 2px;
++}
++
++.btn {
++  padding: 10px 16px;
++  border: 1px solid var(--line);
++  border-radius: 4px;
++  background: var(--bg-raised);
++  color: var(--ink);
++  font-family: var(--heading);
++  font-size: 15px;
++  font-weight: 700;
++  letter-spacing: 0.1em;
++  text-transform: uppercase;
++  cursor: pointer;
++  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
++}
++
++.btn:hover:not(:disabled) {
++  border-color: var(--teal);
++}
++
++.btn:active:not(:disabled) {
++  transform: translateY(1px);
++}
++
++.btn:disabled {
++  opacity: 0.45;
++  cursor: not-allowed;
++}
++
++.btn-primary {
++  border-color: var(--sand);
++  background: var(--sand);
++  color: #101820;
++  white-space: nowrap;
++}
++
++.btn-primary:hover:not(:disabled) {
++  border-color: #f0cf8e;
++  background: #e6c583;
++}
++
++.lobby-main {
++  display: grid;
++  grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
++  gap: 16px;
++  align-items: start;
++}
++
++.keybinds-panel {
++  grid-column: 1 / -1;
++}
++
++@media (min-width: 1280px) {
++  .lobby-main {
++    grid-template-columns: minmax(250px, 310px) minmax(0, 1fr) minmax(230px, 290px);
++  }
++
++  .keybinds-panel {
++    grid-column: auto;
++  }
++}
++
++@media (max-width: 1023px) {
++  .lobby-main {
++    grid-template-columns: minmax(0, 1fr);
++  }
++}
++
++.panel {
++  min-width: 0;
++  box-sizing: border-box;
++  padding: 16px 18px;
++  border: 1px solid var(--line);
++  border-radius: 6px;
++  background: linear-gradient(180deg, rgba(28, 40, 54, 0.72), rgba(21, 30, 41, 0.88));
++  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
++}
++
++.panel h2 {
++  margin: 0 0 12px;
++  font-family: var(--heading);
++  font-size: 15px;
++  font-weight: 700;
++  letter-spacing: 0.18em;
++  text-transform: uppercase;
++  color: var(--sand);
++}
++
++.panel-head {
++  display: flex;
++  align-items: baseline;
++  justify-content: space-between;
++  gap: 12px;
++  margin-bottom: 12px;
++}
++
++.panel-head h2 {
++  margin: 0;
++}
++
++.count {
++  font-family: var(--heading);
++  font-size: 13px;
++  letter-spacing: 0.14em;
++  color: var(--ink-dim);
++}
++
++/* ---- teams and controls ---- */
++
++.team-buttons {
++  display: grid;
++  grid-template-columns: repeat(2, minmax(0, 1fr));
++  gap: 10px;
++}
++
++.team-btn {
++  display: grid;
++  grid-template-columns: 1fr auto;
++  grid-template-areas:
++    'name count'
++    'role count';
++  align-items: center;
++  gap: 0 8px;
++  padding: 10px 12px;
++  text-align: left;
++  border-width: 1px 1px 1px 4px;
++}
++
++.team-btn .team-name {
++  grid-area: name;
++  font-size: 17px;
++  letter-spacing: 0.08em;
++}
++
++.team-btn .team-role {
++  grid-area: role;
++  font-family: var(--body);
++  font-size: 11px;
++  font-weight: 400;
++  letter-spacing: 0.08em;
++  text-transform: uppercase;
++  opacity: 0.75;
++}
++
++.team-btn .team-count {
++  grid-area: count;
++  font-family: var(--heading);
++  font-size: 16px;
++  letter-spacing: 0.06em;
++}
++
++.team-btn.team-raiders {
++  border-left-color: var(--raider);
++  color: var(--raider);
++}
++
++.team-btn.team-wardens {
++  border-left-color: var(--warden);
++  color: var(--warden);
++}
++
++.team-btn:hover:not(:disabled) {
++  border-color: var(--line);
++}
++
++.team-btn.team-raiders:hover:not(:disabled),
++.team-btn.team-raiders.is-selected {
++  background: var(--raider-soft);
++  border-color: var(--raider);
++}
++
++.team-btn.team-wardens:hover:not(:disabled),
++.team-btn.team-wardens.is-selected {
++  background: var(--warden-soft);
++  border-color: var(--warden);
++}
++
++.team-btn.is-full:not(.is-selected) {
++  opacity: 0.55;
++}
++
++.lobby-controls {
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++  margin-top: 14px;
++}
++
++.btn-ready {
++  width: 100%;
++  padding: 12px 16px;
++  border-color: var(--teal);
++  color: var(--teal);
++}
++
++.btn-ready:hover:not(:disabled) {
++  background: rgba(63, 184, 176, 0.12);
++}
++
++.btn-ready.is-ready {
++  background: var(--teal);
++  color: #08181a;
++}
++
++.first-to-box {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: 8px 10px;
++}
++
++#first-to {
++  min-width: 74px;
++  padding: 7px 10px;
++  border: 1px solid var(--line);
++  border-radius: 4px;
++  background: var(--bg-raised);
++  color: var(--ink);
++  font: 700 15px/1.2 var(--heading);
++  letter-spacing: 0.06em;
++}
++
++#first-to:disabled {
++  opacity: 0.6;
++}
++
++.host-note {
++  font-size: 12px;
++  color: var(--ink-dim);
++}
++
++.lobby-status {
++  min-height: 1.4em;
++  margin: 12px 0 0;
++  font-size: 14px;
++  line-height: 1.4;
++  color: var(--ink-dim);
++  overflow-wrap: anywhere;
++}
++
++.lobby-status.is-notice {
++  color: var(--teal);
++}
++
++.lobby-status.is-error {
++  color: var(--danger);
++  font-weight: 600;
++}
++
++/* ---- roster ---- */
++
++.player-grid {
++  display: grid;
++  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
++  gap: 10px;
++}
++
++.roster-empty {
++  grid-column: 1 / -1;
++  margin: 4px 0;
++  color: var(--ink-dim);
++  font-size: 14px;
++}
++
++.player-card {
++  display: grid;
++  grid-template-columns: auto minmax(0, 1fr);
++  align-items: center;
++  gap: 6px 10px;
++  padding: 10px 12px;
++  border: 1px solid var(--line);
++  border-left: 4px solid var(--line);
++  border-radius: 4px;
++  background: var(--bg-raised);
++}
++
++.player-card.team-raiders {
++  border-left-color: var(--raider);
++}
++
++.player-card.team-wardens {
++  border-left-color: var(--warden);
++}
++
++.team-tag {
++  padding: 2px 7px;
++  border-radius: 3px;
++  font-family: var(--heading);
++  font-size: 11px;
++  font-weight: 700;
++  letter-spacing: 0.12em;
++  text-transform: uppercase;
++}
++
++.player-card.team-raiders .team-tag {
++  background: var(--raider-soft);
++  color: var(--raider);
++}
++
++.player-card.team-wardens .team-tag {
++  background: var(--warden-soft);
++  color: var(--warden);
++}
++
++.player-name {
++  min-width: 0;
++  overflow-wrap: anywhere;
++  font-size: 15px;
++  font-weight: 600;
++  color: var(--ink);
++}
++
++.player-badges {
++  grid-column: 1 / -1;
++  display: flex;
++  flex-wrap: wrap;
++  gap: 5px;
++  min-height: 18px;
++}
++
++.player-badges:empty {
++  display: none;
++}
++
++.badge {
++  padding: 1px 6px;
++  border-radius: 3px;
++  background: rgba(147, 164, 184, 0.16);
++  color: var(--ink-dim);
++  font-family: var(--heading);
++  font-size: 11px;
++  font-weight: 600;
++  letter-spacing: 0.1em;
++  text-transform: uppercase;
++}
++
++.badge-host {
++  background: rgba(217, 179, 108, 0.18);
++  color: var(--sand);
++}
++
++.badge-ready {
++  background: rgba(63, 184, 176, 0.18);
++  color: var(--teal);
++}
++
++.badge-offline {
++  background: rgba(240, 113, 120, 0.16);
++  color: var(--danger);
++}
++
++/* ---- keybinds ---- */
++
++.keybinds {
++  display: grid;
++  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
++  gap: 2px 20px;
++  margin: 0;
++}
++
++.keybinds div {
++  display: flex;
++  align-items: baseline;
++  justify-content: space-between;
++  gap: 12px;
++  padding: 5px 0;
++  border-bottom: 1px dashed rgba(42, 57, 75, 0.8);
++}
++
++.keybinds dt {
++  color: var(--ink);
++  font-size: 13px;
++  white-space: nowrap;
++}
++
++.keybinds dd {
++  margin: 0;
++  color: var(--ink-dim);
++  font-size: 13px;
++  text-align: right;
++}
++
++kbd {
++  display: inline-block;
++  min-width: 18px;
++  padding: 1px 5px;
++  border: 1px solid var(--line);
++  border-bottom-width: 2px;
++  border-radius: 3px;
++  background: var(--bg-raised);
++  color: var(--sand);
++  font: 700 11px/1.4 var(--heading);
++  letter-spacing: 0.06em;
++  text-align: center;
++}
++
++/* ---- match placeholder (until Task 13 builds the scene) ---- */
++
++#match-placeholder {
++  position: absolute;
++  inset: 0;
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  padding: 24px;
++  background:
++    radial-gradient(900px 480px at 50% 38%, rgba(63, 184, 176, 0.14), transparent 66%),
++    linear-gradient(180deg, #111a24 0%, var(--bg) 60%, #0b1017 100%);
++}
++
++#match-placeholder p {
++  margin: 0;
++  font-family: var(--heading);
++  font-size: clamp(22px, 3.4vw, 40px);
++  font-weight: 700;
++  letter-spacing: 0.18em;
++  text-transform: uppercase;
++  color: var(--sand);
++  text-align: center;
++}
+diff --git a/client/src/ui/lobby.ts b/client/src/ui/lobby.ts
+new file mode 100644
+index 0000000..7924140
+--- /dev/null
++++ b/client/src/ui/lobby.ts
+@@ -0,0 +1,276 @@
++import type { LobbyState, Notice, Phase, Team, Welcome } from '../net/protocol';
++
++export interface LobbyHandlers {
++  onConnect(name: string): void;
++  onTeam(team: Team): void;
++  onReady(ready: boolean): void;
++  onFirstTo(firstTo: 5 | 8 | 13): void;
++}
++
++const NAME_KEY = 'webstrike.name';
++const MAX_TEAM = 5;
++const NOTICE_MS = 4000;
++const DEFAULT_NAME = 'Player';
++
++function requireEl<T extends HTMLElement>(root: ParentNode, selector: string): T {
++  const el = root.querySelector<T>(selector);
++  if (!el) throw new Error(`lobby: missing element ${selector}`);
++  return el;
++}
++
++function loadName(): string {
++  try {
++    return window.localStorage.getItem(NAME_KEY) ?? '';
++  } catch {
++    return '';
++  }
++}
++
++function saveName(name: string): void {
++  try {
++    window.localStorage.setItem(NAME_KEY, name);
++  } catch {
++    // Private mode or disabled storage: the name still works for this session.
++  }
++}
++
++/**
++ * Owns the lobby/menu overlay DOM (markup lives in index.html). Player names
++ * are only ever written with textContent; nothing from the wire reaches innerHTML.
++ */
++export class LobbyView {
++  private readonly handlers: LobbyHandlers;
++  private readonly lobbyEl: HTMLElement;
++  private readonly placeholderEl: HTMLElement;
++  private readonly formEl: HTMLFormElement;
++  private readonly nameEl: HTMLInputElement;
++  private readonly connectEl: HTMLButtonElement;
++  private readonly readyEl: HTMLButtonElement;
++  private readonly teamEls: Record<Team, HTMLButtonElement>;
++  private readonly teamCountEls: Record<Team, HTMLElement>;
++  private readonly countEl: HTMLElement;
++  private readonly playersEl: HTMLElement;
++  private readonly firstToEl: HTMLSelectElement;
++  private readonly firstToLabelEl: HTMLElement | null;
++  private readonly hostNoteEl: HTMLElement | null;
++  private readonly statusEl: HTMLElement;
++
++  private connected = false;
++  private myId: number | null = null;
++  private lobby: LobbyState | null = null;
++  private phase: Phase = 'lobby';
++  private ready = false;
++  private statusTimer: number | undefined;
++
++  constructor(root: ParentNode, handlers: LobbyHandlers) {
++    this.handlers = handlers;
++    this.lobbyEl = requireEl(root, '#lobby');
++    this.placeholderEl = requireEl(root, '#match-placeholder');
++    this.formEl = requireEl<HTMLFormElement>(root, '#connect-form');
++    this.nameEl = requireEl<HTMLInputElement>(root, '#player-name');
++    this.connectEl = requireEl<HTMLButtonElement>(root, '#connect-btn');
++    this.readyEl = requireEl<HTMLButtonElement>(root, '#ready-btn');
++    this.teamEls = {
++      raiders: requireEl<HTMLButtonElement>(root, '[data-team="raiders"]'),
++      wardens: requireEl<HTMLButtonElement>(root, '[data-team="wardens"]'),
++    };
++    this.teamCountEls = {
++      raiders: requireEl(root, '#team-count-raiders'),
++      wardens: requireEl(root, '#team-count-wardens'),
++    };
++    this.countEl = requireEl(root, '#lobby-count');
++    this.playersEl = requireEl(root, '#lobby-players');
++    this.firstToEl = requireEl<HTMLSelectElement>(root, '#first-to');
++    this.firstToLabelEl = root.querySelector<HTMLElement>('#lobby-first-to-label');
++    this.hostNoteEl = root.querySelector<HTMLElement>('#host-note');
++    this.statusEl = requireEl(root, '#lobby-status');
++
++    this.nameEl.value = loadName();
++
++    this.formEl.addEventListener('submit', (ev) => {
++      ev.preventDefault();
++      if (this.connected) return;
++      const name = this.nameEl.value.trim() || DEFAULT_NAME;
++      this.nameEl.value = name;
++      saveName(name);
++      this.handlers.onConnect(name);
++    });
++    for (const team of ['raiders', 'wardens'] as const) {
++      this.teamEls[team].addEventListener('click', () => {
++        if (this.connected && !this.teamEls[team].disabled) this.handlers.onTeam(team);
++      });
++    }
++    this.readyEl.addEventListener('click', () => {
++      if (this.connected && !this.readyEl.disabled) this.handlers.onReady(!this.ready);
++    });
++    this.firstToEl.addEventListener('change', () => {
++      const value = Number(this.firstToEl.value);
++      if (this.connected && !this.firstToEl.disabled && (value === 5 || value === 8 || value === 13)) {
++        this.handlers.onFirstTo(value);
++      }
++    });
++
++    this.render();
++  }
++
++  get playerName(): string {
++    return this.nameEl.value.trim() || DEFAULT_NAME;
++  }
++
++  /** Socket opened; hello sent, waiting for welcome. */
++  setConnecting(): void {
++    this.connectEl.disabled = true;
++    this.connectEl.textContent = 'Connecting…';
++    this.nameEl.disabled = true;
++    this.setStatus('info', 'Connecting…');
++  }
++
++  setConnected(welcome: Welcome): void {
++    this.connected = true;
++    this.myId = welcome.playerId;
++    this.connectEl.disabled = true;
++    this.connectEl.textContent = 'Connected';
++    this.nameEl.disabled = true;
++    this.setStatus('info', '');
++    this.render();
++  }
++
++  setLobby(lobby: LobbyState): void {
++    this.lobby = lobby;
++    this.phase = lobby.phase;
++    const self = this.myId === null ? undefined : lobby.players.find((p) => p.id === this.myId);
++    this.ready = self?.ready ?? false;
++    this.render();
++  }
++
++  showNotice(notice: Notice): void {
++    this.setStatus('notice', notice.message || notice.code, NOTICE_MS);
++  }
++
++  showError(text: string): void {
++    this.setStatus('error', text);
++  }
++
++  /** Connection closed: no reconnect in v1, so the overlay becomes read-only. */
++  showDisconnected(reason: string): void {
++    this.connected = false;
++    this.ready = false;
++    this.lobbyEl.hidden = false;
++    this.placeholderEl.hidden = true;
++    this.connectEl.disabled = true;
++    this.connectEl.textContent = 'Disconnected';
++    this.nameEl.disabled = true;
++    this.setStatus('error', reason || 'Disconnected — reload to rejoin');
++    this.render();
++  }
++
++  /** 'lobby' shows the overlay; 'match' hides it and shows the world placeholder. */
++  setOverlay(mode: 'lobby' | 'match'): void {
++    this.lobbyEl.hidden = mode === 'match';
++    this.placeholderEl.hidden = mode !== 'match';
++    if (mode === 'lobby') this.render();
++  }
++
++  private setStatus(kind: 'info' | 'notice' | 'error', text: string, autoHideMs = 0): void {
++    if (this.statusTimer !== undefined) {
++      window.clearTimeout(this.statusTimer);
++      this.statusTimer = undefined;
++    }
++    this.statusEl.textContent = text;
++    this.statusEl.dataset.kind = kind;
++    this.statusEl.classList.toggle('is-error', kind === 'error');
++    this.statusEl.classList.toggle('is-notice', kind === 'notice');
++    if (autoHideMs > 0) {
++      this.statusTimer = window.setTimeout(() => {
++        this.statusEl.textContent = '';
++        this.statusEl.dataset.kind = '';
++        this.statusEl.classList.remove('is-error', 'is-notice');
++        this.statusTimer = undefined;
++      }, autoHideMs);
++    }
++  }
++
++  private render(): void {
++    const players = this.lobby?.players ?? [];
++    const self = this.myId === null ? undefined : players.find((p) => p.id === this.myId);
++    const myTeam = self?.team;
++    const isHost = this.connected && this.myId !== null && this.lobby?.host === this.myId;
++    const counts: Record<Team, number> = { raiders: 0, wardens: 0 };
++    for (const p of players) counts[p.team]++;
++
++    this.lobbyEl.dataset.state = this.connected ? 'connected' : 'menu';
++    this.lobbyEl.dataset.phase = this.phase;
++    this.lobbyEl.dataset.host = String(isHost);
++
++    for (const team of ['raiders', 'wardens'] as const) {
++      const btn = this.teamEls[team];
++      btn.disabled = !this.connected || this.phase !== 'lobby' || myTeam === team || counts[team] >= MAX_TEAM;
++      btn.setAttribute('aria-pressed', String(myTeam === team));
++      btn.classList.toggle('is-selected', myTeam === team);
++      btn.classList.toggle('is-full', counts[team] >= MAX_TEAM);
++      this.teamCountEls[team].textContent = `${counts[team]}/${MAX_TEAM}`;
++    }
++
++    this.countEl.textContent = `${players.length}/10`;
++
++    const canAct = this.connected && this.phase === 'lobby' && this.lobby !== null;
++    this.readyEl.disabled = !canAct;
++    this.readyEl.setAttribute('aria-pressed', String(this.ready));
++    this.readyEl.dataset.ready = String(this.ready);
++    this.readyEl.classList.toggle('is-ready', this.ready);
++    this.readyEl.textContent = this.ready ? 'Ready ✓' : 'Ready';
++
++    const firstTo = this.lobby?.firstTo ?? 8;
++    this.firstToEl.value = String(firstTo);
++    this.firstToEl.disabled = !(canAct && isHost);
++    this.firstToEl.dataset.host = String(isHost);
++    if (this.firstToLabelEl) this.firstToLabelEl.textContent = String(firstTo);
++    if (this.hostNoteEl) {
++      this.hostNoteEl.textContent = isHost ? 'You are host — pick the match length' : 'Host picks the match length';
++    }
++
++    this.renderPlayers(players, this.myId);
++  }
++
++  private renderPlayers(players: LobbyState['players'], myId: number | null): void {
++    const frag = document.createDocumentFragment();
++    if (players.length === 0) {
++      const empty = document.createElement('p');
++      empty.className = 'roster-empty';
++      empty.textContent = 'No players yet — connect to join the lobby.';
++      frag.appendChild(empty);
++    }
++    for (const p of players) {
++      const card = document.createElement('div');
++      card.className = `player-card team-${p.team}`;
++      card.dataset.playerId = String(p.id);
++      card.dataset.playerTeam = p.team;
++
++      const tag = document.createElement('span');
++      tag.className = 'team-tag';
++      tag.textContent = p.team === 'raiders' ? 'Raider' : 'Warden';
++
++      const name = document.createElement('span');
++      name.className = 'player-name';
++      name.textContent = p.name;
++
++      const badges = document.createElement('span');
++      badges.className = 'player-badges';
++      if (p.id === myId) badges.appendChild(badge('you', 'You'));
++      if (p.id === this.lobby?.host) badges.appendChild(badge('host', 'Host'));
++      if (p.ready) badges.appendChild(badge('ready', 'Ready'));
++      if (!p.connected) badges.appendChild(badge('offline', 'Offline'));
++
++      card.append(tag, name, badges);
++      frag.appendChild(card);
++    }
++    this.playersEl.replaceChildren(frag);
++  }
++}
++
++function badge(kind: string, text: string): HTMLSpanElement {
++  const el = document.createElement('span');
++  el.className = `badge badge-${kind}`;
++  el.textContent = text;
++  return el;
++}
+diff --git a/client/tests/lobby.spec.ts b/client/tests/lobby.spec.ts
+new file mode 100644
+index 0000000..c214501
+--- /dev/null
++++ b/client/tests/lobby.spec.ts
+@@ -0,0 +1,88 @@
++import { expect, test, type Page } from '@playwright/test';
++
++declare global {
++  interface Window {
++    __appState?: 'menu' | 'lobby' | 'loading' | 'match' | 'error';
++  }
++}
++
++async function join(page: Page, baseURL: string, name: string): Promise<void> {
++  await page.goto(`${baseURL}/`);
++  await page.locator('#player-name').fill(name);
++  await page.locator('#connect-btn').click();
++  await expect(page.locator('#lobby')).toBeVisible();
++  await expect(page.locator('#lobby-players')).toContainText(name);
++  await page.waitForFunction(() => window.__appState === 'lobby');
++}
++
++test('lobby: join, teams, host first-to setting, ready up into the match placeholder', async ({ browser }, testInfo) => {
++  const baseURL = String(testInfo.project.use.baseURL ?? 'http://127.0.0.1:18080');
++  const viewport = { width: 1280, height: 720 };
++  const ctxA = await browser.newContext({ baseURL, viewport });
++  const ctxB = await browser.newContext({ baseURL, viewport });
++  const a = await ctxA.newPage();
++  const b = await ctxB.newPage();
++
++  const consoleErrors: string[] = [];
++  for (const [label, p] of [
++    ['A', a],
++    ['B', b],
++  ] as const) {
++    p.on('console', (msg) => {
++      if (msg.type() === 'error') consoleErrors.push(`${label}: ${msg.text()}`);
++    });
++    p.on('pageerror', (err) => consoleErrors.push(`${label} pageerror: ${String(err)}`));
++  }
++
++  // A connects first so the server makes A (id 1) host.
++  await join(a, baseURL, 'Alice');
++  await join(b, baseURL, 'Bob');
++
++  await expect(a.locator('#lobby-players .player-card')).toHaveCount(2);
++  await expect(b.locator('#lobby-players .player-card')).toHaveCount(2);
++  await expect(a.locator('#first-to')).toBeEnabled();
++  await expect(b.locator('#first-to')).toBeDisabled();
++
++  // A moves to Wardens, B moves to Raiders; each page shows the other's new team tag.
++  await a.locator('[data-team="wardens"]').click();
++  await expect(a.locator('[data-team="wardens"]')).toHaveAttribute('aria-pressed', 'true');
++  await expect(b.locator('#lobby-players .player-card', { hasText: 'Alice' })).toHaveAttribute(
++    'data-player-team',
++    'wardens',
++  );
++
++  await b.locator('[data-team="raiders"]').click();
++  await expect(b.locator('[data-team="raiders"]')).toHaveAttribute('aria-pressed', 'true');
++  await expect(a.locator('#lobby-players .player-card', { hasText: 'Bob' })).toHaveAttribute(
++    'data-player-team',
++    'raiders',
++  );
++
++  // Host picks first-to 5; the non-host select mirrors the value but stays disabled.
++  await a.locator('#first-to').selectOption('5');
++  await expect(a.locator('#first-to')).toHaveValue('5');
++  await expect(b.locator('#first-to')).toHaveValue('5');
++  await expect(b.locator('#first-to')).toBeDisabled();
++
++  // Both ready up.
++  await a.locator('#ready-btn').click();
++  await expect(a.locator('#ready-btn')).toHaveAttribute('data-ready', 'true');
++  await expect(b.locator('#lobby-players .player-card', { hasText: 'Alice' })).toContainText('Ready');
++  await b.locator('#ready-btn').click();
++
++  // The server flips to freeze and the lobby gives way to the match placeholder.
++  for (const [label, p] of [
++    ['A', a],
++    ['B', b],
++  ] as const) {
++    await expect(p.locator('#lobby'), `${label} lobby hidden`).toBeHidden({ timeout: 8_000 });
++    await p.waitForFunction(() => window.__appState === 'match', undefined, { timeout: 8_000 });
++    await expect(p.locator('#match-placeholder'), `${label} placeholder`).toBeVisible();
++    await expect(p.locator('#match-placeholder')).toContainText('loading world');
++  }
++
++  expect(consoleErrors).toEqual([]);
++
++  await ctxA.close();
++  await ctxB.close();
++});

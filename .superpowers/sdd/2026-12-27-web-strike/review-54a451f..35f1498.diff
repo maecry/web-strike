@@ -1,0 +1,1375 @@
+# Review package: 54a451f..HEAD
+
+## Commits
+commit 35f149895e0e6352bd50f86e35022d8b4c3d9559
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 20:23:34 2026 +0700
+
+    feat: add siesta map data and collision world
+
+## Files changed
+ embed.go                    |   5 +
+ embed_test.go               |  17 +-
+ internal/game/mapdata.go    | 172 +++++++++++++++++++
+ internal/game/math.go       |  51 ++++++
+ internal/game/world.go      | 404 ++++++++++++++++++++++++++++++++++++++++++++
+ internal/game/world_test.go | 381 +++++++++++++++++++++++++++++++++++++++++
+ shared/map/README.md        |  90 ++++++++++
+ shared/map/siesta.json      | 164 ++++++++++++++++++
+ 8 files changed, 1283 insertions(+), 1 deletion(-)
+
+## Diff
+diff --git a/embed.go b/embed.go
+index 0b0b2f8..cb79359 100644
+--- a/embed.go
++++ b/embed.go
+@@ -1,10 +1,15 @@
+ // Package webstrike embeds the built web client and locally generated assets.
+ package webstrike
+ 
+ import "embed"
+ 
+ // Generated holds the built web client and generated assets/data; generated/ is
+ // gitignored output that must exist (at least the .keep placeholders) at build time.
+ //
+ //go:embed all:generated/webroot all:generated/assets all:generated/data
+ var Generated embed.FS
++
++// MapJSON is the embedded siesta map, shared by the server, tests and importer.
++//
++//go:embed shared/map/siesta.json
++var MapJSON []byte
+diff --git a/embed_test.go b/embed_test.go
+index fd7deed..dc4665a 100644
+--- a/embed_test.go
++++ b/embed_test.go
+@@ -1,15 +1,30 @@
+ package webstrike
+ 
+-import "testing"
++import (
++	"encoding/json"
++	"testing"
++)
+ 
+ func TestGeneratedPlaceholdersExist(t *testing.T) {
+ 	for _, name := range []string{
+ 		"generated/webroot/.keep",
+ 		"generated/assets/.keep",
+ 		"generated/data/.keep",
+ 	} {
+ 		if _, err := Generated.ReadFile(name); err != nil {
+ 			t.Errorf("Generated.ReadFile(%q): %v", name, err)
+ 		}
+ 	}
+ }
++
++func TestMapJSONEmbedded(t *testing.T) {
++	var m struct {
++		Name string `json:"name"`
++	}
++	if err := json.Unmarshal(MapJSON, &m); err != nil {
++		t.Fatalf("MapJSON is not valid JSON: %v", err)
++	}
++	if m.Name != "siesta" {
++		t.Errorf("MapJSON name = %q, want siesta", m.Name)
++	}
++}
+diff --git a/internal/game/mapdata.go b/internal/game/mapdata.go
+new file mode 100644
+index 0000000..91d2d67
+--- /dev/null
++++ b/internal/game/mapdata.go
+@@ -0,0 +1,172 @@
++package game
++
++import (
++	"encoding/json"
++	"fmt"
++	"math"
++)
++
++// Solid is a collidable axis-aligned box or a ramp rising along Axis from YMin
++// at the minimum axis edge to YMax at the maximum axis edge.
++type Solid struct {
++	ID         string  `json:"id"`
++	Kind       string  `json:"kind"`
++	Min        Vec3    `json:"min"`
++	Max        Vec3    `json:"max"`
++	Axis       string  `json:"axis"`
++	YMin       float64 `json:"ymin"`
++	YMax       float64 `json:"ymax"`
++	Material   string  `json:"material"`
++	Penetrable bool    `json:"penetrable"`
++	Thickness  float64 `json:"thickness"`
++	Name       string  `json:"name"`
++}
++
++type Spawn struct {
++	Pos Vec3    `json:"pos"`
++	Yaw float64 `json:"yaw"`
++}
++
++type Callout struct {
++	Name string `json:"name"`
++	Rect Rect   `json:"rect"`
++}
++
++type MapData struct {
++	Version   int                `json:"version"`
++	Name      string             `json:"name"`
++	Solids    []Solid            `json:"solids"`
++	Props     []json.RawMessage  `json:"props"`
++	Spawns    map[string][]Spawn `json:"spawns"`
++	Bombsites map[string]Rect    `json:"bombsites"`
++	Buyzones  map[string]Rect    `json:"buyzones"`
++	Callouts  []Callout          `json:"callouts"`
++}
++
++// RequiredCallouts are the HUD callout names every siesta map must define.
++var RequiredCallouts = []string{
++	"Raider Spawn", "Warden Spawn", "Mid Plaza", "A Site", "B Site", "Window",
++	"Catwalk", "Ticket", "Market", "Bazaar", "Rambla", "Long Doors", "Mid Doors", "Center Crates",
++}
++
++func LoadMap(data []byte) (*MapData, error) {
++	var m MapData
++	if err := json.Unmarshal(data, &m); err != nil {
++		return nil, fmt.Errorf("map JSON: %w", err)
++	}
++	return &m, nil
++}
++
++// Validate checks the static map contract. The reachability test in
++// world_test.go is the real connectivity gate; this only catches structural
++// breakage early.
++func (m *MapData) Validate() error {
++	if err := m.validateStatic(); err != nil {
++		return err
++	}
++	w, err := buildWorld(m)
++	if err != nil {
++		return err
++	}
++	return validateSpawns(m, w)
++}
++
++func (m *MapData) validateStatic() error {
++	if m.Version < 1 {
++		return fmt.Errorf("map version = %d, want >= 1", m.Version)
++	}
++	if m.Name == "" {
++		return fmt.Errorf("map name is empty")
++	}
++	for _, key := range []string{"a", "b"} {
++		r, ok := m.Bombsites[key]
++		if !ok {
++			return fmt.Errorf("missing bombsite %q", key)
++		}
++		if !r.valid() {
++			return fmt.Errorf("bombsite %q has invalid rect", key)
++		}
++	}
++	for _, key := range []string{"raiders", "wardens"} {
++		spawns := m.Spawns[key]
++		if len(spawns) < 5 {
++			return fmt.Errorf("spawns[%s] = %d, want >= 5", key, len(spawns))
++		}
++		r, ok := m.Buyzones[key]
++		if !ok || !r.valid() {
++			return fmt.Errorf("buyzone %q missing or invalid", key)
++		}
++	}
++	callouts := map[string]bool{}
++	for i, c := range m.Callouts {
++		if c.Name == "" || !c.Rect.valid() {
++			return fmt.Errorf("callout %d is invalid", i)
++		}
++		callouts[c.Name] = true
++	}
++	for _, name := range RequiredCallouts {
++		if !callouts[name] {
++			return fmt.Errorf("missing callout %q", name)
++		}
++	}
++	if len(m.Solids) == 0 {
++		return fmt.Errorf("map has no solids")
++	}
++	ids := map[string]bool{}
++	hasRamp := false
++	for i, s := range m.Solids {
++		if s.ID == "" {
++			return fmt.Errorf("solid %d has empty id", i)
++		}
++		if ids[s.ID] {
++			return fmt.Errorf("duplicate solid id %q", s.ID)
++		}
++		ids[s.ID] = true
++		for _, v := range []float64{s.Min.X, s.Min.Y, s.Min.Z, s.Max.X, s.Max.Y, s.Max.Z} {
++			if !finite(v) {
++				return fmt.Errorf("solid %q has non-finite extents", s.ID)
++			}
++		}
++		if s.Min.X >= s.Max.X || s.Min.Z >= s.Max.Z || s.Min.Y >= s.Max.Y {
++			return fmt.Errorf("solid %q has invalid extents", s.ID)
++		}
++		if s.Material == "" {
++			return fmt.Errorf("solid %q has no material", s.ID)
++		}
++		switch s.Kind {
++		case "box":
++		case "ramp":
++			hasRamp = true
++			if s.Axis != "x" && s.Axis != "z" {
++				return fmt.Errorf("ramp %q has invalid axis %q", s.ID, s.Axis)
++			}
++			if !finite(s.YMin) || !finite(s.YMax) || s.YMin == s.YMax {
++				return fmt.Errorf("ramp %q has invalid ymin/ymax %.2f/%.2f", s.ID, s.YMin, s.YMax)
++			}
++			lo, hi := math.Min(math.Abs(s.YMin), math.Abs(s.YMax)), math.Max(math.Abs(s.YMin), math.Abs(s.YMax))
++			if lo > 1e-9 || hi > 64 {
++				return fmt.Errorf("ramp %q must connect grade (0) to an elevated floor <= 64 u", s.ID)
++			}
++		default:
++			return fmt.Errorf("solid %q has invalid kind %q", s.ID, s.Kind)
++		}
++	}
++	if !hasRamp {
++		return fmt.Errorf("map has no ramps for elevated floors")
++	}
++	return nil
++}
++
++func validateSpawns(m *MapData, w *World) error {
++	for _, key := range []string{"raiders", "wardens"} {
++		for i, sp := range m.Spawns[key] {
++			if !finite(sp.Pos.X) || !finite(sp.Pos.Y) || !finite(sp.Pos.Z) || !finite(sp.Yaw) {
++				return fmt.Errorf("spawn %s[%d] is non-finite", key, i)
++			}
++			if w.OverlapHull(sp.Pos, 16, 72) {
++				return fmt.Errorf("spawn %s[%d] at %+v overlaps a solid", key, i, sp.Pos)
++			}
++		}
++	}
++	return nil
++}
+diff --git a/internal/game/math.go b/internal/game/math.go
+new file mode 100644
+index 0000000..e600d57
+--- /dev/null
++++ b/internal/game/math.go
+@@ -0,0 +1,51 @@
++package game
++
++import "math"
++
++// Vec3 is a point or direction in Source/Hammer units (x east, y up, z south).
++type Vec3 struct {
++	X float64 `json:"x"`
++	Y float64 `json:"y"`
++	Z float64 `json:"z"`
++}
++
++func (v Vec3) Add(o Vec3) Vec3    { return Vec3{v.X + o.X, v.Y + o.Y, v.Z + o.Z} }
++func (v Vec3) Sub(o Vec3) Vec3    { return Vec3{v.X - o.X, v.Y - o.Y, v.Z - o.Z} }
++func (v Vec3) Mul(s float64) Vec3 { return Vec3{v.X * s, v.Y * s, v.Z * s} }
++func (v Vec3) Dot(o Vec3) float64 { return v.X*o.X + v.Y*o.Y + v.Z*o.Z }
++
++func (v Vec3) Cross(o Vec3) Vec3 {
++	return Vec3{v.Y*o.Z - v.Z*o.Y, v.Z*o.X - v.X*o.Z, v.X*o.Y - v.Y*o.X}
++}
++
++func (v Vec3) Len() float64   { return math.Sqrt(v.X*v.X + v.Y*v.Y + v.Z*v.Z) }
++func (v Vec3) Len2D() float64 { return math.Hypot(v.X, v.Z) }
++
++func (v Vec3) Normalize() Vec3 {
++	l := v.Len()
++	if l == 0 {
++		return Vec3{}
++	}
++	return v.Mul(1 / l)
++}
++
++func (v Vec3) Distance(o Vec3) float64 { return v.Sub(o).Len() }
++
++// Rect is an axis-aligned XZ rectangle.
++type Rect struct {
++	MinX float64 `json:"minx"`
++	MaxX float64 `json:"maxx"`
++	MinZ float64 `json:"minz"`
++	MaxZ float64 `json:"maxz"`
++}
++
++func (r Rect) Contains(x, z float64) bool {
++	return x >= r.MinX && x <= r.MaxX && z >= r.MinZ && z <= r.MaxZ
++}
++
++func (r Rect) valid() bool {
++	return finite(r.MinX) && finite(r.MaxX) && finite(r.MinZ) && finite(r.MaxZ) &&
++		r.MinX < r.MaxX && r.MinZ < r.MaxZ
++}
++
++func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+diff --git a/internal/game/world.go b/internal/game/world.go
+new file mode 100644
+index 0000000..52ab304
+--- /dev/null
++++ b/internal/game/world.go
+@@ -0,0 +1,404 @@
++package game
++
++import (
++	"fmt"
++	"math"
++)
++
++const (
++	broadphaseCell = 256.0
++	// stepUp is the movement step height: obstacles rising no more than this
++	// above the feet do not block a hull (lets a hull walk onto ramps/plateaus).
++	stepUp = 18.0
++	// rampBase matches the bottom of wall boxes: ramps are solid from here up to their surface.
++	rampBase = -128.0
++	rayEps   = 1e-9
++	insideEp = 1e-6
++)
++
++// RayHit is the nearest positive hit of a ray against the world.
++type RayHit struct {
++	T          float64
++	Point      Vec3
++	Normal     Vec3
++	SolidID    string
++	Penetrable bool
++	Thickness  float64
++	Material   string
++}
++
++// World is the immutable collision view of a validated MapData.
++type World struct {
++	m          *MapData
++	originX    float64
++	originZ    float64
++	cols, rows int
++	cells      [][]int
++}
++
++func cellIndex(v, origin float64, n int) int {
++	i := int(math.Floor((v - origin) / broadphaseCell))
++	if i < 0 {
++		return 0
++	}
++	if i >= n {
++		return n - 1
++	}
++	return i
++}
++
++func NewWorld(m *MapData) (*World, error) {
++	if m == nil {
++		return nil, fmt.Errorf("nil map")
++	}
++	if err := m.validateStatic(); err != nil {
++		return nil, err
++	}
++	w, err := buildWorld(m)
++	if err != nil {
++		return nil, err
++	}
++	if err := validateSpawns(m, w); err != nil {
++		return nil, err
++	}
++	return w, nil
++}
++
++func buildWorld(m *MapData) (*World, error) {
++	minX, minZ := math.Inf(1), math.Inf(1)
++	maxX, maxZ := math.Inf(-1), math.Inf(-1)
++	for _, s := range m.Solids {
++		minX, maxX = math.Min(minX, s.Min.X), math.Max(maxX, s.Max.X)
++		minZ, maxZ = math.Min(minZ, s.Min.Z), math.Max(maxZ, s.Max.Z)
++	}
++	if math.IsInf(minX, 0) {
++		return nil, fmt.Errorf("map has no solids")
++	}
++	w := &World{m: m}
++	w.originX = math.Floor(minX/broadphaseCell) * broadphaseCell
++	w.originZ = math.Floor(minZ/broadphaseCell) * broadphaseCell
++	w.cols = int(math.Ceil((maxX-w.originX)/broadphaseCell)) + 1
++	w.rows = int(math.Ceil((maxZ-w.originZ)/broadphaseCell)) + 1
++	w.cells = make([][]int, w.cols*w.rows)
++	for i, s := range m.Solids {
++		ix0 := int(math.Floor((s.Min.X-w.originX)/broadphaseCell)) - 1
++		ix1 := int(math.Floor((s.Max.X-w.originX)/broadphaseCell)) + 1
++		iz0 := int(math.Floor((s.Min.Z-w.originZ)/broadphaseCell)) - 1
++		iz1 := int(math.Floor((s.Max.Z-w.originZ)/broadphaseCell)) + 1
++		ix0, iz0 = max(ix0, 0), max(iz0, 0)
++		ix1, iz1 = min(ix1, w.cols-1), min(iz1, w.rows-1)
++		for iz := iz0; iz <= iz1; iz++ {
++			for ix := ix0; ix <= ix1; ix++ {
++				k := iz*w.cols + ix
++				w.cells[k] = append(w.cells[k], i)
++			}
++		}
++	}
++	return w, nil
++}
++
++func (w *World) Map() *MapData { return w.m }
++
++func axisVal(v Vec3, axis int) float64 {
++	switch axis {
++	case 0:
++		return v.X
++	case 1:
++		return v.Y
++	default:
++		return v.Z
++	}
++}
++
++func setAxis(v *Vec3, axis int, val float64) {
++	switch axis {
++	case 0:
++		v.X = val
++	case 1:
++		v.Y = val
++	default:
++		v.Z = val
++	}
++}
++
++func rampHeight(s *Solid, x, z float64) float64 {
++	var c, lo, hi float64
++	if s.Axis == "x" {
++		c, lo, hi = x, s.Min.X, s.Max.X
++	} else {
++		c, lo, hi = z, s.Min.Z, s.Max.Z
++	}
++	return s.YMin + (c-lo)/(hi-lo)*(s.YMax-s.YMin)
++}
++
++func (w *World) Raycast(origin, dir Vec3, maxDist float64) (RayHit, bool) {
++	if maxDist <= 0 || dir.Len() == 0 {
++		return RayHit{}, false
++	}
++	dir = dir.Normalize()
++	best := RayHit{T: math.Inf(1)}
++	found := false
++	seen := map[int]bool{}
++	consider := func(idx int) {
++		if seen[idx] {
++			return
++		}
++		seen[idx] = true
++		s := &w.m.Solids[idx]
++		var t float64
++		var n Vec3
++		ok := false
++		if s.Kind == "ramp" {
++			t, n, ok = rayRamp(origin, dir, s, maxDist)
++		} else {
++			t, n, ok = rayBox(origin, dir, s, maxDist)
++		}
++		if !ok || t >= best.T {
++			return
++		}
++		found = true
++		best = RayHit{
++			T: t, Point: origin.Add(dir.Mul(t)), Normal: n, SolidID: s.ID,
++			Penetrable: s.Penetrable, Thickness: s.Thickness, Material: s.Material,
++		}
++	}
++
++	dx, dz := dir.X, dir.Z
++	if math.Abs(dx) < 1e-12 && math.Abs(dz) < 1e-12 {
++		// Vertical ray stays in one broadphase cell.
++		ix := int(math.Floor((origin.X - w.originX) / broadphaseCell))
++		iz := int(math.Floor((origin.Z - w.originZ) / broadphaseCell))
++		if ix >= 0 && ix < w.cols && iz >= 0 && iz < w.rows {
++			for _, idx := range w.cells[iz*w.cols+ix] {
++				consider(idx)
++			}
++		}
++		return best, found
++	}
++
++	gMinX, gMaxX := w.originX, w.originX+float64(w.cols)*broadphaseCell
++	gMinZ, gMaxZ := w.originZ, w.originZ+float64(w.rows)*broadphaseCell
++	tEnter, tExit := 0.0, maxDist
++	if t, ok := slabT(origin.X, dx, gMinX, gMaxX); !ok {
++		return RayHit{}, false
++	} else {
++		tEnter, tExit = math.Max(tEnter, t[0]), math.Min(tExit, t[1])
++	}
++	if t, ok := slabT(origin.Z, dz, gMinZ, gMaxZ); !ok {
++		return RayHit{}, false
++	} else {
++		tEnter, tExit = math.Max(tEnter, t[0]), math.Min(tExit, t[1])
++	}
++	if tEnter > tExit {
++		return RayHit{}, false
++	}
++
++	px := origin.X + dx*tEnter
++	pz := origin.Z + dz*tEnter
++	ix := int(math.Floor((px - w.originX) / broadphaseCell))
++	iz := int(math.Floor((pz - w.originZ) / broadphaseCell))
++	ix = max(0, min(w.cols-1, ix))
++	iz = max(0, min(w.rows-1, iz))
++
++	stepX, stepZ := 0, 0
++	tDeltaX, tDeltaZ := math.Inf(1), math.Inf(1)
++	tMaxX, tMaxZ := math.Inf(1), math.Inf(1)
++	if dx > 0 {
++		stepX = 1
++		tDeltaX = broadphaseCell / dx
++		tMaxX = (w.originX + float64(ix+1)*broadphaseCell - origin.X) / dx
++	} else if dx < 0 {
++		stepX = -1
++		tDeltaX = -broadphaseCell / dx
++		tMaxX = (w.originX + float64(ix)*broadphaseCell - origin.X) / dx
++	}
++	if dz > 0 {
++		stepZ = 1
++		tDeltaZ = broadphaseCell / dz
++		tMaxZ = (w.originZ + float64(iz+1)*broadphaseCell - origin.Z) / dz
++	} else if dz < 0 {
++		stepZ = -1
++		tDeltaZ = -broadphaseCell / dz
++		tMaxZ = (w.originZ + float64(iz)*broadphaseCell - origin.Z) / dz
++	}
++
++	for {
++		for _, idx := range w.cells[iz*w.cols+ix] {
++			consider(idx)
++		}
++		if tMaxX < tMaxZ {
++			if tMaxX > maxDist || tMaxX > best.T {
++				break
++			}
++			ix += stepX
++			tMaxX += tDeltaX
++			if ix < 0 || ix >= w.cols {
++				break
++			}
++		} else {
++			if tMaxZ > maxDist || tMaxZ > best.T {
++				break
++			}
++			iz += stepZ
++			tMaxZ += tDeltaZ
++			if iz < 0 || iz >= w.rows {
++				break
++			}
++		}
++	}
++	return best, found
++}
++
++// slabT returns the [near, far] ray parameters where the 1D ray o+d*t is inside [lo, hi].
++func slabT(o, d, lo, hi float64) ([2]float64, bool) {
++	if math.Abs(d) < 1e-12 {
++		if o < lo || o > hi {
++			return [2]float64{}, false
++		}
++		return [2]float64{math.Inf(-1), math.Inf(1)}, true
++	}
++	a, b := (lo-o)/d, (hi-o)/d
++	if a > b {
++		a, b = b, a
++	}
++	return [2]float64{a, b}, true
++}
++
++func rayBox(o, d Vec3, s *Solid, maxT float64) (float64, Vec3, bool) {
++	tNear, tFar := math.Inf(-1), math.Inf(1)
++	nearAxis, nearSign := -1, 0.0
++	for axis := 0; axis < 3; axis++ {
++		oo, dd := axisVal(o, axis), axisVal(d, axis)
++		lo, hi := axisVal(s.Min, axis), axisVal(s.Max, axis)
++		if math.Abs(dd) < 1e-12 {
++			if oo < lo || oo > hi {
++				return 0, Vec3{}, false
++			}
++			continue
++		}
++		t1, t2 := (lo-oo)/dd, (hi-oo)/dd
++		sign := -1.0
++		if t1 > t2 {
++			t1, t2 = t2, t1
++			sign = 1.0
++		}
++		if t1 > tNear {
++			tNear, nearAxis, nearSign = t1, axis, sign
++		}
++		if t2 < tFar {
++			tFar = t2
++		}
++		if tNear > tFar {
++			return 0, Vec3{}, false
++		}
++	}
++	if tFar < 0 {
++		return 0, Vec3{}, false
++	}
++	if tNear < 0 {
++		// Origin is inside the box: report T = 0.
++		return 0, Vec3{}, true
++	}
++	if tNear > maxT {
++		return 0, Vec3{}, false
++	}
++	var n Vec3
++	if nearAxis >= 0 {
++		setAxis(&n, nearAxis, nearSign)
++	}
++	return tNear, n, true
++}
++
++func rayRamp(o, d Vec3, s *Solid, maxT float64) (float64, Vec3, bool) {
++	// Origin inside the ramp volume returns T = 0.
++	if o.X >= s.Min.X && o.X <= s.Max.X && o.Z >= s.Min.Z && o.Z <= s.Max.Z &&
++		o.Y <= rampHeight(s, o.X, o.Z) && o.Y >= rampBase {
++		return 0, Vec3{}, true
++	}
++	var k, baseB, a float64
++	var n Vec3
++	if s.Axis == "z" {
++		k = (s.YMax - s.YMin) / (s.Max.Z - s.Min.Z)
++		baseB = o.Y - s.YMin - k*(o.Z-s.Min.Z)
++		a = d.Y - k*d.Z
++		n = Vec3{0, 1, -k}.Normalize()
++	} else {
++		k = (s.YMax - s.YMin) / (s.Max.X - s.Min.X)
++		baseB = o.Y - s.YMin - k*(o.X-s.Min.X)
++		a = d.Y - k*d.X
++		n = Vec3{-k, 1, 0}.Normalize()
++	}
++	if math.Abs(a) < 1e-12 {
++		return 0, Vec3{}, false
++	}
++	t := -baseB / a
++	if t <= 0 || t > maxT {
++		return 0, Vec3{}, false
++	}
++	p := o.Add(d.Mul(t))
++	if p.X < s.Min.X-rayEps || p.X > s.Max.X+rayEps || p.Z < s.Min.Z-rayEps || p.Z > s.Max.Z+rayEps {
++		return 0, Vec3{}, false
++	}
++	if p.Y < math.Min(s.YMin, s.YMax)-rayEps || p.Y > math.Max(s.YMin, s.YMax)+rayEps {
++		return 0, Vec3{}, false
++	}
++	if n.Dot(d) > 0 {
++		n = n.Mul(-1)
++	}
++	return t, n, true
++}
++
++// OverlapHull reports whether a hull (feet center, square half width, height)
++// intersects any solid. Obstacles rising <= stepUp above the feet are
++// climbable and do not count; ramps are terrain, not walls.
++func (w *World) OverlapHull(pos Vec3, halfWidth, height float64) bool {
++	if halfWidth <= 0 || height <= 0 {
++		return false
++	}
++	minX, maxX := pos.X-halfWidth, pos.X+halfWidth
++	minZ, maxZ := pos.Z-halfWidth, pos.Z+halfWidth
++	ix0 := int(math.Floor((minX - w.originX) / broadphaseCell))
++	ix1 := int(math.Floor((maxX - w.originX) / broadphaseCell))
++	iz0 := int(math.Floor((minZ - w.originZ) / broadphaseCell))
++	iz1 := int(math.Floor((maxZ - w.originZ) / broadphaseCell))
++	seen := map[int]bool{}
++	for iz := max(iz0, 0); iz <= min(iz1, w.rows-1); iz++ {
++		for ix := max(ix0, 0); ix <= min(ix1, w.cols-1); ix++ {
++			for _, idx := range w.cells[iz*w.cols+ix] {
++				if seen[idx] {
++					continue
++				}
++				seen[idx] = true
++				s := &w.m.Solids[idx]
++				if maxX <= s.Min.X+insideEp || minX >= s.Max.X-insideEp ||
++					maxZ <= s.Min.Z+insideEp || minZ >= s.Max.Z-insideEp {
++					continue
++				}
++				if s.Kind == "ramp" {
++					if pos.Y+height <= rampBase {
++						continue
++					}
++					top := rampTopInRect(s, math.Max(minX, s.Min.X), math.Min(maxX, s.Max.X),
++						math.Max(minZ, s.Min.Z), math.Min(maxZ, s.Max.Z))
++					if top > pos.Y+stepUp+insideEp {
++						return true
++					}
++					continue
++				}
++				if s.Max.Y > pos.Y+stepUp+insideEp && s.Min.Y < pos.Y+height-insideEp {
++					return true
++				}
++			}
++		}
++	}
++	return false
++}
++
++// rampTopInRect returns the highest ramp surface height inside the given
++// footprint sub-rectangle (the ramp is monotonic along its axis).
++func rampTopInRect(s *Solid, x0, x1, z0, z1 float64) float64 {
++	if s.Axis == "x" {
++		return math.Max(rampHeight(s, x0, z0), rampHeight(s, x1, z0))
++	}
++	return math.Max(rampHeight(s, x0, z0), rampHeight(s, x0, z1))
++}
+diff --git a/internal/game/world_test.go b/internal/game/world_test.go
+new file mode 100644
+index 0000000..d7d6636
+--- /dev/null
++++ b/internal/game/world_test.go
+@@ -0,0 +1,381 @@
++package game
++
++import (
++	"encoding/json"
++	"math"
++	"strings"
++	"testing"
++
++	root "webstrike"
++)
++
++var requiredCallouts = []string{
++	"Raider Spawn", "Warden Spawn", "Mid Plaza", "A Site", "B Site", "Window",
++	"Catwalk", "Ticket", "Market", "Bazaar", "Rambla", "Long Doors", "Mid Doors", "Center Crates",
++}
++
++func loadSiesta(t *testing.T) (*MapData, *World) {
++	t.Helper()
++	m, err := LoadMap(root.MapJSON)
++	if err != nil {
++		t.Fatalf("LoadMap: %v", err)
++	}
++	if err := m.Validate(); err != nil {
++		t.Fatalf("Validate: %v", err)
++	}
++	w, err := NewWorld(m)
++	if err != nil {
++		t.Fatalf("NewWorld: %v", err)
++	}
++	return m, w
++}
++
++func TestLoadSiestaMap(t *testing.T) {
++	m, _ := loadSiesta(t)
++	if m.Name != "siesta" {
++		t.Errorf("name = %q, want siesta", m.Name)
++	}
++	for _, key := range []string{"a", "b"} {
++		if _, ok := m.Bombsites[key]; !ok {
++			t.Errorf("missing bombsite %q", key)
++		}
++	}
++	for _, key := range []string{"raiders", "wardens"} {
++		if got := len(m.Spawns[key]); got != 5 {
++			t.Errorf("spawns[%s] = %d, want 5", key, got)
++		}
++		if _, ok := m.Buyzones[key]; !ok {
++			t.Errorf("missing buyzone %q", key)
++		}
++	}
++	callouts := map[string]bool{}
++	for _, c := range m.Callouts {
++		callouts[c.Name] = true
++	}
++	for _, name := range requiredCallouts {
++		if !callouts[name] {
++			t.Errorf("missing callout %q", name)
++		}
++	}
++	if len(m.Solids) < 60 {
++		t.Errorf("solids = %d, want >= 60", len(m.Solids))
++	}
++}
++
++func TestSpawnPointsClearAndOnFloor(t *testing.T) {
++	m, w := loadSiesta(t)
++	for team, spawns := range m.Spawns {
++		for i, sp := range spawns {
++			if w.OverlapHull(sp.Pos, 16, 72) {
++				t.Errorf("%s spawn %d at %+v overlaps a solid", team, i, sp.Pos)
++			}
++			hit, ok := w.Raycast(sp.Pos.Add(Vec3{Y: 8}), Vec3{Y: -1}, 32)
++			if !ok {
++				t.Errorf("%s spawn %d at %+v has no floor below", team, i, sp.Pos)
++				continue
++			}
++			if math.Abs(hit.Point.Y-sp.Pos.Y) > 2 {
++				t.Errorf("%s spawn %d floor y = %.2f, want %.2f", team, i, hit.Point.Y, sp.Pos.Y)
++			}
++		}
++	}
++}
++
++func TestReachabilityFromBothSpawns(t *testing.T) {
++	m, w := loadSiesta(t)
++	grid, err := walkableGrid(w, 32)
++	if err != nil {
++		t.Fatalf("walkableGrid: %v", err)
++	}
++	for _, team := range []string{"raiders", "wardens"} {
++		reached := grid.reachableFrom(m.Spawns[team])
++		if len(reached) == 0 {
++			t.Fatalf("%s: no reachable cells from spawns", team)
++		}
++		for _, name := range requiredCallouts {
++			found := false
++			for idx := range reached {
++				cell := grid.cells[idx]
++				for _, c := range m.Callouts {
++					if c.Name == name && c.Rect.Contains(cell.x, cell.z) {
++						found = true
++						break
++					}
++				}
++				if found {
++					break
++				}
++			}
++			if !found {
++				t.Errorf("%s: callout %q has no reachable cell", team, name)
++			}
++		}
++	}
++}
++
++func TestOnlyIntendedElevations(t *testing.T) {
++	_, w := loadSiesta(t)
++	floor := func(x, z float64) float64 {
++		t.Helper()
++		hit, ok := w.Raycast(Vec3{X: x, Y: 400, Z: z}, Vec3{Y: -1}, 800)
++		if !ok {
++			t.Fatalf("no floor at (%.1f, %.1f)", x, z)
++		}
++		return hit.Point.Y
++	}
++	for _, p := range []struct {
++		name string
++		x, z float64
++	}{
++		{"Raider Spawn", 0, 1600},
++		{"Warden Spawn", 0, -1500},
++		{"B Site", -1550, -800},
++		{"Mid Plaza", 0, 600},
++		{"Window", 0, -1100},
++		{"Bazaar", -1400, 800},
++		{"Market", -650, -1300},
++		{"Catwalk", 500, -250},
++		{"Rambla north", 1325, -300},
++		{"Rambla south", 1325, 800},
++	} {
++		if got := floor(p.x, p.z); math.Abs(got) > 0.01 {
++			t.Errorf("%s floor = %.2f, want 0", p.name, got)
++		}
++	}
++	if got := floor(1325, 280); math.Abs(got-(-24)) > 0.01 {
++		t.Errorf("Pit floor = %.2f, want -24", got)
++	}
++	if got := floor(1100, -1100); math.Abs(got-24) > 0.01 {
++		t.Errorf("A plateau floor = %.2f, want 24", got)
++	}
++	for _, p := range []struct {
++		name string
++		x, z float64
++		want float64
++	}{
++		{"Catwalk ramp", 800, -560, 12},
++		{"Ticket ramp", 800, -1640, 12},
++		{"Rambla ramp", 1325, -575, 12},
++		{"Pit north ramp", 1325, -10, -12},
++		{"Pit south ramp", 1325, 550, -12},
++	} {
++		if got := floor(p.x, p.z); math.Abs(got-p.want) > 0.5 {
++			t.Errorf("%s floor = %.2f, want ~%.0f", p.name, got, p.want)
++		}
++	}
++}
++
++func TestMapValidationRejectsBrokenData(t *testing.T) {
++	m, _ := loadSiesta(t)
++	bad := *m
++	bad.Spawns = map[string][]Spawn{"raiders": m.Spawns["raiders"]}
++	if err := bad.Validate(); err == nil {
++		t.Error("Validate accepted map without wardens spawns")
++	}
++	bad = *m
++	bad.Solids = append([]Solid(nil), m.Solids...)
++	for i := range bad.Solids {
++		if bad.Solids[i].Kind == "box" {
++			bad.Solids[i].Min.X, bad.Solids[i].Max.X = 10, 5
++			break
++		}
++	}
++	if err := bad.Validate(); err == nil || !strings.Contains(strings.ToLower(err.Error()), "extent") {
++		t.Errorf("Validate broken extents err = %v, want mention of extents", err)
++	}
++}
++
++func TestWindowOpeningOntoMid(t *testing.T) {
++	_, w := loadSiesta(t)
++	// Clear sightline through the 180 u window gap from Mid North into the window room.
++	if hit, ok := w.Raycast(Vec3{150, 40, -900}, Vec3{0, 0, -1}, 400); ok {
++		t.Errorf("window gap blocked by %s at T=%.1f", hit.SolidID, hit.T)
++	}
++	for _, x := range []float64{20, 270} {
++		hit, ok := w.Raycast(Vec3{x, 40, -900}, Vec3{0, 0, -1}, 200)
++		if !ok {
++			t.Errorf("ray at x=%.0f passed through the window wall", x)
++			continue
++		}
++		if !strings.Contains(hit.SolidID, "window_wall") || !hit.Penetrable || hit.Thickness > 48 {
++			t.Errorf("ray at x=%.0f hit %s (penetrable=%v thickness=%.0f), want penetrable window plaster",
++				x, hit.SolidID, hit.Penetrable, hit.Thickness)
++		}
++	}
++}
++
++func TestBazaarBendOpen(t *testing.T) {
++	_, w := loadSiesta(t)
++	for z := 150.0; z <= 250; z += 8 {
++		if w.OverlapHull(Vec3{-1375, 0.05, z}, 16, 72) {
++			t.Errorf("bazaar bend blocked at z=%.0f", z)
++		}
++		hit, ok := w.Raycast(Vec3{-1375, 400, z}, Vec3{0, -1, 0}, 800)
++		if !ok || math.Abs(hit.Point.Y) > 0.01 {
++			t.Errorf("bazaar bend floor at z=%.0f = %+v ok=%v, want y=0", z, hit.Point, ok)
++		}
++	}
++}
++
++func TestRaycastAndHullSemantics(t *testing.T) {
++	m := &MapData{Solids: []Solid{
++		{ID: "wood", Kind: "box", Min: Vec3{0, 0, 10}, Max: Vec3{10, 10, 20}, Material: "wood_crate", Penetrable: true, Thickness: 16},
++		{ID: "near", Kind: "box", Min: Vec3{0, 0, 4}, Max: Vec3{10, 10, 6}, Material: "stone_wall"},
++		{ID: "step18", Kind: "box", Min: Vec3{100, 0, 0}, Max: Vec3{110, 18, 10}, Material: "stone_wall"},
++		{ID: "step24", Kind: "box", Min: Vec3{130, 0, 0}, Max: Vec3{140, 24, 10}, Material: "stone_wall"},
++		{ID: "ramp", Kind: "ramp", Min: Vec3{0, 0, 100}, Max: Vec3{100, 24, 200}, Axis: "z", YMin: 0, YMax: 24, Material: "sand_floor"},
++	}}
++	w, err := buildWorld(m)
++	if err != nil {
++		t.Fatalf("buildWorld: %v", err)
++	}
++	// Nearest positive hit wins.
++	hit, ok := w.Raycast(Vec3{5, 5, -5}, Vec3{0, 0, 1}, 100)
++	if !ok || hit.SolidID != "near" || math.Abs(hit.T-9) > 1e-9 {
++		t.Errorf("nearest hit = %+v ok=%v, want solid near T=9", hit, ok)
++	}
++	if hit.Normal != (Vec3{0, 0, -1}) {
++		t.Errorf("near hit normal = %+v, want (0,0,-1)", hit.Normal)
++	}
++	// Branch normal and metadata propagation from the far box.
++	hit, ok = w.Raycast(Vec3{5, 5, 25}, Vec3{0, 0, -1}, 100)
++	if !ok || hit.SolidID != "wood" || math.Abs(hit.T-5) > 1e-9 || hit.Normal != (Vec3{0, 0, 1}) {
++		t.Errorf("wood hit = %+v ok=%v, want wood T=5 normal (0,0,1)", hit, ok)
++	}
++	if !hit.Penetrable || hit.Thickness != 16 || hit.Material != "wood_crate" {
++		t.Errorf("wood metadata = penetrable:%v thickness:%v material:%q", hit.Penetrable, hit.Thickness, hit.Material)
++	}
++	hit, ok = w.Raycast(Vec3{15, 5, 5}, Vec3{-1, 0, 0}, 100)
++	if !ok || hit.SolidID != "near" || math.Abs(hit.T-5) > 1e-9 || hit.Normal != (Vec3{1, 0, 0}) {
++		t.Errorf("side hit = %+v ok=%v, want near T=5 normal (1,0,0)", hit, ok)
++	}
++	// Origin inside a box returns T = 0.
++	hit, ok = w.Raycast(Vec3{5, 5, 15}, Vec3{0, 0, 1}, 100)
++	if !ok || hit.T != 0 || hit.SolidID != "wood" {
++		t.Errorf("inside hit = %+v ok=%v, want wood T=0", hit, ok)
++	}
++	// Ramp top plane: downward ray at mid-ramp hits y=12 at T=88 with an up/back normal.
++	hit, ok = w.Raycast(Vec3{50, 100, 150}, Vec3{0, -1, 0}, 200)
++	if !ok || hit.SolidID != "ramp" || math.Abs(hit.Point.Y-12) > 1e-9 || math.Abs(hit.T-88) > 1e-9 {
++		t.Errorf("ramp hit = %+v ok=%v, want ramp at y=12 T=88", hit, ok)
++	}
++	if hit.Normal.Y <= 0 || hit.Normal.Z >= 0 {
++		t.Errorf("ramp normal = %+v, want +Y and -Z", hit.Normal)
++	}
++	// Hull can step onto an 18 u box but not a 24 u one.
++	if w.OverlapHull(Vec3{105, 0, 5}, 16, 72) {
++		t.Error("18 u step should be climbable")
++	}
++	if !w.OverlapHull(Vec3{120, 0, 5}, 16, 72) {
++		t.Error("24 u block should block the hull")
++	}
++	// A hull walking on the ramp surface is clear; at grade against its high end is blocked.
++	if w.OverlapHull(Vec3{50, 12, 150}, 16, 72) {
++		t.Error("hull standing on the ramp surface should be clear")
++	}
++	if !w.OverlapHull(Vec3{50, 0, 180}, 16, 72) {
++		t.Error("hull at grade against the tall ramp end should be blocked")
++	}
++}
++
++func TestJSONWireKeys(t *testing.T) {
++	b, err := json.Marshal(struct {
++		Pos  Vec3 `json:"pos"`
++		Rect Rect `json:"rect"`
++	}{Vec3{1, 2, 3}, Rect{4, 5, 6, 7}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := `{"pos":{"x":1,"y":2,"z":3},"rect":{"minx":4,"maxx":5,"minz":6,"maxz":7}}`
++	if string(b) != want {
++		t.Errorf("wire JSON = %s, want %s", b, want)
++	}
++	m, err := LoadMap(root.MapJSON)
++	if err != nil {
++		t.Fatal(err)
++	}
++	out, err := json.Marshal(m)
++	if err != nil {
++		t.Fatal(err)
++	}
++	m2, err := LoadMap(out)
++	if err != nil {
++		t.Fatalf("re-load marshalled map: %v", err)
++	}
++	if err := m2.Validate(); err != nil {
++		t.Errorf("marshalled map no longer validates: %v", err)
++	}
++}
++
++type gridCell struct {
++	x, z, y float64
++}
++
++type walkGrid struct {
++	cells []gridCell
++	index map[[2]int]int
++	step  float64
++}
++
++func walkableGrid(w *World, step float64) (*walkGrid, error) {
++	g := &walkGrid{index: map[[2]int]int{}, step: step}
++	for ix := -1750.0; ix <= 1750; ix += step {
++		for iz := -1950.0; iz <= 1950; iz += step {
++			hit, ok := w.Raycast(Vec3{X: ix, Y: 400, Z: iz}, Vec3{Y: -1}, 800)
++			if !ok {
++				continue
++			}
++			y := hit.Point.Y
++			if y < -30 || y > 30 {
++				continue
++			}
++			if w.OverlapHull(Vec3{X: ix, Y: y + 0.05, Z: iz}, 16, 72) {
++				continue
++			}
++			key := [2]int{int(math.Round(ix / step)), int(math.Round(iz / step))}
++			g.index[key] = len(g.cells)
++			g.cells = append(g.cells, gridCell{x: ix, z: iz, y: y})
++		}
++	}
++	return g, nil
++}
++
++func (g *walkGrid) reachableFrom(spawns []Spawn) map[int]bool {
++	seen := map[int]bool{}
++	var queue []int
++	for _, sp := range spawns {
++		key := [2]int{int(math.Round(sp.Pos.X / g.step)), int(math.Round(sp.Pos.Z / g.step))}
++		idx, ok := g.index[key]
++		if !ok {
++			for dx := -1; dx <= 1 && !ok; dx++ {
++				for dz := -1; dz <= 1 && !ok; dz++ {
++					idx, ok = g.index[[2]int{key[0] + dx, key[1] + dz}]
++				}
++			}
++		}
++		if ok && !seen[idx] {
++			seen[idx] = true
++			queue = append(queue, idx)
++		}
++	}
++	dirs := [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
++	for len(queue) > 0 {
++		cur := queue[0]
++		queue = queue[1:]
++		cell := g.cells[cur]
++		key := [2]int{int(math.Round(cell.x / g.step)), int(math.Round(cell.z / g.step))}
++		for _, d := range dirs {
++			ni, ok := g.index[[2]int{key[0] + d[0], key[1] + d[1]}]
++			if !ok || seen[ni] {
++				continue
++			}
++			next := g.cells[ni]
++			if math.Abs(next.y-cell.y) > 18 {
++				continue
++			}
++			seen[ni] = true
++			queue = append(queue, ni)
++		}
++	}
++	return seen
++}
+diff --git a/shared/map/README.md b/shared/map/README.md
+new file mode 100644
+index 0000000..394bc5d
+--- /dev/null
++++ b/shared/map/README.md
+@@ -0,0 +1,90 @@
++# `siesta` map
++
++`siesta.json` is the single source of truth for both Go collision (`internal/game`)
++and the Three.js renderer. It is an original three-lane bomb map: Raider spawn
++south, Warden spawn north, B site north-west, A site north-east on a raised
++plateau, and Mid between them.
++
++Coordinates are Source/Hammer units (1 u = 0.0254 m): **x** east, **y** up,
++**z** south. Playable footprint is roughly 3,150 x 3,700 u.
++
++## Top-level schema
++
++| Key | Meaning |
++|---|---|
++| `version` | Schema version (`1`). |
++| `name` | `siesta`. |
++| `solids` | Collidable geometry (see below). |
++| `props` | Client-only decorative items `{kind, name, min:[x,y,z], max:[x,y,z], material}`; never collide. |
++| `spawns.raiders`, `spawns.wardens` | 5 entries each: `{pos:{x,y,z}, yaw}`. Yaw 0 faces north (-Z); `π` faces south (+Z). |
++| `bombsites.a`, `bombsites.b` | Plant rectangles `{minx, maxx, minz, maxz}`. |
++| `buyzones.raiders`, `buyzones.wardens` | Buy rectangles; spawn rooms only. |
++| `callouts` | `{name, rect:{minx, maxx, minz, maxz}}` for HUD location text and radar/grenade callouts. Specific callouts are listed first (`Center Crates`, `Long Doors`, `Window`, `Ticket`, `Market`) so first-match lookup resolves overlapping rectangles; the base callouts follow. |
++
++### Solids
++
++Each solid is `{id, kind, min:{x,y,z}, max:{x,y,z}, axis, ymin, ymax, material, penetrable, thickness, name}`.
++
++- `kind: "box"` — axis-aligned box `min..max`. Floors are boxes whose top face (`max.y`)
++  is the walkable surface; floor boxes are padded 16 u in x/z so their edges tuck under
++  the wall faces. Boundary walls are exactly 128 u thick (in x or z) and span `y = -128..400`;
++  where a wall wraps a corner or fills a narrow gap between lanes, separate 128 u wall
++  boxes overlap. Manual solids are doors, penetrable plaster (16–48 u), crate/shop cover,
++  the Well, Firebox, stone blocks and the two Bazaar arch piers (local 50×40 u cover,
++  not boundary walls).
++- `kind: "ramp"` — footprint `min.x..max.x` × `min.z..max.z`; the surface height is
++  linear along `axis` (`"x"` or `"z"`): `ymin` at the minimum axis edge, `ymax` at
++  the maximum axis edge. Ramps always connect grade (`0`) to an elevated floor.
++- `penetrable` + `thickness` mark thin wooden doors/crates and plaster surfaces bullets
++  can pass through. `material` is one of the importer's map material keys:
++  `sand_floor, cobble_floor, sand_wall, plaster_wall, stone_wall, terracotta,
++  wood_door, wood_crate, metal, shutter, dark_stone, awning`.
++
++Collision rules: ray casts return the nearest positive hit (origin inside a box → `t = 0`);
++hull overlap treats boxes rising ≤ 18 u (step height) above the feet as climbable
++and ramps as terrain. Wall faces are emitted along every walkable-cell edge facing
++non-walkable space, so every route is enclosed and every shared edge (passage) stays open.
++Wire keys for vectors and rectangles are lowercase: `{x,y,z}` and `{minx,maxx,minz,maxz}`.
++
++## Elevations
++
++Only two height changes exist:
++
++- **Pit** on Rambla (Long A): floor `y = -24`, ramped down/up on both ends.
++- **A plateau** (A site): floor `y = +24`, reached by three ramps — Catwalk ramp
++  (south), Ticket ramp (north, from Warden spawn) and Rambla ramp (east).
++
++Every other walkable floor (Raider Spawn, Warden Spawn, Mid Plaza, Mid North, Mid Doors,
++Window room, Connector, B Link, B Site, Bazaar, Market, Catwalk, Ticket corridor,
++Long Doors, Rambla flats) is at `y = 0`. The Window room is at grade with a wall gap
++overlooking Mid. The Balcony is a decorative `props` item above A.
++
++## Zones and callouts
++
++| Callout / zone | x range | z range | Notes |
++|---|---|---|---|
++| Raider Spawn | -450…450 | 1300…1900 | Buy zone; exits west (B Doors), north (Mid Doors), east (Long Doors). |
++| Warden Spawn | -500…500 | -1800…-1250 | Buy zone; exits west (Market), south-east (Ticket), south (Window door). |
++| B Doors | -1500…-1150 | 900…1250 | Choke from Raider spawn to Bazaar. |
++| Bazaar | -1600…-1050 | -650…950 | Curved L lane: south leg, bend, north leg, two stone arches, crate nook. |
++| B Site | -1600…-800 | -1500…-700 | Floor y=0; central Well, stall counter, crates. |
++| Market | -1000…-550 | -1450…-950 | Warden spawn → B site shop route. |
++| B Link | -800…-300 | -500…-100 | Underpass from Mid Plaza west, north to Connector/B site. |
++| Mid Plaza | -300…300 | -350…700 | Main mid lane with two crates. |
++| Mid Doors | -250…250 | 700…950 | Two penetrable wooden door slabs with a 100 u centre gap. |
++| Mid North / Connector | -300…300 | -1000…-350 | Open mid top; window wall on the north edge. |
++| Window | -100…350 | -1350…-1000 | At-grade room, 180 u window gap overlooking Mid North, door gap to Warden spawn. |
++| Catwalk | 300…900 | -500…-100 | At-grade L from Mid Plaza east; ramp up to A plateau. |
++| Ticket | 450…950 | -1600…-950 | Corridor from Warden spawn plus ramp up to A plateau. |
++| A Site / Center Crates | 700…1500 | -1500…-700 | Plateau y=+24; Center Crates, Firebox, stone/crate cover. |
++| Rambla (Long A) | 1050…1600 | -650…1250 | Long lane; Pit (-24) at z=100…450; ramp up to A plateau. |
++| Long Doors | 1100…1550 | 950…1250 | Hall/choke from Raider spawn east to Rambla. |
++
++Bombsites: `a` = x 900…1400, z -1400…-800; `b` = x -1500…-900, z -1400…-800.
++
++## Validation
++
++`go test ./internal/game` proves: map loads and validates, all 10 spawns are clear and
++on a floor, every required callout has a cell reachable from both spawn teams on a
++32 u walkable grid (hull width 32, step ≤ 18 u), and the only non-zero walkable
++surfaces are the Pit (-24) and the A plateau (+24) with ramp heights in between.
+diff --git a/shared/map/siesta.json b/shared/map/siesta.json
+new file mode 100644
+index 0000000..2b0b339
+--- /dev/null
++++ b/shared/map/siesta.json
+@@ -0,0 +1,164 @@
++{
++"version":1,"name":"siesta",
++"solids":[
++{"id":"wall_001","kind":"box","min":{"x":1504,"y":-128,"z":-1504},"max":{"x":1632,"y":400,"z":944},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_002","kind":"box","min":{"x":-1744,"y":-128,"z":-1504},"max":{"x":-1616,"y":400,"z":208},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_003","kind":"box","min":{"x":-512,"y":-128,"z":-1936},"max":{"x":512,"y":400,"z":-1808},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_004","kind":"box","min":{"x":-512,"y":-128,"z":1904},"max":{"x":512,"y":400,"z":2032},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_005","kind":"box","min":{"x":-1296,"y":-128,"z":-688},"max":{"x":-1168,"y":400,"z":192},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_006","kind":"box","min":{"x":-1616,"y":-128,"z":-1632},"max":{"x":-784,"y":400,"z":-1504},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_007","kind":"box","min":{"x":-1136,"y":-128,"z":192},"max":{"x":-1008,"y":400,"z":992},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_008","kind":"box","min":{"x":304,"y":-128,"z":-96},"max":{"x":432,"y":400,"z":704},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_009","kind":"box","min":{"x":-432,"y":-128,"z":-96},"max":{"x":-304,"y":400,"z":704},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_010","kind":"box","min":{"x":560,"y":-128,"z":-1488},"max":{"x":688,"y":400,"z":-688},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_011","kind":"box","min":{"x":-1584,"y":-128,"z":208},"max":{"x":-1456,"y":400,"z":896},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_012","kind":"box","min":{"x":-1136,"y":-128,"z":864},"max":{"x":-496,"y":400,"z":992},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_013","kind":"box","min":{"x":-1152,"y":-128,"z":1408},"max":{"x":-512,"y":400,"z":1536},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_014","kind":"box","min":{"x":304,"y":-128,"z":-96},"max":{"x":912,"y":400,"z":32},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_015","kind":"box","min":{"x":496,"y":-128,"z":864},"max":{"x":1088,"y":400,"z":992},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_016","kind":"box","min":{"x":512,"y":-128,"z":1408},"max":{"x":1104,"y":400,"z":1536},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_017","kind":"box","min":{"x":304,"y":-128,"z":-992},"max":{"x":432,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_018","kind":"box","min":{"x":256,"y":-128,"z":704},"max":{"x":384,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_019","kind":"box","min":{"x":960,"y":-128,"z":-1632},"max":{"x":1504,"y":400,"z":-1504},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_020","kind":"box","min":{"x":-384,"y":-128,"z":704},"max":{"x":-256,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_021","kind":"box","min":{"x":-816,"y":-128,"z":-96},"max":{"x":-304,"y":400,"z":32},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_022","kind":"box","min":{"x":512,"y":-128,"z":1408},"max":{"x":640,"y":400,"z":1904},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_023","kind":"box","min":{"x":-640,"y":-128,"z":1408},"max":{"x":-512,"y":400,"z":1904},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_024","kind":"box","min":{"x":-432,"y":-128,"z":-1008},"max":{"x":-304,"y":400,"z":-512},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_025","kind":"box","min":{"x":1104,"y":-128,"z":1264},"max":{"x":1552,"y":400,"z":1392},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_026","kind":"box","min":{"x":304,"y":-128,"z":-560},"max":{"x":704,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_027","kind":"box","min":{"x":-944,"y":-128,"z":-496},"max":{"x":-816,"y":400,"z":-96},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_028","kind":"box","min":{"x":-784,"y":-128,"z":-1088},"max":{"x":-656,"y":400,"z":-704},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_029","kind":"box","min":{"x":-496,"y":-128,"z":-1248},"max":{"x":-112,"y":400,"z":-1120},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_030","kind":"box","min":{"x":-1632,"y":-128,"z":896},"max":{"x":-1504,"y":400,"z":1264},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_031","kind":"box","min":{"x":1008,"y":-128,"z":96},"max":{"x":1136,"y":400,"z":464},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_032","kind":"box","min":{"x":-1504,"y":-128,"z":1264},"max":{"x":-1152,"y":400,"z":1392},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_033","kind":"box","min":{"x":-640,"y":-128,"z":-1808},"max":{"x":-512,"y":400,"z":-1456},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_034","kind":"box","min":{"x":1008,"y":-128,"z":-464},"max":{"x":1136,"y":400,"z":-112},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_035","kind":"box","min":{"x":912,"y":-128,"z":-432},"max":{"x":1040,"y":400,"z":-96},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_036","kind":"box","min":{"x":1552,"y":-128,"z":944},"max":{"x":1680,"y":400,"z":1264},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_037","kind":"box","min":{"x":1008,"y":-128,"z":640},"max":{"x":1136,"y":400,"z":944},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_038","kind":"box","min":{"x":-592,"y":-128,"z":-640},"max":{"x":-304,"y":400,"z":-512},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_039","kind":"box","min":{"x":-784,"y":-128,"z":-1088},"max":{"x":-496,"y":400,"z":-960},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_040","kind":"box","min":{"x":-1296,"y":-128,"z":-688},"max":{"x":-1008,"y":400,"z":-560},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_041","kind":"box","min":{"x":960,"y":-128,"z":-1776},"max":{"x":1088,"y":400,"z":-1504},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_042","kind":"box","min":{"x":-784,"y":-128,"z":-1584},"max":{"x":-512,"y":400,"z":-1456},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_043","kind":"box","min":{"x":-496,"y":-128,"z":992},"max":{"x":-368,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_044","kind":"box","min":{"x":352,"y":-128,"z":-1248},"max":{"x":480,"y":400,"z":-992},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_045","kind":"box","min":{"x":896,"y":-128,"z":-688},"max":{"x":1024,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_046","kind":"box","min":{"x":704,"y":-128,"z":-1904},"max":{"x":960,"y":400,"z":-1776},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_047","kind":"box","min":{"x":896,"y":-128,"z":-688},"max":{"x":1152,"y":400,"z":-560},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_048","kind":"box","min":{"x":368,"y":-128,"z":992},"max":{"x":496,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_049","kind":"box","min":{"x":576,"y":-128,"z":-688},"max":{"x":704,"y":400,"z":-432},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_050","kind":"box","min":{"x":512,"y":-128,"z":-1488},"max":{"x":640,"y":400,"z":-1248},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_051","kind":"box","min":{"x":-496,"y":-128,"z":1120},"max":{"x":-256,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_052","kind":"box","min":{"x":256,"y":-128,"z":1120},"max":{"x":496,"y":400,"z":1248},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_053","kind":"box","min":{"x":-240,"y":-128,"z":-1248},"max":{"x":-112,"y":400,"z":-1008},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_054","kind":"box","min":{"x":1024,"y":-128,"z":-688},"max":{"x":1152,"y":400,"z":-464},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_055","kind":"box","min":{"x":1024,"y":-128,"z":-112},"max":{"x":1152,"y":400,"z":96},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_056","kind":"box","min":{"x":-592,"y":-128,"z":-704},"max":{"x":-464,"y":400,"z":-512},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_057","kind":"box","min":{"x":512,"y":-128,"z":-1920},"max":{"x":704,"y":400,"z":-1792},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_058","kind":"box","min":{"x":-304,"y":-128,"z":-1136},"max":{"x":-112,"y":400,"z":-1008},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_059","kind":"box","min":{"x":-784,"y":-128,"z":-832},"max":{"x":-592,"y":400,"z":-704},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_060","kind":"box","min":{"x":-1008,"y":-128,"z":-496},"max":{"x":-816,"y":400,"z":-368},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_061","kind":"box","min":{"x":-1136,"y":-128,"z":-688},"max":{"x":-1008,"y":400,"z":-496},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_062","kind":"box","min":{"x":512,"y":-128,"z":-1488},"max":{"x":688,"y":400,"z":-1360},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_063","kind":"box","min":{"x":1024,"y":-128,"z":464},"max":{"x":1152,"y":400,"z":640},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_064","kind":"box","min":{"x":-496,"y":-128,"z":-1248},"max":{"x":-368,"y":400,"z":-1088},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_065","kind":"box","min":{"x":-1296,"y":-128,"z":64},"max":{"x":-1136,"y":400,"z":192},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_066","kind":"box","min":{"x":352,"y":-128,"z":-1248},"max":{"x":512,"y":400,"z":-1120},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_067","kind":"box","min":{"x":-1616,"y":-128,"z":208},"max":{"x":-1456,"y":400,"z":336},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_068","kind":"box","min":{"x":1104,"y":-128,"z":1264},"max":{"x":1232,"y":400,"z":1408},"axis":"","ymin":0,"ymax":0,"material":"sand_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"wall_069","kind":"box","min":{"x":-1280,"y":-128,"z":1264},"max":{"x":-1152,"y":400,"z":1408},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":false,"thickness":128,"name":"Wall"},
++{"id":"floor_raider_spawn","kind":"box","min":{"x":-516,"y":-48,"z":1234},"max":{"x":516,"y":0,"z":1916},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Raider Spawn"},
++{"id":"floor_raider_west","kind":"box","min":{"x":-1166,"y":-48,"z":984},"max":{"x":-484,"y":0,"z":1416},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Raider West"},
++{"id":"floor_raider_east","kind":"box","min":{"x":484,"y":-48,"z":984},"max":{"x":1116,"y":0,"z":1416},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Raider East"},
++{"id":"floor_mid_south","kind":"box","min":{"x":-266,"y":-48,"z":934},"max":{"x":266,"y":0,"z":1266},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Mid South"},
++{"id":"floor_mid_doors","kind":"box","min":{"x":-266,"y":-48,"z":684},"max":{"x":266,"y":0,"z":966},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Mid Doors"},
++{"id":"floor_b_doors","kind":"box","min":{"x":-1516,"y":-48,"z":884},"max":{"x":-1134,"y":0,"z":1266},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"B Doors"},
++{"id":"floor_long_doors","kind":"box","min":{"x":1084,"y":-48,"z":934},"max":{"x":1566,"y":0,"z":1266},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Long Doors"},
++{"id":"floor_mid_plaza","kind":"box","min":{"x":-316,"y":-48,"z":-366},"max":{"x":316,"y":0,"z":716},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Mid Plaza"},
++{"id":"floor_mid_north","kind":"box","min":{"x":-316,"y":-48,"z":-1016},"max":{"x":316,"y":0,"z":-334},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Mid North"},
++{"id":"floor_window_room","kind":"box","min":{"x":-116,"y":-48,"z":-1266},"max":{"x":366,"y":0,"z":-984},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Window Room"},
++{"id":"floor_catwalk","kind":"box","min":{"x":284,"y":-48,"z":-436},"max":{"x":916,"y":0,"z":-84},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Catwalk"},
++{"id":"floor_ticket_corridor","kind":"box","min":{"x":484,"y":-48,"z":-1796},"max":{"x":716,"y":0,"z":-1484},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Ticket Corridor"},
++{"id":"floor_warden_spawn","kind":"box","min":{"x":-516,"y":-48,"z":-1816},"max":{"x":516,"y":0,"z":-1234},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Warden Spawn"},
++{"id":"floor_market","kind":"box","min":{"x":-816,"y":-48,"z":-1466},"max":{"x":-484,"y":0,"z":-1084},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Market"},
++{"id":"floor_b_site","kind":"box","min":{"x":-1616,"y":-48,"z":-1516},"max":{"x":-784,"y":0,"z":-684},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"B Site"},
++{"id":"floor_connector","kind":"box","min":{"x":-1016,"y":-48,"z":-716},"max":{"x":-584,"y":0,"z":-484},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"B Connector"},
++{"id":"floor_b_link","kind":"box","min":{"x":-816,"y":-48,"z":-516},"max":{"x":-284,"y":0,"z":-84},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"B Link"},
++{"id":"floor_bazaar_south","kind":"box","min":{"x":-1466,"y":-48,"z":184},"max":{"x":-1134,"y":0,"z":916},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Bazaar South"},
++{"id":"floor_bazaar_north","kind":"box","min":{"x":-1616,"y":-48,"z":-716},"max":{"x":-1284,"y":0,"z":216},"axis":"","ymin":0,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Bazaar North"},
++{"id":"floor_rambla_flat_n","kind":"box","min":{"x":1134,"y":-48,"z":-466},"max":{"x":1516,"y":0,"z":-104},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Rambla North"},
++{"id":"floor_rambla_flat_s","kind":"box","min":{"x":1134,"y":-48,"z":634},"max":{"x":1516,"y":0,"z":966},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Rambla South"},
++{"id":"floor_pit","kind":"box","min":{"x":1134,"y":-72,"z":84},"max":{"x":1516,"y":-24,"z":466},"axis":"","ymin":0,"ymax":0,"material":"dark_stone","penetrable":false,"thickness":0,"name":"Pit"},
++{"id":"floor_a_plateau","kind":"box","min":{"x":684,"y":-48,"z":-1516},"max":{"x":1516,"y":24,"z":-684},"axis":"","ymin":0,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"A Plateau"},
++{"id":"ramp_catwalk_a","kind":"ramp","min":{"x":700,"y":0,"z":-700},"max":{"x":900,"y":24,"z":-420},"axis":"z","ymin":24,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Catwalk Ramp"},
++{"id":"ramp_ticket","kind":"ramp","min":{"x":700,"y":0,"z":-1780},"max":{"x":960,"y":24,"z":-1500},"axis":"z","ymin":0,"ymax":24,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Ticket Ramp"},
++{"id":"ramp_rambla_a","kind":"ramp","min":{"x":1150,"y":0,"z":-700},"max":{"x":1500,"y":24,"z":-450},"axis":"z","ymin":24,"ymax":0,"material":"sand_floor","penetrable":false,"thickness":0,"name":"Rambla Ramp"},
++{"id":"ramp_pit_north","kind":"ramp","min":{"x":1150,"y":-24,"z":-120},"max":{"x":1500,"y":0,"z":100},"axis":"z","ymin":0,"ymax":-24,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Pit Ramp North"},
++{"id":"ramp_pit_south","kind":"ramp","min":{"x":1150,"y":-24,"z":450},"max":{"x":1500,"y":0,"z":650},"axis":"z","ymin":-24,"ymax":0,"material":"cobble_floor","penetrable":false,"thickness":0,"name":"Pit Ramp South"},
++{"id":"mid_door_west","kind":"box","min":{"x":-250,"y":0,"z":810},"max":{"x":-50,"y":96,"z":826},"axis":"","ymin":0,"ymax":0,"material":"wood_door","penetrable":true,"thickness":16,"name":"Mid Door West"},
++{"id":"mid_door_east","kind":"box","min":{"x":50,"y":0,"z":810},"max":{"x":250,"y":96,"z":826},"axis":"","ymin":0,"ymax":0,"material":"wood_door","penetrable":true,"thickness":16,"name":"Mid Door East"},
++{"id":"window_wall_west","kind":"box","min":{"x":-100,"y":0,"z":-1024},"max":{"x":60,"y":128,"z":-1000},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":true,"thickness":24,"name":"Window Wall West"},
++{"id":"window_wall_east","kind":"box","min":{"x":240,"y":0,"z":-1024},"max":{"x":300,"y":128,"z":-1000},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":true,"thickness":24,"name":"Window Wall East"},
++{"id":"window_door_wall_west","kind":"box","min":{"x":-100,"y":0,"z":-1250},"max":{"x":100,"y":128,"z":-1226},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":true,"thickness":24,"name":"Window Door Wall West"},
++{"id":"window_door_wall_east","kind":"box","min":{"x":260,"y":0,"z":-1250},"max":{"x":350,"y":128,"z":-1226},"axis":"","ymin":0,"ymax":0,"material":"plaster_wall","penetrable":true,"thickness":24,"name":"Window Door Wall East"},
++{"id":"bazaar_arch_one_west","kind":"box","min":{"x":-1450,"y":0,"z":540},"max":{"x":-1400,"y":220,"z":580},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch One West"},
++{"id":"bazaar_arch_one_east","kind":"box","min":{"x":-1200,"y":0,"z":540},"max":{"x":-1150,"y":220,"z":580},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch One East"},
++{"id":"bazaar_arch_two_west","kind":"box","min":{"x":-1600,"y":0,"z":-260},"max":{"x":-1550,"y":220,"z":-220},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch Two West"},
++{"id":"bazaar_arch_two_east","kind":"box","min":{"x":-1350,"y":0,"z":-260},"max":{"x":-1300,"y":220,"z":-220},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":40,"name":"Bazaar Arch Two East"},
++{"id":"b_well","kind":"box","min":{"x":-1290,"y":0,"z":-1140},"max":{"x":-1150,"y":84,"z":-1000},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":140,"name":"Well"},
++{"id":"b_stall_counter","kind":"box","min":{"x":-1520,"y":0,"z":-1330},"max":{"x":-1440,"y":48,"z":-1250},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":40,"name":"B Stall Counter"},
++{"id":"b_crate","kind":"box","min":{"x":-990,"y":0,"z":-910},"max":{"x":-910,"y":64,"z":-830},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"B Crate"},
++{"id":"b_stone_block","kind":"box","min":{"x":-1480,"y":0,"z":-880},"max":{"x":-1410,"y":64,"z":-810},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":70,"name":"B Stone Block"},
++{"id":"market_stall","kind":"box","min":{"x":-790,"y":0,"z":-1390},"max":{"x":-700,"y":48,"z":-1330},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":40,"name":"Market Stall"},
++{"id":"b_connector_crate","kind":"box","min":{"x":-960,"y":0,"z":-650},"max":{"x":-900,"y":64,"z":-590},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"B Connector Crate"},
++{"id":"b_link_crate","kind":"box","min":{"x":-520,"y":0,"z":-460},"max":{"x":-460,"y":64,"z":-400},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"B Link Crate"},
++{"id":"mid_crate_a","kind":"box","min":{"x":-140,"y":0,"z":80},"max":{"x":-60,"y":64,"z":160},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Mid Crate A"},
++{"id":"mid_crate_b","kind":"box","min":{"x":90,"y":0,"z":-220},"max":{"x":170,"y":64,"z":-140},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Mid Crate B"},
++{"id":"mid_north_crate","kind":"box","min":{"x":-280,"y":0,"z":-760},"max":{"x":-220,"y":64,"z":-700},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Mid North Crate"},
++{"id":"window_crate","kind":"box","min":{"x":280,"y":0,"z":-1220},"max":{"x":340,"y":64,"z":-1160},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Window Crate"},
++{"id":"catwalk_crate","kind":"box","min":{"x":520,"y":0,"z":-260},"max":{"x":580,"y":64,"z":-200},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Catwalk Crate"},
++{"id":"center_crate_a","kind":"box","min":{"x":1020,"y":24,"z":-1060},"max":{"x":1100,"y":88,"z":-980},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Center Crate A"},
++{"id":"center_crate_b","kind":"box","min":{"x":1120,"y":24,"z":-1030},"max":{"x":1200,"y":88,"z":-950},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Center Crate B"},
++{"id":"a_firebox","kind":"box","min":{"x":1390,"y":24,"z":-1230},"max":{"x":1480,"y":84,"z":-1140},"axis":"","ymin":0,"ymax":0,"material":"metal","penetrable":false,"thickness":90,"name":"Firebox"},
++{"id":"a_crate_north","kind":"box","min":{"x":1050,"y":24,"z":-1430},"max":{"x":1130,"y":88,"z":-1350},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"A Crate North"},
++{"id":"a_stone_cover","kind":"box","min":{"x":1240,"y":24,"z":-1330},"max":{"x":1320,"y":88,"z":-1250},"axis":"","ymin":0,"ymax":0,"material":"stone_wall","penetrable":false,"thickness":80,"name":"A Stone Cover"},
++{"id":"rambla_crate_a","kind":"box","min":{"x":1200,"y":0,"z":740},"max":{"x":1260,"y":64,"z":800},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Rambla Crate A"},
++{"id":"rambla_crate_b","kind":"box","min":{"x":1400,"y":0,"z":-300},"max":{"x":1460,"y":64,"z":-240},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Rambla Crate B"},
++{"id":"bazaar_nook_crate","kind":"box","min":{"x":-1450,"y":0,"z":620},"max":{"x":-1390,"y":64,"z":680},"axis":"","ymin":0,"ymax":0,"material":"wood_crate","penetrable":true,"thickness":48,"name":"Bazaar Nook Crate"}
++],
++"props":[
++{"kind":"balcony","name":"Balcony","min":[1080,150,-1520],"max":[1340,178,-1400],"material":"wood_door"},
++{"kind":"balcony","name":"Balcony Rail","min":[1080,178,-1520],"max":[1340,196,-1500],"material":"metal"},
++{"kind":"awning","name":"Bazaar Awning One","min":[-1470,150,560],"max":[-1130,170,700],"material":"awning"},
++{"kind":"awning","name":"Bazaar Awning Two","min":[-1620,150,-300],"max":[-1280,170,-180],"material":"awning"},
++{"kind":"awning","name":"Market Awning","min":[-810,130,-1420],"max":[-560,150,-1300],"material":"awning"},
++{"kind":"awning","name":"Window Awning","min":[-110,140,-1010],"max":[40,160,-960],"material":"awning"},
++{"kind":"roof","name":"Market Roof","min":[-810,170,-1460],"max":[-540,220,-1090],"material":"terracotta"},
++{"kind":"roof","name":"Bazaar Roof","min":[-1620,220,-710],"max":[-1290,280,210],"material":"terracotta"},
++{"kind":"roof","name":"Warden Roof","min":[-520,220,-1820],"max":[-80,280,-1500],"material":"terracotta"},
++{"kind":"arch","name":"Bazaar Arch Decoration One","min":[-1450,220,540],"max":[-1150,260,580],"material":"terracotta"},
++{"kind":"arch","name":"Bazaar Arch Decoration Two","min":[-1600,220,-260],"max":[-1300,260,-220],"material":"terracotta"}
++],
++"spawns":{"raiders":[{"pos":{"x":-240,"y":0,"z":1680},"yaw":0},{"pos":{"x":-120,"y":0,"z":1740},"yaw":0},{"pos":{"x":0,"y":0,"z":1780},"yaw":0},{"pos":{"x":120,"y":0,"z":1740},"yaw":0},{"pos":{"x":240,"y":0,"z":1680},"yaw":0}],"wardens":[{"pos":{"x":-240,"y":0,"z":-1600},"yaw":3.141593},{"pos":{"x":-120,"y":0,"z":-1640},"yaw":3.141593},{"pos":{"x":0,"y":0,"z":-1660},"yaw":3.141593},{"pos":{"x":120,"y":0,"z":-1640},"yaw":3.141593},{"pos":{"x":240,"y":0,"z":-1600},"yaw":3.141593}]},
++"bombsites":{"a":{"minx":900,"maxx":1400,"minz":-1400,"maxz":-800},"b":{"minx":-1500,"maxx":-900,"minz":-1400,"maxz":-800}},
++"buyzones":{"raiders":{"minx":-450,"maxx":450,"minz":1300,"maxz":1900},"wardens":{"minx":-500,"maxx":500,"minz":-1800,"maxz":-1250}},
++"callouts":[
++{"name":"Center Crates","rect":{"minx":980,"maxx":1220,"minz":-1120,"maxz":-880}},
++{"name":"Long Doors","rect":{"minx":1100,"maxx":1550,"minz":950,"maxz":1250}},
++{"name":"Window","rect":{"minx":-100,"maxx":350,"minz":-1350,"maxz":-1000}},
++{"name":"Ticket","rect":{"minx":450,"maxx":950,"minz":-1600,"maxz":-950}},
++{"name":"Market","rect":{"minx":-1000,"maxx":-550,"minz":-1450,"maxz":-950}},
++{"name":"Raider Spawn","rect":{"minx":-450,"maxx":450,"minz":1300,"maxz":1900}},
++{"name":"Warden Spawn","rect":{"minx":-500,"maxx":500,"minz":-1800,"maxz":-1250}},
++{"name":"Mid Plaza","rect":{"minx":-300,"maxx":300,"minz":-350,"maxz":700}},
++{"name":"A Site","rect":{"minx":700,"maxx":1500,"minz":-1500,"maxz":-700}},
++{"name":"B Site","rect":{"minx":-1600,"maxx":-800,"minz":-1500,"maxz":-700}},
++{"name":"Catwalk","rect":{"minx":300,"maxx":900,"minz":-500,"maxz":-100}},
++{"name":"Bazaar","rect":{"minx":-1600,"maxx":-1050,"minz":-650,"maxz":950}},
++{"name":"Rambla","rect":{"minx":1050,"maxx":1600,"minz":-650,"maxz":1250}},
++{"name":"Mid Doors","rect":{"minx":-250,"maxx":250,"minz":700,"maxz":950}}
++]
++}

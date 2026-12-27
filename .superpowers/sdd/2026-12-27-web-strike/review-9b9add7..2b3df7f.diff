@@ -1,0 +1,2363 @@
+# Review package: 9b9add7..2b3df7f
+
+## Commits
+commit 2b3df7f211696b86e56a3c22a29451e5ea9f37cb
+Author: maecry <maecry@users.noreply.github.com>
+Date:   Sun Dec 27 20:47:37 2026 +0700
+
+    feat: add reference vpk and weapon data importer
+
+## Files changed
+ shared/data/tuning.json          | 396 ++++++++++++++++++++++++++
+ tools/importer/package.json      |  18 ++
+ tools/importer/src/cli.ts        |  71 +++++
+ tools/importer/src/items.test.ts | 313 +++++++++++++++++++++
+ tools/importer/src/items.ts      | 581 +++++++++++++++++++++++++++++++++++++++
+ tools/importer/src/keyvalues.ts  | 135 +++++++++
+ tools/importer/src/roster.ts     | 361 ++++++++++++++++++++++++
+ tools/importer/src/vpk.test.ts   | 191 +++++++++++++
+ tools/importer/src/vpk.ts        | 197 +++++++++++++
+ tools/importer/tsconfig.json     |  17 ++
+ 10 files changed, 2280 insertions(+)
+
+## Diff
+diff --git a/shared/data/tuning.json b/shared/data/tuning.json
+new file mode 100644
+index 0000000..128d2c6
+--- /dev/null
++++ b/shared/data/tuning.json
+@@ -0,0 +1,396 @@
++{
++  "economy": {
++    "startMoney": 800,
++    "maxMoney": 16000,
++    "winReward": 3250,
++    "plantBonus": 800,
++    "lossLadder": [1400, 1900, 2400, 2900, 3400],
++    "buyTimeSeconds": 20
++  },
++  "weapons": {
++    "blade": {
++      "reloadTime": 0,
++      "drawTime": 0.5,
++      "killReward": 1500,
++      "fireModes": ["melee"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/knife/knife_slash1.wav",
++        "reload": "",
++        "draw": "sound/weapons/knife/knife_deploy1.wav",
++        "clipout": "",
++        "clipin": "",
++        "bolt": "",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": ""
++      }
++    },
++    "sparrow": {
++      "reloadTime": 2.2,
++      "drawTime": 1.0,
++      "killReward": 300,
++      "fireModes": ["semi-auto", "burst"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/glock18/glock_01.wav",
++        "reload": "sound/weapons/glock18/glock_clipout.wav",
++        "draw": "sound/weapons/glock18/glock_draw.wav",
++        "clipout": "sound/weapons/glock18/glock_clipout.wav",
++        "clipin": "sound/weapons/glock18/glock_clipin.wav",
++        "bolt": "sound/weapons/glock18/glock_slideback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_pistol.wav"
++      }
++    },
++    "hush": {
++      "reloadTime": 2.2,
++      "drawTime": 1.0,
++      "killReward": 300,
++      "fireModes": ["semi-auto"],
++      "zoom": [],
++      "silencer": true,
++      "sounds": {
++        "fire": "sound/weapons/usp/usp_01.wav",
++        "reload": "sound/weapons/usp/usp_clipout.wav",
++        "draw": "sound/weapons/usp/usp_draw.wav",
++        "clipout": "sound/weapons/usp/usp_clipout.wav",
++        "clipin": "sound/weapons/usp/usp_clipin.wav",
++        "bolt": "sound/weapons/usp/usp_slideback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_pistol.wav"
++      }
++    },
++    "rook": {
++      "reloadTime": 2.2,
++      "drawTime": 1.0,
++      "killReward": 300,
++      "fireModes": ["semi-auto"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/p250/p250_01.wav",
++        "reload": "sound/weapons/p250/p250_clipout.wav",
++        "draw": "sound/weapons/p250/p250_draw.wav",
++        "clipout": "sound/weapons/p250/p250_clipout.wav",
++        "clipin": "sound/weapons/p250/p250_clipin.wav",
++        "bolt": "sound/weapons/p250/p250_slideback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_pistol.wav"
++      }
++    },
++    "hammer": {
++      "reloadTime": 2.2,
++      "drawTime": 1.0,
++      "killReward": 300,
++      "fireModes": ["semi-auto"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/deagle/deagle_01.wav",
++        "reload": "sound/weapons/deagle/de_clipout.wav",
++        "draw": "sound/weapons/deagle/de_draw.wav",
++        "clipout": "sound/weapons/deagle/de_clipout.wav",
++        "clipin": "sound/weapons/deagle/de_clipin.wav",
++        "bolt": "sound/weapons/deagle/de_slideback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_pistol.wav"
++      }
++    },
++    "wasp": {
++      "reloadTime": 3.15,
++      "drawTime": 1.0,
++      "killReward": 600,
++      "fireModes": ["full-auto"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/mac10/mac10_01.wav",
++        "reload": "sound/weapons/mac10/mac10_clipout.wav",
++        "draw": "sound/weapons/mac10/mac10_draw.wav",
++        "clipout": "sound/weapons/mac10/mac10_clipout.wav",
++        "clipin": "sound/weapons/mac10/mac10_clipin.wav",
++        "bolt": "sound/weapons/mac10/mac10_boltback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_rifle.wav"
++      }
++    },
++    "veil": {
++      "reloadTime": 2.1,
++      "drawTime": 1.0,
++      "killReward": 600,
++      "fireModes": ["full-auto"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/mp9/mp9_01.wav",
++        "reload": "sound/weapons/mp9/mp9_clipout.wav",
++        "draw": "sound/weapons/mp9/mp9_draw.wav",
++        "clipout": "sound/weapons/mp9/mp9_clipout.wav",
++        "clipin": "sound/weapons/mp9/mp9_clipin.wav",
++        "bolt": "sound/weapons/mp9/mp9_boltback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_rifle.wav"
++      }
++    },
++    "jackal": {
++      "reloadTime": 3.0,
++      "drawTime": 1.0,
++      "killReward": 300,
++      "fireModes": ["full-auto"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/galilar/galil_01.wav",
++        "reload": "sound/weapons/galilar/galil_clipout.wav",
++        "draw": "sound/weapons/galilar/galil_draw.wav",
++        "clipout": "sound/weapons/galilar/galil_clipout.wav",
++        "clipin": "sound/weapons/galilar/galil_clipin.wav",
++        "bolt": "sound/weapons/galilar/galil_boltback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_rifle.wav"
++      }
++    },
++    "lynx": {
++      "reloadTime": 3.3,
++      "drawTime": 1.0,
++      "killReward": 300,
++      "fireModes": ["full-auto", "burst"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/famas/famas_01.wav",
++        "reload": "sound/weapons/famas/famas_clipout.wav",
++        "draw": "sound/weapons/famas/famas_draw.wav",
++        "clipout": "sound/weapons/famas/famas_clipout.wav",
++        "clipin": "sound/weapons/famas/famas_clipin.wav",
++        "bolt": "sound/weapons/famas/famas_boltback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_rifle.wav"
++      }
++    },
++    "marauder": {
++      "reloadTime": 2.5,
++      "drawTime": 1.0,
++      "killReward": 300,
++      "fireModes": ["full-auto"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/ak47/ak47_01.wav",
++        "reload": "sound/weapons/ak47/ak47_clipout.wav",
++        "draw": "sound/weapons/ak47/ak47_draw.wav",
++        "clipout": "sound/weapons/ak47/ak47_clipout.wav",
++        "clipin": "sound/weapons/ak47/ak47_clipin.wav",
++        "bolt": "sound/weapons/ak47/ak47_boltpull.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_rifle.wav"
++      }
++    },
++    "sentinel": {
++      "reloadTime": 3.1,
++      "drawTime": 1.0,
++      "killReward": 300,
++      "fireModes": ["full-auto"],
++      "zoom": [],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/m4a1/m4a1_01.wav",
++        "reload": "sound/weapons/m4a1/m4a1_clipout.wav",
++        "draw": "sound/weapons/m4a1/m4a1_draw.wav",
++        "clipout": "sound/weapons/m4a1/m4a1_clipout.wav",
++        "clipin": "sound/weapons/m4a1/m4a1_clipin.wav",
++        "bolt": "sound/weapons/m4a1/m4a1_boltback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_rifle.wav"
++      }
++    },
++    "wraith": {
++      "reloadTime": 3.1,
++      "drawTime": 1.0,
++      "killReward": 300,
++      "fireModes": ["full-auto"],
++      "zoom": [],
++      "silencer": true,
++      "sounds": {
++        "fire": "sound/weapons/m4a1/m4a1_silencer_01.wav",
++        "reload": "sound/weapons/m4a1/m4a1_clipout.wav",
++        "draw": "sound/weapons/m4a1/m4a1_draw.wav",
++        "clipout": "sound/weapons/m4a1/m4a1_clipout.wav",
++        "clipin": "sound/weapons/m4a1/m4a1_clipin.wav",
++        "bolt": "sound/weapons/m4a1/m4a1_silencer_boltback.wav",
++        "zoomIn": "",
++        "zoomOut": "",
++        "empty": "sound/weapons/clipempty_rifle.wav"
++      }
++    },
++    "kestrel": {
++      "reloadTime": 3.7,
++      "drawTime": 1.25,
++      "killReward": 300,
++      "fireModes": ["bolt-action"],
++      "zoom": [
++        { "fov": 40, "time": 0.05 },
++        { "fov": 15, "time": 0.05 }
++      ],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/ssg08/ssg08_01.wav",
++        "reload": "sound/weapons/ssg08/ssg08_clipout.wav",
++        "draw": "sound/weapons/ssg08/ssg08_draw.wav",
++        "clipout": "sound/weapons/ssg08/ssg08_clipout.wav",
++        "clipin": "sound/weapons/ssg08/ssg08_clipin.wav",
++        "bolt": "sound/weapons/ssg08/ssg08_boltback.wav",
++        "zoomIn": "sound/weapons/ssg08/zoom.wav",
++        "zoomOut": "sound/weapons/ssg08/zoom.wav",
++        "empty": "sound/weapons/clipempty_rifle.wav"
++      }
++    },
++    "titan": {
++      "reloadTime": 3.7,
++      "drawTime": 1.25,
++      "killReward": 100,
++      "fireModes": ["bolt-action"],
++      "zoom": [
++        { "fov": 40, "time": 0.05 },
++        { "fov": 10, "time": 0.05 }
++      ],
++      "silencer": false,
++      "sounds": {
++        "fire": "sound/weapons/awp/awp_01.wav",
++        "reload": "sound/weapons/awp/awp_clipout.wav",
++        "draw": "sound/weapons/awp/awp_draw.wav",
++        "clipout": "sound/weapons/awp/awp_clipout.wav",
++        "clipin": "sound/weapons/awp/awp_clipin.wav",
++        "bolt": "sound/weapons/awp/awp_boltback.wav",
++        "zoomIn": "sound/weapons/awp/zoom.wav",
++        "zoomOut": "sound/weapons/awp/zoom.wav",
++        "empty": "sound/weapons/clipempty_rifle.wav"
++      }
++    }
++  },
++  "grenades": {
++    "frag": {
++      "killReward": 300,
++      "spec": {
++        "fuseSeconds": 1.5,
++        "radius": 350,
++        "durationSeconds": 0,
++        "maxDamage": 98,
++        "dps": 0,
++        "throwSpeed": 750,
++        "underhandSpeed": 450,
++        "restitution": 0.55,
++        "friction": 0.6,
++        "flashMaxSeconds": 0,
++        "flashMinDot": 0
++      }
++    },
++    "flashbang": {
++      "killReward": 300,
++      "spec": {
++        "fuseSeconds": 1.5,
++        "radius": 1024,
++        "durationSeconds": 0,
++        "maxDamage": 0,
++        "dps": 0,
++        "throwSpeed": 750,
++        "underhandSpeed": 450,
++        "restitution": 0.55,
++        "friction": 0.6,
++        "flashMaxSeconds": 5,
++        "flashMinDot": 0.5
++      }
++    },
++    "smoke": {
++      "killReward": 300,
++      "spec": {
++        "fuseSeconds": 1.5,
++        "radius": 144,
++        "durationSeconds": 18,
++        "maxDamage": 0,
++        "dps": 0,
++        "throwSpeed": 750,
++        "underhandSpeed": 450,
++        "restitution": 0.55,
++        "friction": 0.6,
++        "flashMaxSeconds": 0,
++        "flashMinDot": 0
++      }
++    },
++    "firebomb": {
++      "killReward": 300,
++      "spec": {
++        "fuseSeconds": 0,
++        "radius": 150,
++        "durationSeconds": 7,
++        "maxDamage": 0,
++        "dps": 40,
++        "throwSpeed": 750,
++        "underhandSpeed": 450,
++        "restitution": 0.55,
++        "friction": 0.6,
++        "flashMaxSeconds": 0,
++        "flashMinDot": 0
++      }
++    },
++    "incendiary": {
++      "killReward": 300,
++      "spec": {
++        "fuseSeconds": 0,
++        "radius": 150,
++        "durationSeconds": 7,
++        "maxDamage": 0,
++        "dps": 40,
++        "throwSpeed": 750,
++        "underhandSpeed": 450,
++        "restitution": 0.55,
++        "friction": 0.6,
++        "flashMaxSeconds": 0,
++        "flashMinDot": 0
++      }
++    },
++    "charge": {
++      "killReward": 0,
++      "spec": {
++        "fuseSeconds": 0,
++        "radius": 0,
++        "durationSeconds": 0,
++        "maxDamage": 0,
++        "dps": 0,
++        "throwSpeed": 0,
++        "underhandSpeed": 0,
++        "restitution": 0,
++        "friction": 0,
++        "flashMaxSeconds": 0,
++        "flashMinDot": 0
++      }
++    }
++  },
++  "mapMaterials": {
++    "sand_floor": "materials/anubis/sand_ground01.vmt",
++    "cobble_floor": "materials/cobblestone/hr_c/inferno/cobblestone_a.vmt",
++    "sand_wall": "materials/anubis/sandstone_wall01.vmt",
++    "plaster_wall": "materials/anubis/plaster_wall01_bot.vmt",
++    "stone_wall": "materials/anubis/sandstone_wall03.vmt",
++    "terracotta": "materials/de_cbble/rooftile_a_01.vmt",
++    "wood_door": "materials/de_cbble/door_wood_exterior_01.vmt",
++    "wood_crate": "materials/de_cbble/cratesm01.vmt",
++    "metal": "materials/metal/door01.vmt",
++    "shutter": "materials/metal/hr_metal/hr_metal_shutters_02.vmt",
++    "dark_stone": "materials/cobblestone/hr_c/inferno/cobblestone_b.vmt",
++    "awning": "materials/models/props/de_dust/hr_dust/dust_awnings/dust_awning_fabric_01.vmt"
++  }
++}
+diff --git a/tools/importer/package.json b/tools/importer/package.json
+new file mode 100644
+index 0000000..9ded60d
+--- /dev/null
++++ b/tools/importer/package.json
+@@ -0,0 +1,18 @@
++{
++  "name": "@web-strike/importer",
++  "private": true,
++  "version": "0.0.0",
++  "type": "module",
++  "scripts": {
++    "import": "tsx src/cli.ts",
++    "test": "vitest",
++    "build": "tsc --noEmit",
++    "typecheck": "tsc --noEmit"
++  },
++  "devDependencies": {
++    "@types/node": "^24.0.0",
++    "tsx": "^4.20.0",
++    "typescript": "^5.9.0",
++    "vitest": "^4.0.0"
++  }
++}
+diff --git a/tools/importer/src/cli.ts b/tools/importer/src/cli.ts
+new file mode 100644
+index 0000000..c806068
+--- /dev/null
++++ b/tools/importer/src/cli.ts
+@@ -0,0 +1,71 @@
++import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
++import { join, resolve } from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { buildGameData, loadTuning, type GameData } from './items';
++
++export interface ImportReport {
++  stage: 'data';
++  sourceDir: string;
++  generatedAt: string;
++  counts: { weapons: number; grenades: number; gear: number };
++  warnings: string[];
++}
++
++/** Data stage of the importer: validates the source root and writes generated/data/*.json. */
++export function runDataStage(sourceDir: string, repoRoot: string): { data: GameData; report: ImportReport } {
++  const itemsPath = join(sourceDir, 'scripts', 'items', 'items_game.txt');
++  const vpkPath = join(sourceDir, 'pak01_dir.vpk');
++  const missing = [itemsPath, vpkPath].filter((path) => !existsSync(path));
++  if (missing.length > 0) {
++    throw new Error(
++      `Invalid reference game directory "${sourceDir}": missing ${missing.join(', ')}. ` +
++        'Pass the local reference-game directory that contains scripts/items/items_game.txt and pak01_dir.vpk.',
++    );
++  }
++
++  const tuningPath = join(repoRoot, 'shared', 'data', 'tuning.json');
++  const data = buildGameData(sourceDir, loadTuning(tuningPath));
++
++  const outDir = join(repoRoot, 'generated', 'data');
++  mkdirSync(outDir, { recursive: true });
++  writeFileSync(join(outDir, 'weapons.json'), `${JSON.stringify(data, null, 2)}\n`);
++
++  const report: ImportReport = {
++    stage: 'data',
++    sourceDir: resolve(sourceDir),
++    generatedAt: new Date().toISOString(),
++    counts: {
++      weapons: Object.keys(data.weapons).length,
++      grenades: Object.keys(data.grenades).length,
++      gear: Object.keys(data.gear).length,
++    },
++    warnings: [],
++  };
++  writeFileSync(join(outDir, 'import-report.json'), `${JSON.stringify(report, null, 2)}\n`);
++  return { data, report };
++}
++
++function main(argv: string[]): number {
++  const [sourceDir, repoRoot] = argv;
++  if (!sourceDir || !repoRoot) {
++    console.error('Usage: npm --prefix tools/importer run import -- <sourceDir> <repoRoot>');
++    return 1;
++  }
++  // `npm --prefix tools/importer run import -- <src> .` runs with cwd=tools/importer; INIT_CWD is the caller's cwd.
++  const repoRootAbs = resolve(process.env.INIT_CWD ?? process.cwd(), repoRoot);
++  const { report } = runDataStage(sourceDir, repoRootAbs);
++  const outPath = join(repoRootAbs, 'generated', 'data', 'weapons.json');
++  console.log(
++    `Wrote ${outPath} (${report.counts.weapons} weapons, ${report.counts.grenades} grenades, ${report.counts.gear} gear)`,
++  );
++  return 0;
++}
++
++if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++  try {
++    process.exitCode = main(process.argv.slice(2));
++  } catch (err) {
++    console.error(`Import failed: ${(err as Error).message}`);
++    process.exitCode = 1;
++  }
++}
+diff --git a/tools/importer/src/items.test.ts b/tools/importer/src/items.test.ts
+new file mode 100644
+index 0000000..793fe9b
+--- /dev/null
++++ b/tools/importer/src/items.test.ts
+@@ -0,0 +1,313 @@
++import { readFileSync } from 'node:fs';
++import { join, resolve } from 'node:path';
++import { describe, expect, it } from 'vitest';
++import { buildGameData, buildGameDataFromItems, loadItemsGame, loadTuning, resolvePrefab } from './items';
++import { GEAR_IDS, GRENADE_IDS, ROSTER, WEAPON_IDS } from './roster';
++import { openVPK } from './vpk';
++
++const TUNING_PATH = resolve(import.meta.dirname, '../../../shared/data/tuning.json');
++
++describe('parseKeyValues', () => {
++  it('parses nested objects, quoted/unquoted tokens, comments and escapes', async () => {
++    const { parseKeyValues } = await import('./keyvalues');
++    const text = `\uFEFF// leading comment "with quotes" { }
++"root"
++{
++    // line comment { "ignored" "yes" }
++    "name"        "Web-Strike"
++    unquoted      value
++    "nested"
++    {
++        "num"     "42"
++        "float"   "-1.5"
++        "escaped" "say \\"hi\\" \\\\ there"
++        "empty"   ""
++        "inner"   { "deep" "a b c" }
++    }
++    "brace_in_quote" "a { b } c // not a comment"
++}
++"top" "level"`;
++    const kv = parseKeyValues(text);
++    expect(kv).toEqual({
++      root: {
++        name: 'Web-Strike',
++        unquoted: 'value',
++        nested: {
++          num: '42',
++          float: '-1.5',
++          escaped: 'say "hi" \\ there',
++          empty: '',
++          inner: { deep: 'a b c' },
++        },
++        brace_in_quote: 'a { b } c // not a comment',
++      },
++      top: 'level',
++    });
++  });
++
++  it('merges repeated object blocks and lets later scalar keys win', async () => {
++    const { parseKeyValues } = await import('./keyvalues');
++    expect(parseKeyValues('"a" { "x" "1" } "a" { "y" "2" } "a" { "x" "3" }')).toEqual({
++      a: { x: '3', y: '2' },
++    });
++    expect(parseKeyValues('"k" "first" "k" "second"')).toEqual({ k: 'second' });
++  });
++
++  it('throws with context on unbalanced braces or unterminated strings', async () => {
++    const { parseKeyValues } = await import('./keyvalues');
++    expect(() => parseKeyValues('"a" { "b" "c"')).toThrow(/unexpected end|unterminated/i);
++    expect(() => parseKeyValues('"a" "unterminated')).toThrow(/unterminated|end of/i);
++    expect(() => parseKeyValues('} "a" "b"')).toThrow(/unexpected/i);
++  });
++});
++
++describe('roster', () => {
++  it('uses original Web-Strike names and ids only', () => {
++    expect(WEAPON_IDS).toHaveLength(14);
++    expect(GRENADE_IDS).toEqual(['frag', 'flashbang', 'smoke', 'firebomb', 'incendiary', 'charge']);
++    expect(GEAR_IDS).toEqual(['vest', 'vest_helmet', 'defuse_kit']);
++    const names: Record<string, string> = {
++      blade: 'Ranger Blade',
++      sparrow: 'Sparrow',
++      hush: 'Hush',
++      rook: 'Rook',
++      hammer: 'Hammer',
++      wasp: 'Wasp',
++      veil: 'Veil',
++      jackal: 'Jackal',
++      lynx: 'Lynx',
++      marauder: 'Marauder',
++      sentinel: 'Sentinel',
++      wraith: 'Wraith',
++      kestrel: 'Kestrel',
++      titan: 'Titan',
++      frag: 'Frag Grenade',
++      flashbang: 'Flashbang',
++      smoke: 'Smoke Grenade',
++      firebomb: 'Firebomb',
++      incendiary: 'Incendiary',
++      charge: 'Charge',
++      vest: 'Armor Vest',
++      vest_helmet: 'Vest + Helmet',
++      defuse_kit: 'Defuse Kit',
++    };
++    for (const id of [...WEAPON_IDS, ...GRENADE_IDS, ...GEAR_IDS]) {
++      expect(ROSTER[id]?.name).toBe(names[id]);
++      expect(ROSTER[id]?.id).toBe(id);
++    }
++  });
++});
++
++describe('loadTuning', () => {
++  it('reads hand-authored tuning with authority values from the plan', () => {
++    const tuning = loadTuning(TUNING_PATH);
++    expect(tuning.economy).toEqual({
++      startMoney: 800,
++      maxMoney: 16000,
++      winReward: 3250,
++      plantBonus: 800,
++      lossLadder: [1400, 1900, 2400, 2900, 3400],
++      buyTimeSeconds: 20,
++    });
++    expect(tuning.weapons.marauder).toBeDefined();
++    expect(tuning.weapons.marauder?.sounds.fire).toMatch(/\.wav$/);
++  });
++});
++
++const sourceDir = process.env.SOURCE_GAME_DIR;
++const hasInstall = Boolean(sourceDir && sourceDir.length > 0);
++
++describe.skipIf(!hasInstall)('items game (reference install)', () => {
++  const dir = sourceDir ?? '';
++  const tuning = loadTuning(TUNING_PATH);
++
++  it('loads items_game and resolves prefab inheritance', () => {
++    const items = loadItemsGame(dir);
++    const prefabs = items.prefabs as Record<string, Record<string, unknown>>;
++    expect(prefabs.weapon_ak47_prefab).toBeDefined();
++    const ak = resolvePrefab(items, 'weapon_ak47_prefab');
++    const attrs = ak.attributes as Record<string, string>;
++    expect(attrs.damage).toBe('36');
++    expect(attrs['max player speed']).toBe('215');
++    // Inherited from the `rifle` prefab chain.
++    expect(attrs['item_type_name']).toBeUndefined();
++    expect(ak.item_type_name).toBe('#CSGO_Type_Rifle');
++  });
++
++  it('builds weapons.json with every gun, grenade and gear id', () => {
++    const data = buildGameData(dir, tuning);
++    expect(Object.keys(data.weapons).sort()).toEqual([...WEAPON_IDS].sort());
++    expect(Object.keys(data.grenades).sort()).toEqual([...GRENADE_IDS].sort());
++    expect(Object.keys(data.gear).sort()).toEqual([...GEAR_IDS].sort());
++    expect(data.economy).toEqual(tuning.economy);
++
++    const weaponKeys = [
++      'id', 'name', 'category', 'slot', 'team', 'price', 'damage', 'armorRatio', 'penetration',
++      'range', 'rangeModifier', 'cycleTime', 'magSize', 'reserveMax', 'reloadTime', 'drawTime',
++      'maxSpeed', 'killReward', 'fireModes', 'zoom', 'silencer', 'inaccuracy', 'recoil', 'model',
++      'sounds',
++    ].sort();
++    for (const id of WEAPON_IDS) {
++      const w = data.weapons[id]!;
++      expect(Object.keys(w).sort(), id).toEqual(weaponKeys);
++      expect(Object.keys(w.inaccuracy).sort(), id).toEqual(
++        ['stand', 'crouch', 'move', 'jump', 'jumpInitial', 'land', 'fire', 'spread'].sort(),
++      );
++      expect(Object.keys(w.recoil).sort(), id).toEqual([
++        'angle', 'angleVariance', 'magnitude', 'magnitudeVariance', 'seed', 'heatPerShot',
++        'recoveryStand', 'recoveryStandFinal', 'recoveryCrouch', 'recoveryCrouchFinal',
++      ].sort());
++      expect(Object.keys(w.model).sort(), id).toEqual(['view', 'world', 'icon'].sort());
++      expect(Object.keys(w.sounds).sort(), id).toEqual([
++        'fire', 'reload', 'draw', 'clipout', 'clipin', 'bolt', 'zoomIn', 'zoomOut', 'empty',
++      ].sort());
++      expect(w.name, id).toBe(ROSTER[id]?.name);
++      expect(w.model.view, id).toMatch(/^\/assets\/local\/models\//);
++      expect(w.model.world, id).toMatch(/^\/assets\/local\/models\//);
++      expect(w.model.icon, id).toBe(`/assets/local/icons/${id}.webp`);
++      expect(w.sounds.fire, id).toMatch(new RegExp(`^/assets/local/sounds/${id}/fire\\.wav$`));
++      for (const value of w.fireModes) expect(typeof value).toBe('string');
++      expect(Array.isArray(w.zoom)).toBe(true);
++      expect(typeof w.silencer).toBe('boolean');
++    }
++    for (const id of GRENADE_IDS) {
++      const g = data.grenades[id]!;
++      expect(Object.keys(g).sort(), id).toEqual(
++        ['id', 'name', 'price', 'team', 'killReward', 'icon', 'model', 'spec'].sort(),
++      );
++      expect(Object.keys(g.spec).sort(), id).toEqual(
++        ['fuseSeconds', 'radius', 'durationSeconds', 'maxDamage', 'dps', 'throwSpeed',
++          'underhandSpeed', 'restitution', 'friction', 'flashMaxSeconds', 'flashMinDot'].sort(),
++      );
++      expect(g.name, id).toBe(ROSTER[id]?.name);
++      expect(g.icon, id).toBe(`/assets/local/icons/${id}.webp`);
++      expect(g.model, id).toMatch(/^\/assets\/local\/models\//);
++    }
++    for (const id of GEAR_IDS) {
++      const g = data.gear[id]!;
++      expect(Object.keys(g).sort(), id).toEqual(['id', 'name', 'price', 'team', 'icon'].sort());
++      expect(g.name, id).toBe(ROSTER[id]?.name);
++      expect(g.icon, id).toBe(`/assets/local/icons/${id}.webp`);
++    }
++  });
++
++  it('matches the authoritative Marauder table and team rules', () => {
++    const data = buildGameData(dir, tuning);
++    expect(data.weapons.marauder).toMatchObject({
++      id: 'marauder',
++      name: 'Marauder',
++      category: 'rifle',
++      slot: 'primary',
++      team: 'raiders',
++      price: 2700,
++      damage: 36,
++      armorRatio: 1.55,
++      penetration: 2,
++      range: 8192,
++      cycleTime: 0.1,
++      magSize: 30,
++      reserveMax: 90,
++      maxSpeed: 215,
++      killReward: 300,
++    });
++    expect(data.weapons.sentinel?.team).toBe('wardens');
++    expect(data.weapons.hush?.team).toBe('wardens');
++    expect(data.weapons.jackal?.team).toBe('raiders');
++    expect(data.weapons.kestrel?.team).toBe('both');
++    expect(data.weapons.wraith?.team).toBe('wardens');
++    expect(data.grenades.firebomb?.team).toBe('raiders');
++    expect(data.grenades.incendiary?.team).toBe('wardens');
++    expect(data.grenades.charge?.team).toBe('raiders');
++    expect(data.gear.defuse_kit?.team).toBe('wardens');
++    expect(data.weapons.titan!.armorRatio).toBeGreaterThan(1);
++    expect(data.weapons.hush?.silencer).toBe(true);
++    expect(data.weapons.wraith?.silencer).toBe(true);
++    expect(data.weapons.marauder?.silencer).toBe(false);
++    expect(data.weapons.blade?.category).toBe('melee');
++    expect(data.weapons.blade?.slot).toBe('melee');
++    expect(data.weapons.blade?.team).toBe('both');
++  });
++
++  it('every roster/tuning model, icon and sound exists in the VPK', () => {
++    const vpk = openVPK(join(dir, 'pak01_dir.vpk'));
++    for (const id of WEAPON_IDS) {
++      const entry = ROSTER[id]!;
++      expect(vpk.find(`${entry.viewModel}.mdl`), `${id} viewmodel`).toBeDefined();
++      expect(vpk.find(`${entry.worldModel}.mdl`), `${id} worldmodel`).toBeDefined();
++      expect(vpk.find(entry.icon), `${id} icon`).toBeDefined();
++      const sounds = tuning.weapons[id]?.sounds;
++      expect(sounds, `${id} tuning sounds`).toBeDefined();
++      for (const [name, path] of Object.entries(sounds ?? {})) {
++        if (!path) continue;
++        expect(vpk.find(path), `${id} sound ${name}: ${path}`).toBeDefined();
++      }
++    }
++    for (const id of GRENADE_IDS) {
++      const entry = ROSTER[id]!;
++      expect(vpk.find(`${entry.model}.mdl`), `${id} model`).toBeDefined();
++      expect(vpk.find(entry.icon), `${id} icon`).toBeDefined();
++    }
++    for (const id of GEAR_IDS) {
++      expect(vpk.find(ROSTER[id]!.icon), `${id} icon`).toBeDefined();
++    }
++  });
++
++  it('map material VMTs in tuning exist in the VPK with a base VTF', () => {
++    const vpk = openVPK(join(dir, 'pak01_dir.vpk'));
++    const mats = tuning.mapMaterials ?? {};
++    expect(Object.keys(mats).sort()).toEqual([
++      'awning', 'cobble_floor', 'dark_stone', 'metal', 'plaster_wall', 'sand_floor',
++      'sand_wall', 'shutter', 'stone_wall', 'terracotta', 'wood_crate', 'wood_door',
++    ]);
++    for (const [key, vmtPath] of Object.entries(mats)) {
++      const vmt = vpk.find(vmtPath);
++      expect(vmt, `${key} VMT ${vmtPath}`).toBeDefined();
++      const text = vpk.read(vmt!).toString('latin1');
++      const match = /\$basetexture"?\s+"?([^"\r\n]+)"?/i.exec(text);
++      expect(match, `${key} $basetexture`).not.toBeNull();
++      const base = (match![1] ?? '').trim().replace(/\\/g, '/').toLowerCase();
++      const vtf = (base.startsWith('materials/') ? base : `materials/${base}`) + '.vtf';
++      expect(vpk.find(vtf), `${key} base VTF ${vtf}`).toBeDefined();
++    }
++  });
++
++  it('throws naming the weapon and attribute when a prefab attribute is missing', () => {
++    const items = loadItemsGame(dir);
++    const clone = structuredClone(items);
++    const prefabs = clone.prefabs as Record<string, { attributes?: Record<string, string> }>;
++    // "recoil seed" is not defaulted by any base prefab, so deleting it leaves a real gap.
++    delete prefabs.weapon_ak47_prefab?.attributes?.['recoil seed'];
++    expect(() => buildGameDataFromItems(clone, tuning)).toThrow(/marauder.*recoil seed/i);
++  });
++
++  it('throws naming the weapon and attribute when a base-provided attribute is removed everywhere', () => {
++    const items = loadItemsGame(dir);
++    const clone = structuredClone(items);
++    const prefabs = clone.prefabs as Record<string, { attributes?: Record<string, string> }>;
++    delete prefabs.weapon_ak47_prefab?.attributes?.damage;
++    delete prefabs.statted_item_base?.attributes?.damage;
++    expect(() => buildGameDataFromItems(clone, tuning)).toThrow(/marauder.*damage/i);
++  });
++
++  it('throws naming the weapon and tuning field when tuning is incomplete', () => {
++    const items = loadItemsGame(dir);
++    const badTuning = structuredClone(tuning);
++    const marauder = badTuning.weapons.marauder!;
++    delete (marauder as { reloadTime?: number }).reloadTime;
++    expect(() => buildGameDataFromItems(items, badTuning)).toThrow(/marauder.*reloadTime/);
++  });
++
++  it('rejects a team mismatch between the prefab and the spec table', () => {
++    const items = loadItemsGame(dir);
++    const clone = structuredClone(items);
++    const prefabs = clone.prefabs as Record<string, { used_by_classes?: Record<string, string> }>;
++    prefabs.weapon_ak47_prefab!.used_by_classes = { 'counter-terrorists': '1' };
++    expect(() => buildGameDataFromItems(clone, tuning)).toThrow(/marauder.*team/i);
++  });
++});
++
++describe('items_game without install', () => {
++  it('readFileSync sanity for the tuning path', () => {
++    expect(JSON.parse(readFileSync(TUNING_PATH, 'utf8'))).toHaveProperty('weapons');
++  });
++});
+diff --git a/tools/importer/src/items.ts b/tools/importer/src/items.ts
+new file mode 100644
+index 0000000..ae3cd3d
+--- /dev/null
++++ b/tools/importer/src/items.ts
+@@ -0,0 +1,581 @@
++import { readFileSync } from 'node:fs';
++import { join } from 'node:path';
++import { parseKeyValues, type KVObject, type KVValue } from './keyvalues';
++import {
++  GEAR_IDS,
++  GRENADE_IDS,
++  ROSTER,
++  WEAPON_IDS,
++  type ItemRosterEntry,
++  type Team,
++  type WeaponCategory,
++  type WeaponRosterEntry,
++  type WeaponSlot,
++} from './roster';
++
++export interface Economy {
++  startMoney: number;
++  maxMoney: number;
++  winReward: number;
++  plantBonus: number;
++  lossLadder: number[];
++  buyTimeSeconds: number;
++}
++
++export const SOUND_NAMES = ['fire', 'reload', 'draw', 'clipout', 'clipin', 'bolt', 'zoomIn', 'zoomOut', 'empty'] as const;
++export type SoundName = (typeof SOUND_NAMES)[number];
++
++export interface ZoomLevel {
++  fov: number;
++  time: number;
++}
++
++export interface WeaponTuning {
++  reloadTime: number;
++  drawTime: number;
++  killReward: number;
++  fireModes: string[];
++  zoom: ZoomLevel[];
++  silencer: boolean;
++  /** Fallback when the prefab omits `range modifier`. */
++  rangeModifier?: number;
++  sounds: Record<SoundName, string>;
++}
++
++export const GRENADE_SPEC_FIELDS = [
++  'fuseSeconds',
++  'radius',
++  'durationSeconds',
++  'maxDamage',
++  'dps',
++  'throwSpeed',
++  'underhandSpeed',
++  'restitution',
++  'friction',
++  'flashMaxSeconds',
++  'flashMinDot',
++] as const;
++
++export type GrenadeSpec = Record<(typeof GRENADE_SPEC_FIELDS)[number], number>;
++
++export interface GrenadeTuning {
++  killReward: number;
++  spec: GrenadeSpec;
++}
++
++export interface Tuning {
++  economy: Economy;
++  weapons: Record<string, WeaponTuning>;
++  grenades: Record<string, GrenadeTuning>;
++  /** Map material key -> reference VMT path (consumed by the Task 5 media stage). */
++  mapMaterials?: Record<string, string>;
++}
++
++export interface Inaccuracy {
++  stand: number;
++  crouch: number;
++  move: number;
++  jump: number;
++  jumpInitial: number;
++  land: number;
++  fire: number;
++  spread: number;
++}
++
++export interface Recoil {
++  angle: number;
++  angleVariance: number;
++  magnitude: number;
++  magnitudeVariance: number;
++  seed: number;
++  heatPerShot: number;
++  recoveryStand: number;
++  recoveryStandFinal: number;
++  recoveryCrouch: number;
++  recoveryCrouchFinal: number;
++}
++
++export interface WeaponData {
++  id: string;
++  name: string;
++  category: WeaponCategory;
++  slot: WeaponSlot;
++  team: Team;
++  price: number;
++  damage: number;
++  armorRatio: number;
++  penetration: number;
++  range: number;
++  rangeModifier: number;
++  cycleTime: number;
++  magSize: number;
++  reserveMax: number;
++  reloadTime: number;
++  drawTime: number;
++  maxSpeed: number;
++  killReward: number;
++  fireModes: string[];
++  zoom: ZoomLevel[];
++  silencer: boolean;
++  inaccuracy: Inaccuracy;
++  recoil: Recoil;
++  model: { view: string; world: string; icon: string };
++  sounds: Record<SoundName, string>;
++}
++
++export interface GearData {
++  id: string;
++  name: string;
++  price: number;
++  team: Team;
++  icon: string;
++}
++
++export interface GrenadeData {
++  id: string;
++  name: string;
++  price: number;
++  team: Team;
++  killReward: number;
++  icon: string;
++  model: string;
++  spec: GrenadeSpec;
++}
++
++export interface GameData {
++  weapons: Record<string, WeaponData>;
++  gear: Record<string, GearData>;
++  grenades: Record<string, GrenadeData>;
++  economy: Economy;
++}
++
++function isObject(value: KVValue | undefined): value is KVObject {
++  return typeof value === 'object' && value !== null;
++}
++
++function cloneValue(value: KVValue): KVValue {
++  if (!isObject(value)) return value;
++  const out: KVObject = {};
++  for (const [key, child] of Object.entries(value)) out[key] = cloneValue(child);
++  return out;
++}
++
++function mergeObjects(base: KVObject, extra: KVObject): KVObject {
++  const out: KVObject = {};
++  for (const [key, value] of Object.entries(base)) out[key] = cloneValue(value);
++  for (const [key, value] of Object.entries(extra)) {
++    const prev = out[key];
++    out[key] = isObject(value) ? mergeObjects(isObject(prev) ? prev : {}, value) : value;
++  }
++  return out;
++}
++
++function withoutPrefab(obj: KVObject): KVObject {
++  const out: KVObject = {};
++  for (const [key, value] of Object.entries(obj)) if (key !== 'prefab') out[key] = value;
++  return out;
++}
++
++function asObject(value: KVValue | undefined, what: string): KVObject {
++  if (!isObject(value)) throw new Error(`${what} is missing or not an object`);
++  return value;
++}
++
++function requireString(obj: KVObject, key: string, where: string): string {
++  const value = obj[key];
++  if (typeof value !== 'string' || value.trim() === '') {
++    throw new Error(`${where}: missing mandatory field "${key}" in reference items data`);
++  }
++  return value.trim();
++}
++
++function requireAttr(attrs: KVObject, key: string, where: string): string {
++  const value = attrs[key];
++  if (typeof value !== 'string' || value.trim() === '') {
++    throw new Error(`${where}: missing mandatory attribute "${key}" in reference items data`);
++  }
++  return value.trim();
++}
++
++function attrNumber(attrs: KVObject, key: string, where: string): number {
++  const raw = requireAttr(attrs, key, where);
++  const value = Number(raw);
++  if (!Number.isFinite(value)) {
++    throw new Error(`${where}: attribute "${key}" is not a number: "${raw}"`);
++  }
++  return value;
++}
++
++function tuningNumber(value: unknown, where: string, field: string): number {
++  if (typeof value !== 'number' || !Number.isFinite(value)) {
++    throw new Error(`${where}: missing or invalid tuning field "${field}"`);
++  }
++  return value;
++}
++
++function modelBase(path: string, where: string): string {
++  const normalized = path.replace(/\\/g, '/').toLowerCase();
++  if (!normalized.endsWith('.mdl')) throw new Error(`${where}: expected a .mdl path, got "${path}"`);
++  return normalized.slice(0, -'.mdl'.length);
++}
++
++function teamFromClasses(value: KVValue | undefined, where: string): Team {
++  if (value === undefined) return 'both';
++  if (!isObject(value)) throw new Error(`${where}: used_by_classes is not an object`);
++  const t = typeof value.terrorists === 'string' && value.terrorists !== '0';
++  const ct = typeof value['counter-terrorists'] === 'string' && value['counter-terrorists'] !== '0';
++  if (t && ct) return 'both';
++  if (t) return 'raiders';
++  if (ct) return 'wardens';
++  return 'both';
++}
++
++export function loadItemsGame(sourceDir: string): KVObject {
++  const path = join(sourceDir, 'scripts', 'items', 'items_game.txt');
++  let text: string;
++  try {
++    text = readFileSync(path, 'utf8');
++  } catch (err) {
++    const code = (err as NodeJS.ErrnoException).code;
++    throw new Error(
++      `Cannot read reference items file "${path}" (${code ?? (err as Error).message}). ` +
++        'Pass the local reference game directory that contains scripts/items/items_game.txt and pak01_dir.vpk.',
++    );
++  }
++  const root = parseKeyValues(text);
++  const game = root.items_game;
++  if (!isObject(game)) throw new Error(`"${path}" has no top-level "items_game" block`);
++  return game;
++}
++
++/** Resolves prefab inheritance (`prefab` key), merging nested blocks base-first. */
++export function resolvePrefab(itemsGame: KVObject, name: string): KVObject {
++  const prefabs = asObject(itemsGame.prefabs, 'items_game.prefabs');
++  const chain: KVObject[] = [];
++  const seen = new Set<string>();
++  let current: string | undefined = name;
++  while (current !== undefined) {
++    if (seen.has(current)) throw new Error(`Prefab inheritance cycle at "${current}" in items_game.txt`);
++    seen.add(current);
++    const raw: KVValue | undefined = prefabs[current];
++    if (raw === undefined) throw new Error(`Prefab "${current}" not found in items_game.txt`);
++    if (!isObject(raw)) throw new Error(`Prefab "${current}" in items_game.txt is not an object`);
++    chain.push(raw);
++    current = typeof raw.prefab === 'string' && raw.prefab !== '' ? raw.prefab : undefined;
++  }
++  let resolved: KVObject = {};
++  for (let i = chain.length - 1; i >= 0; i--) {
++    resolved = mergeObjects(resolved, withoutPrefab(chain[i]!));
++  }
++  return resolved;
++}
++
++/** Finds an entry under `items` by its item name and merges it over its prefab chain. */
++export function resolveItem(itemsGame: KVObject, itemName: string): KVObject {
++  const items = asObject(itemsGame.items, 'items_game.items');
++  let raw: KVObject | undefined;
++  for (const value of Object.values(items)) {
++    if (isObject(value) && value.name === itemName) {
++      raw = value;
++      break;
++    }
++  }
++  if (!raw) throw new Error(`Item "${itemName}" not found in items_game.txt "items"`);
++  let base: KVObject = {};
++  if (typeof raw.prefab === 'string') {
++    const prefabs = asObject(itemsGame.prefabs, 'items_game.prefabs');
++    if (isObject(prefabs[raw.prefab])) base = resolvePrefab(itemsGame, raw.prefab);
++  }
++  return mergeObjects(base, withoutPrefab(raw));
++}
++
++export function loadTuning(path: string): Tuning {
++  let raw: unknown;
++  try {
++    raw = JSON.parse(readFileSync(path, 'utf8'));
++  } catch (err) {
++    throw new Error(`Cannot load tuning file "${path}": ${(err as Error).message}`);
++  }
++  if (!isObject(raw as KVValue)) throw new Error(`Tuning file "${path}" is not a JSON object`);
++  const tuning = raw as Partial<Tuning>;
++  if (!tuning.economy || typeof tuning.economy !== 'object') {
++    throw new Error(`Tuning file "${path}" is missing "economy"`);
++  }
++  if (!tuning.weapons || typeof tuning.weapons !== 'object') {
++    throw new Error(`Tuning file "${path}" is missing "weapons"`);
++  }
++  if (!tuning.grenades || typeof tuning.grenades !== 'object') {
++    throw new Error(`Tuning file "${path}" is missing "grenades"`);
++  }
++  return tuning as Tuning;
++}
++
++function validateEconomy(economy: Economy | undefined): Economy {
++  if (!economy || typeof economy !== 'object') throw new Error('Tuning is missing "economy"');
++  const where = 'Tuning economy';
++  const result: Economy = {
++    startMoney: tuningNumber(economy.startMoney, where, 'startMoney'),
++    maxMoney: tuningNumber(economy.maxMoney, where, 'maxMoney'),
++    winReward: tuningNumber(economy.winReward, where, 'winReward'),
++    plantBonus: tuningNumber(economy.plantBonus, where, 'plantBonus'),
++    buyTimeSeconds: tuningNumber(economy.buyTimeSeconds, where, 'buyTimeSeconds'),
++    lossLadder: [],
++  };
++  if (!Array.isArray(economy.lossLadder) || economy.lossLadder.length === 0) {
++    throw new Error(`${where}: missing or invalid tuning field "lossLadder"`);
++  }
++  result.lossLadder = economy.lossLadder.map((value, index) =>
++    tuningNumber(value, where, `lossLadder[${index}]`),
++  );
++  return result;
++}
++
++function buildWeapon(id: string, entry: WeaponRosterEntry, itemsGame: KVObject, tuning: WeaponTuning | undefined): WeaponData {
++  const where = `Weapon ${id} (prefab ${entry.prefab})`;
++  const tuningWhere = `Weapon ${id}`;
++  const prefab = resolvePrefab(itemsGame, entry.prefab);
++  const attrs = asObject(prefab.attributes, `${where}: attributes`);
++
++  const team = teamFromClasses(prefab.used_by_classes, where);
++  if (team !== entry.team) {
++    throw new Error(`${where}: team mismatch: items_game says "${team}", spec table says "${entry.team}"`);
++  }
++  const price = attrNumber(attrs, 'in game price', where);
++  if (price !== entry.price) {
++    throw new Error(`${where}: price mismatch: items_game says ${price}, spec table says ${entry.price}`);
++  }
++
++  const viewBase = modelBase(requireString(prefab, 'model_player', where), where);
++  if (viewBase !== entry.viewModel) {
++    throw new Error(`${where}: viewmodel mismatch: items_game says "${viewBase}", roster says "${entry.viewModel}"`);
++  }
++  const worldBase = modelBase(requireString(prefab, 'model_world', where), where);
++  if (worldBase !== entry.worldModel) {
++    throw new Error(`${where}: world model mismatch: items_game says "${worldBase}", roster says "${entry.worldModel}"`);
++  }
++  const iconPath = requireString(prefab, 'icon_default_image', where).replace(/\\/g, '/').toLowerCase();
++  if (iconPath !== entry.icon) {
++    throw new Error(`${where}: icon mismatch: items_game says "${iconPath}", roster says "${entry.icon}"`);
++  }
++
++  const damage = attrNumber(attrs, 'damage', where);
++  const armorRatio = attrNumber(attrs, 'armor ratio', where);
++  const penetration = attrNumber(attrs, 'penetration', where);
++  const range = attrNumber(attrs, 'range', where);
++  const cycleTime = attrNumber(attrs, 'cycletime', where);
++  const magSize = attrNumber(attrs, 'primary clip size', where);
++  const reserveMax = attrNumber(attrs, 'primary reserve ammo max', where);
++  const maxSpeed = attrNumber(attrs, 'max player speed', where);
++
++  const rangeModifierRaw = attrs['range modifier'];
++  let rangeModifier: number;
++  if (typeof rangeModifierRaw === 'string' && rangeModifierRaw.trim() !== '') {
++    rangeModifier = attrNumber(attrs, 'range modifier', where);
++  } else if (typeof tuning?.rangeModifier === 'number' && Number.isFinite(tuning.rangeModifier)) {
++    rangeModifier = tuning.rangeModifier;
++  } else {
++    throw new Error(
++      `${where}: missing mandatory attribute "range modifier" (no tuning override "rangeModifier")`,
++    );
++  }
++
++  const inaccuracy: Inaccuracy = {
++    stand: attrNumber(attrs, 'inaccuracy stand', where),
++    crouch: attrNumber(attrs, 'inaccuracy crouch', where),
++    move: attrNumber(attrs, 'inaccuracy move', where),
++    jump: attrNumber(attrs, 'inaccuracy jump', where),
++    jumpInitial: attrNumber(attrs, 'inaccuracy jump initial', where),
++    land: attrNumber(attrs, 'inaccuracy land', where),
++    fire: attrNumber(attrs, 'inaccuracy fire', where),
++    spread: attrNumber(attrs, 'spread', where),
++  };
++  const recoil: Recoil = {
++    angle: attrNumber(attrs, 'recoil angle', where),
++    angleVariance: attrNumber(attrs, 'recoil angle variance', where),
++    magnitude: attrNumber(attrs, 'recoil magnitude', where),
++    magnitudeVariance: attrNumber(attrs, 'recoil magnitude variance', where),
++    seed: attrNumber(attrs, 'recoil seed', where),
++    heatPerShot: attrNumber(attrs, 'heat per shot', where),
++    recoveryStand: attrNumber(attrs, 'recovery time stand', where),
++    recoveryStandFinal: attrNumber(attrs, 'recovery time stand final', where),
++    recoveryCrouch: attrNumber(attrs, 'recovery time crouch', where),
++    recoveryCrouchFinal: attrNumber(attrs, 'recovery time crouch final', where),
++  };
++
++  if (!tuning || typeof tuning !== 'object') throw new Error(`${tuningWhere}: missing tuning entry`);
++  const reloadTime = tuningNumber(tuning.reloadTime, tuningWhere, 'reloadTime');
++  const drawTime = tuningNumber(tuning.drawTime, tuningWhere, 'drawTime');
++  const killReward = tuningNumber(tuning.killReward, tuningWhere, 'killReward');
++
++  if (!Array.isArray(tuning.fireModes) || tuning.fireModes.length === 0 ||
++      tuning.fireModes.some((mode) => typeof mode !== 'string' || mode.trim() === '')) {
++    throw new Error(`${tuningWhere}: missing or invalid tuning field "fireModes"`);
++  }
++  const fireModes = [...tuning.fireModes];
++
++  if (!Array.isArray(tuning.zoom)) throw new Error(`${tuningWhere}: missing or invalid tuning field "zoom"`);
++  const zoom: ZoomLevel[] = tuning.zoom.map((level, index): ZoomLevel => {
++    const raw: unknown = level;
++    if (typeof raw !== 'object' || raw === null) throw new Error(`${tuningWhere}: invalid tuning field "zoom[${index}]"`);
++    const fields = raw as { fov?: unknown; time?: unknown };
++    return {
++      fov: tuningNumber(fields.fov, tuningWhere, `zoom[${index}].fov`),
++      time: tuningNumber(fields.time, tuningWhere, `zoom[${index}].time`),
++    };
++  });
++
++  if (typeof tuning.silencer !== 'boolean') throw new Error(`${tuningWhere}: missing or invalid tuning field "silencer"`);
++  const silencer = tuning.silencer;
++
++  if (!tuning.sounds || typeof tuning.sounds !== 'object') {
++    throw new Error(`${tuningWhere}: missing or invalid tuning field "sounds"`);
++  }
++  const sounds = {} as Record<SoundName, string>;
++  for (const name of SOUND_NAMES) {
++    const source = tuning.sounds[name];
++    if (typeof source !== 'string') throw new Error(`${tuningWhere}: missing or invalid tuning field "sounds.${name}"`);
++    if (name === 'fire' && source.trim() === '') {
++      throw new Error(`${tuningWhere}: missing or invalid tuning field "sounds.fire" (must not be empty)`);
++    }
++    sounds[name] = source.trim() === '' ? '' : `/assets/local/sounds/${id}/${name}.wav`;
++  }
++
++  return {
++    id,
++    name: entry.name,
++    category: entry.category,
++    slot: entry.slot,
++    team,
++    price,
++    damage,
++    armorRatio,
++    penetration,
++    range,
++    rangeModifier,
++    cycleTime,
++    magSize,
++    reserveMax,
++    reloadTime,
++    drawTime,
++    maxSpeed,
++    killReward,
++    fireModes,
++    zoom,
++    silencer,
++    inaccuracy,
++    recoil,
++    model: {
++      view: `/assets/local/${viewBase}`,
++      world: `/assets/local/${worldBase}`,
++      icon: `/assets/local/icons/${id}.webp`,
++    },
++    sounds,
++  };
++}
++
++function buildGrenade(id: string, entry: ItemRosterEntry, itemsGame: KVObject, tuning: GrenadeTuning | undefined): GrenadeData {
++  const where = `Grenade ${id} (item ${entry.itemName})`;
++  const tuningWhere = `Grenade ${id}`;
++  const item = resolveItem(itemsGame, entry.itemName);
++  const attrs = asObject(item.attributes, `${where}: attributes`);
++
++  const itemClass = requireString(item, 'item_class', where);
++  if (itemClass !== entry.itemClass) {
++    throw new Error(`${where}: item_class mismatch: items_game says "${itemClass}", roster says "${entry.itemClass}"`);
++  }
++  const team = teamFromClasses(item.used_by_classes, where);
++  if (team !== entry.team) {
++    throw new Error(`${where}: team mismatch: items_game says "${team}", spec table says "${entry.team}"`);
++  }
++  const price = attrNumber(attrs, 'in game price', where);
++  if (price !== entry.price) {
++    throw new Error(`${where}: price mismatch: items_game says ${price}, spec table says ${entry.price}`);
++  }
++  const iconPath = requireString(item, 'icon_default_image', where).replace(/\\/g, '/').toLowerCase();
++  if (iconPath !== entry.icon) {
++    throw new Error(`${where}: icon mismatch: items_game says "${iconPath}", roster says "${entry.icon}"`);
++  }
++  const worldBase = modelBase(requireString(item, 'model_world', where), where);
++  if (worldBase !== entry.model) {
++    throw new Error(`${where}: model mismatch: items_game says "${worldBase}", roster says "${entry.model}"`);
++  }
++
++  if (!tuning || typeof tuning !== 'object') throw new Error(`${tuningWhere}: missing tuning entry`);
++  const killReward = tuningNumber(tuning.killReward, tuningWhere, 'killReward');
++  if (!tuning.spec || typeof tuning.spec !== 'object') throw new Error(`${tuningWhere}: missing tuning entry "spec"`);
++  const spec = {} as GrenadeSpec;
++  for (const field of GRENADE_SPEC_FIELDS) {
++    spec[field] = tuningNumber(tuning.spec[field], tuningWhere, `spec.${field}`);
++  }
++
++  return {
++    id,
++    name: entry.name,
++    price,
++    team,
++    killReward,
++    icon: `/assets/local/icons/${id}.webp`,
++    model: `/assets/local/${worldBase}`,
++    spec,
++  };
++}
++
++function buildGear(id: string, entry: ItemRosterEntry, itemsGame: KVObject): GearData {
++  const where = `Gear ${id} (item ${entry.itemName})`;
++  const item = resolveItem(itemsGame, entry.itemName);
++  const attrs = asObject(item.attributes, `${where}: attributes`);
++
++  const itemClass = requireString(item, 'item_class', where);
++  if (itemClass !== entry.itemClass) {
++    throw new Error(`${where}: item_class mismatch: items_game says "${itemClass}", roster says "${entry.itemClass}"`);
++  }
++  const team = teamFromClasses(item.used_by_classes, where);
++  if (team !== entry.team) {
++    throw new Error(`${where}: team mismatch: items_game says "${team}", spec table says "${entry.team}"`);
++  }
++  const price = attrNumber(attrs, 'in game price', where);
++  if (price !== entry.price) {
++    throw new Error(`${where}: price mismatch: items_game says ${price}, spec table says ${entry.price}`);
++  }
++  const worldBase = modelBase(requireString(item, 'model_world', where), where);
++  if (worldBase !== entry.model) {
++    throw new Error(`${where}: model mismatch: items_game says "${worldBase}", roster says "${entry.model}"`);
++  }
++  const prefabIcon = item.icon_default_image;
++  if (typeof prefabIcon === 'string' && prefabIcon.trim() !== '' &&
++      prefabIcon.replace(/\\/g, '/').toLowerCase() !== entry.icon) {
++    throw new Error(`${where}: icon mismatch: items_game says "${prefabIcon}", roster says "${entry.icon}"`);
++  }
++  if (typeof entry.icon !== 'string' || entry.icon.trim() === '') {
++    throw new Error(`${where}: roster is missing the icon VTF path`);
++  }
++
++  return {
++    id,
++    name: entry.name,
++    price,
++    team,
++    icon: `/assets/local/icons/${id}.webp`,
++  };
++}
++
++export function buildGameDataFromItems(itemsGame: KVObject, tuning: Tuning): GameData {
++  const economy = validateEconomy(tuning.economy);
++  const weapons: Record<string, WeaponData> = {};
++  for (const id of WEAPON_IDS) {
++    weapons[id] = buildWeapon(id, ROSTER[id], itemsGame, tuning.weapons?.[id]);
++  }
++  const grenades: Record<string, GrenadeData> = {};
++  for (const id of GRENADE_IDS) {
++    grenades[id] = buildGrenade(id, ROSTER[id], itemsGame, tuning.grenades?.[id]);
++  }
++  const gear: Record<string, GearData> = {};
++  for (const id of GEAR_IDS) {
++    gear[id] = buildGear(id, ROSTER[id], itemsGame);
++  }
++  return { weapons, gear, grenades, economy };
++}
++
++export function buildGameData(sourceDir: string, tuning: Tuning): GameData {
++  return buildGameDataFromItems(loadItemsGame(sourceDir), tuning);
++}
+diff --git a/tools/importer/src/keyvalues.ts b/tools/importer/src/keyvalues.ts
+new file mode 100644
+index 0000000..1da5773
+--- /dev/null
++++ b/tools/importer/src/keyvalues.ts
+@@ -0,0 +1,135 @@
++export type KVValue = string | KVObject;
++export interface KVObject {
++  [key: string]: KVValue;
++}
++
++function mergeObjects(base: KVObject, extra: KVObject): KVObject {
++  for (const [key, value] of Object.entries(extra)) {
++    const prev = base[key];
++    if (typeof value === 'object' && typeof prev === 'object') base[key] = mergeObjects(prev, value);
++    else base[key] = value;
++  }
++  return base;
++}
++
++type Token =
++  | { type: 'string'; value: string; line: number }
++  | { type: 'open'; line: number }
++  | { type: 'close'; line: number }
++  | { type: 'eof'; line: number };
++
++class Tokenizer {
++  private pos = 0;
++  private line = 1;
++  private readonly text: string;
++
++  constructor(text: string) {
++    this.text = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
++  }
++
++  private advance(count = 1): void {
++    for (let i = 0; i < count; i++) {
++      if (this.text[this.pos] === '\n') this.line++;
++      this.pos++;
++    }
++  }
++
++  next(): Token {
++    const text = this.text;
++    for (;;) {
++      while (this.pos < text.length && /\s/.test(text[this.pos]!)) this.advance();
++      if (this.pos >= text.length) return { type: 'eof', line: this.line };
++      if (text[this.pos] === '/' && text[this.pos + 1] === '/') {
++        while (this.pos < text.length && text[this.pos] !== '\n') this.advance();
++        continue;
++      }
++      break;
++    }
++    const line = this.line;
++    const ch = text[this.pos]!;
++    if (ch === '{') {
++      this.advance();
++      return { type: 'open', line };
++    }
++    if (ch === '}') {
++      this.advance();
++      return { type: 'close', line };
++    }
++    if (ch === '"') {
++      this.advance();
++      let value = '';
++      while (this.pos < text.length) {
++        const c = text[this.pos]!;
++        if (c === '"') {
++          this.advance();
++          return { type: 'string', value, line };
++        }
++        if (c === '\n') throw new Error(`KeyValues line ${line}: unterminated quoted string`);
++        if (c === '\\') {
++          const escaped = text[this.pos + 1];
++          if (escaped === undefined) break;
++          this.advance(2);
++          if (escaped === 'n') value += '\n';
++          else if (escaped === 't') value += '\t';
++          else if (escaped === 'r') value += '\r';
++          else value += escaped; // covers \" and \\
++          continue;
++        }
++        value += c;
++        this.advance();
++      }
++      throw new Error(`KeyValues line ${line}: unterminated quoted string`);
++    }
++    // Unquoted token: runs until whitespace, a brace, a quote or a // comment.
++    let start = this.pos;
++    while (this.pos < text.length) {
++      const c = text[this.pos]!;
++      if (/\s/.test(c) || c === '{' || c === '}' || c === '"') break;
++      if (c === '/' && text[this.pos + 1] === '/') break;
++      this.advance();
++    }
++    const value = text.slice(start, this.pos);
++    if (value === '') throw new Error(`KeyValues line ${line}: unexpected character "${ch}"`);
++    return { type: 'string', value, line };
++  }
++}
++
++export function parseKeyValues(text: string): KVObject {
++  const tokenizer = new Tokenizer(text);
++
++  const parseObject = (inBraces: boolean, openedAtLine: number): KVObject => {
++    const obj: KVObject = {};
++    for (;;) {
++      const token = tokenizer.next();
++      if (token.type === 'eof') {
++        if (inBraces) {
++          throw new Error(`KeyValues line ${openedAtLine}: unexpected end of input, missing "}"`);
++        }
++        return obj;
++      }
++      if (token.type === 'close') {
++        if (!inBraces) throw new Error(`KeyValues line ${token.line}: unexpected "}"`);
++        return obj;
++      }
++      if (token.type === 'open') {
++        throw new Error(`KeyValues line ${token.line}: unexpected "{" where a key was expected`);
++      }
++      const key = token.value;
++      const value = tokenizer.next();
++      if (value.type === 'string') {
++        obj[key] = value.value;
++      } else if (value.type === 'open') {
++        const nested = parseObject(true, value.line);
++        // items_game.txt repeats top-level blocks ("prefabs", "items", ...); merge them.
++        const prev = obj[key];
++        obj[key] = typeof prev === 'object' ? mergeObjects(prev, nested) : nested;
++      } else if (value.type === 'eof') {
++        throw new Error(`KeyValues line ${token.line}: unexpected end of input after key "${key}"`);
++      } else {
++        throw new Error(`KeyValues line ${value.line}: expected a value for key "${key}", got "}"`);
++      }
++    }
++  };
++
++  return parseObject(false, 1);
++}
+diff --git a/tools/importer/src/roster.ts b/tools/importer/src/roster.ts
+new file mode 100644
+index 0000000..b4900c4
+--- /dev/null
++++ b/tools/importer/src/roster.ts
+@@ -0,0 +1,361 @@
++// Maps Web-Strike's original item ids to reference prefab/model/icon/sound names.
++// Reference names are functional mappings only and never appear in game-facing data.
++
++export const WEAPON_IDS = [
++  'blade',
++  'sparrow',
++  'hush',
++  'rook',
++  'hammer',
++  'wasp',
++  'veil',
++  'jackal',
++  'lynx',
++  'marauder',
++  'sentinel',
++  'wraith',
++  'kestrel',
++  'titan',
++] as const;
++
++export const GRENADE_IDS = ['frag', 'flashbang', 'smoke', 'firebomb', 'incendiary', 'charge'] as const;
++
++export const GEAR_IDS = ['vest', 'vest_helmet', 'defuse_kit'] as const;
++
++export type WeaponId = (typeof WEAPON_IDS)[number];
++export type GrenadeId = (typeof GRENADE_IDS)[number];
++export type GearId = (typeof GEAR_IDS)[number];
++export type Team = 'raiders' | 'wardens' | 'both';
++export type WeaponCategory = 'pistol' | 'smg' | 'rifle' | 'sniper' | 'melee';
++export type WeaponSlot = 'primary' | 'secondary' | 'melee';
++
++export interface WeaponRosterEntry {
++  kind: 'weapon';
++  id: WeaponId;
++  /** Original Web-Strike display name. */
++  name: string;
++  category: WeaponCategory;
++  slot: WeaponSlot;
++  team: Team;
++  /** Reference prefab in items_game.txt. */
++  prefab: string;
++  /** Reference viewmodel base (VPK path without extension). */
++  viewModel: string;
++  /** Reference world model base (VPK path without extension). */
++  worldModel: string;
++  /** Reference inventory icon VTF path. */
++  icon: string;
++  /** Spec-table price, asserted against the prefab's `in game price`. */
++  price: number;
++}
++
++export interface ItemRosterEntry {
++  kind: 'grenade' | 'gear';
++  id: GrenadeId | GearId;
++  /** Original Web-Strike display name. */
++  name: string;
++  team: Team;
++  /** Item entry name under `items` in items_game.txt. */
++  itemName: string;
++  /** Reference `item_class`, asserted against items_game.txt. */
++  itemClass: string;
++  /** Reference world model base (VPK path without extension). */
++  model: string;
++  /** Reference icon VTF path. */
++  icon: string;
++  /** Spec-table price, asserted against the item's `in game price`. */
++  price: number;
++}
++
++type Roster = { [K in WeaponId]: WeaponRosterEntry } & { [K in GrenadeId]: ItemRosterEntry } & {
++  [K in GearId]: ItemRosterEntry;
++};
++
++export const ROSTER: Roster = {
++  blade: {
++    kind: 'weapon',
++    id: 'blade',
++    name: 'Ranger Blade',
++    category: 'melee',
++    slot: 'melee',
++    team: 'both',
++    prefab: 'melee',
++    viewModel: 'models/weapons/v_knife_default_ct',
++    worldModel: 'models/weapons/w_knife_default_ct',
++    icon: 'materials/icons/inventory_icon_weapon_knife.vtf',
++    price: 0,
++  },
++  sparrow: {
++    kind: 'weapon',
++    id: 'sparrow',
++    name: 'Sparrow',
++    category: 'pistol',
++    slot: 'secondary',
++    team: 'raiders',
++    prefab: 'weapon_glock_prefab',
++    viewModel: 'models/weapons/v_pist_glock18',
++    worldModel: 'models/weapons/w_pist_glock18',
++    icon: 'materials/icons/inventory_icon_weapon_glock.vtf',
++    price: 200,
++  },
++  hush: {
++    kind: 'weapon',
++    id: 'hush',
++    name: 'Hush',
++    category: 'pistol',
++    slot: 'secondary',
++    team: 'wardens',
++    prefab: 'weapon_usp_silencer_prefab',
++    // The prefab's model_player is v_pist_223.mdl; the install has no v_pist_usp_silencer.
++    viewModel: 'models/weapons/v_pist_223',
++    worldModel: 'models/weapons/w_pist_223',
++    icon: 'materials/icons/inventory_icon_weapon_usp_silencer.vtf',
++    price: 200,
++  },
++  rook: {
++    kind: 'weapon',
++    id: 'rook',
++    name: 'Rook',
++    category: 'pistol',
++    slot: 'secondary',
++    team: 'both',
++    prefab: 'weapon_p250_prefab',
++    viewModel: 'models/weapons/v_pist_p250',
++    worldModel: 'models/weapons/w_pist_p250',
++    icon: 'materials/icons/inventory_icon_weapon_p250.vtf',
++    price: 300,
++  },
++  hammer: {
++    kind: 'weapon',
++    id: 'hammer',
++    name: 'Hammer',
++    category: 'pistol',
++    slot: 'secondary',
++    team: 'both',
++    prefab: 'weapon_deagle_prefab',
++    viewModel: 'models/weapons/v_pist_deagle',
++    worldModel: 'models/weapons/w_pist_deagle',
++    icon: 'materials/icons/inventory_icon_weapon_deagle.vtf',
++    price: 700,
++  },
++  wasp: {
++    kind: 'weapon',
++    id: 'wasp',
++    name: 'Wasp',
++    category: 'smg',
++    slot: 'primary',
++    team: 'raiders',
++    prefab: 'weapon_mac10_prefab',
++    viewModel: 'models/weapons/v_smg_mac10',
++    worldModel: 'models/weapons/w_smg_mac10',
++    icon: 'materials/icons/inventory_icon_weapon_mac10.vtf',
++    price: 1050,
++  },
++  veil: {
++    kind: 'weapon',
++    id: 'veil',
++    name: 'Veil',
++    category: 'smg',
++    slot: 'primary',
++    team: 'wardens',
++    prefab: 'weapon_mp9_prefab',
++    viewModel: 'models/weapons/v_smg_mp9',
++    worldModel: 'models/weapons/w_smg_mp9',
++    icon: 'materials/icons/inventory_icon_weapon_mp9.vtf',
++    price: 1250,
++  },
++  jackal: {
++    kind: 'weapon',
++    id: 'jackal',
++    name: 'Jackal',
++    category: 'rifle',
++    slot: 'primary',
++    team: 'raiders',
++    prefab: 'weapon_galilar_prefab',
++    viewModel: 'models/weapons/v_rif_galilar',
++    worldModel: 'models/weapons/w_rif_galilar',
++    icon: 'materials/icons/inventory_icon_weapon_galilar.vtf',
++    price: 1800,
++  },
++  lynx: {
++    kind: 'weapon',
++    id: 'lynx',
++    name: 'Lynx',
++    category: 'rifle',
++    slot: 'primary',
++    team: 'wardens',
++    prefab: 'weapon_famas_prefab',
++    viewModel: 'models/weapons/v_rif_famas',
++    worldModel: 'models/weapons/w_rif_famas',
++    icon: 'materials/icons/inventory_icon_weapon_famas.vtf',
++    price: 2050,
++  },
++  marauder: {
++    kind: 'weapon',
++    id: 'marauder',
++    name: 'Marauder',
++    category: 'rifle',
++    slot: 'primary',
++    team: 'raiders',
++    prefab: 'weapon_ak47_prefab',
++    viewModel: 'models/weapons/v_rif_ak47',
++    worldModel: 'models/weapons/w_rif_ak47',
++    icon: 'materials/icons/inventory_icon_weapon_ak47.vtf',
++    price: 2700,
++  },
++  sentinel: {
++    kind: 'weapon',
++    id: 'sentinel',
++    name: 'Sentinel',
++    category: 'rifle',
++    slot: 'primary',
++    team: 'wardens',
++    prefab: 'weapon_m4a1_prefab',
++    viewModel: 'models/weapons/v_rif_m4a1',
++    worldModel: 'models/weapons/w_rif_m4a1',
++    icon: 'materials/icons/inventory_icon_weapon_m4a1.vtf',
++    price: 3100,
++  },
++  wraith: {
++    kind: 'weapon',
++    id: 'wraith',
++    name: 'Wraith',
++    category: 'rifle',
++    slot: 'primary',
++    team: 'wardens',
++    prefab: 'weapon_m4a1_silencer_prefab',
++    viewModel: 'models/weapons/v_rif_m4a1_s',
++    worldModel: 'models/weapons/w_rif_m4a1_s',
++    icon: 'materials/icons/inventory_icon_weapon_m4a1_silencer.vtf',
++    price: 2900,
++  },
++  kestrel: {
++    kind: 'weapon',
++    id: 'kestrel',
++    name: 'Kestrel',
++    category: 'sniper',
++    slot: 'primary',
++    team: 'both',
++    prefab: 'weapon_ssg08_prefab',
++    viewModel: 'models/weapons/v_snip_ssg08',
++    worldModel: 'models/weapons/w_snip_ssg08',
++    icon: 'materials/icons/inventory_icon_weapon_ssg08.vtf',
++    price: 1700,
++  },
++  titan: {
++    kind: 'weapon',
++    id: 'titan',
++    name: 'Titan',
++    category: 'sniper',
++    slot: 'primary',
++    team: 'both',
++    prefab: 'weapon_awp_prefab',
++    viewModel: 'models/weapons/v_snip_awp',
++    worldModel: 'models/weapons/w_snip_awp',
++    icon: 'materials/icons/inventory_icon_weapon_awp.vtf',
++    price: 4750,
++  },
++
++  frag: {
++    kind: 'grenade',
++    id: 'frag',
++    name: 'Frag Grenade',
++    team: 'both',
++    itemName: 'weapon_hegrenade',
++    itemClass: 'weapon_hegrenade',
++    model: 'models/weapons/w_eq_fraggrenade',
++    icon: 'materials/icons/inventory_icon_weapon_hegrenade.vtf',
++    price: 300,
++  },
++  flashbang: {
++    kind: 'grenade',
++    id: 'flashbang',
++    name: 'Flashbang',
++    team: 'both',
++    itemName: 'weapon_flashbang',
++    itemClass: 'weapon_flashbang',
++    model: 'models/weapons/w_eq_flashbang',
++    icon: 'materials/icons/inventory_icon_weapon_flashbang.vtf',
++    price: 200,
++  },
++  smoke: {
++    kind: 'grenade',
++    id: 'smoke',
++    name: 'Smoke Grenade',
++    team: 'both',
++    itemName: 'weapon_smokegrenade',
++    itemClass: 'weapon_smokegrenade',
++    model: 'models/weapons/w_eq_smokegrenade',
++    icon: 'materials/icons/inventory_icon_weapon_smokegrenade.vtf',
++    price: 300,
++  },
++  firebomb: {
++    kind: 'grenade',
++    id: 'firebomb',
++    name: 'Firebomb',
++    team: 'raiders',
++    itemName: 'weapon_molotov',
++    itemClass: 'weapon_molotov',
++    model: 'models/weapons/w_eq_molotov',
++    icon: 'materials/icons/inventory_icon_weapon_molotov.vtf',
++    price: 400,
++  },
++  incendiary: {
++    kind: 'grenade',
++    id: 'incendiary',
++    name: 'Incendiary',
++    team: 'wardens',
++    itemName: 'weapon_incgrenade',
++    itemClass: 'weapon_incgrenade',
++    model: 'models/weapons/w_eq_incendiarygrenade',
++    icon: 'materials/icons/inventory_icon_weapon_incgrenade.vtf',
++    price: 600,
++  },
++  charge: {
++    kind: 'grenade',
++    id: 'charge',
++    name: 'Charge',
++    team: 'raiders',
++    itemName: 'weapon_c4',
++    itemClass: 'weapon_c4',
++    model: 'models/weapons/w_ied',
++    icon: 'materials/icons/inventory_icon_weapon_c4.vtf',
++    price: 0,
++  },
++
++  vest: {
++    kind: 'gear',
++    id: 'vest',
++    name: 'Armor Vest',
++    team: 'both',
++    // The install names these items item_* (not weapon_kevlar / weapon_assaultsuit).
++    itemName: 'item_kevlar',
++    itemClass: 'item_kevlar',
++    model: 'models/weapons/w_eq_armor',
++    // Gear has no icon_default_image in items_game.txt; these VGUI VTF icons exist in the VPK.
++    icon: 'materials/vgui/gfx/vgui/kevlar.vtf',
++    price: 650,
++  },
++  vest_helmet: {
++    kind: 'gear',
++    id: 'vest_helmet',
++    name: 'Vest + Helmet',
++    team: 'both',
++    itemName: 'item_assaultsuit',
++    itemClass: 'item_assaultsuit',
++    model: 'models/weapons/w_eq_armor_helmet',
++    icon: 'materials/vgui/gfx/vgui/kevlar_helmet.vtf',
++    price: 1000,
++  },
++  defuse_kit: {
++    kind: 'gear',
++    id: 'defuse_kit',
++    name: 'Defuse Kit',
++    team: 'wardens',
++    itemName: 'item_defuser',
++    itemClass: 'item_defuser',
++    model: 'models/weapons/w_defuser',
++    icon: 'materials/vgui/gfx/vgui/defuser.vtf',
++    price: 400,
++  },
++};
+diff --git a/tools/importer/src/vpk.test.ts b/tools/importer/src/vpk.test.ts
+new file mode 100644
+index 0000000..060cb23
+--- /dev/null
++++ b/tools/importer/src/vpk.test.ts
+@@ -0,0 +1,191 @@
++import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { crc32 } from 'node:zlib';
++import { afterAll, describe, expect, it } from 'vitest';
++import { openVPK } from './vpk';
++
++interface FakeEntry {
++  path: string;
++  data: Buffer;
++  preload?: number;
++  archiveIndex: number;
++  /** Offset inside the archive (or inside the embedded data section for 0x7fff). */
++  offset: number;
++  /** Overrides the CRC32 written to the tree (used to test mismatch handling). */
++  crcOverride?: number;
++}
++
++function buildVpk(version: 1 | 2, entries: FakeEntry[], dataSection: Buffer): Buffer {
++  const chunks: Buffer[] = [];
++  const str = (s: string) => Buffer.from(`${s}\0`, 'utf8');
++  const u16 = (n: number) => {
++    const b = Buffer.alloc(2);
++    b.writeUInt16LE(n);
++    return b;
++  };
++  const u32 = (n: number) => {
++    const b = Buffer.alloc(4);
++    b.writeUInt32LE(n >>> 0);
++    return b;
++  };
++
++  // Group: extension -> path -> filename (no extension) -> entry
++  const tree = new Map<string, Map<string, Map<string, FakeEntry>>>();
++  for (const e of entries) {
++    const slash = e.path.lastIndexOf('/');
++    const dir = slash === -1 ? '' : e.path.slice(0, slash);
++    const file = e.path.slice(slash + 1);
++    const dot = file.lastIndexOf('.');
++    const ext = dot === -1 ? '' : file.slice(dot + 1);
++    const base = dot === -1 ? file : file.slice(0, dot);
++    if (!tree.has(ext)) tree.set(ext, new Map());
++    const paths = tree.get(ext)!;
++    if (!paths.has(dir)) paths.set(dir, new Map());
++    paths.get(dir)!.set(base, e);
++  }
++  for (const [ext, paths] of tree) {
++    chunks.push(str(ext));
++    for (const [dir, files] of paths) {
++      chunks.push(str(dir));
++      for (const [base, e] of files) {
++        chunks.push(str(base));
++        const preload = e.data.subarray(0, e.preload ?? 0);
++        const rest = e.data.subarray(e.preload ?? 0);
++        chunks.push(u32(e.data.length === 0 ? 0 : entryCrc(e, preload, rest)));
++        chunks.push(u16(preload.length));
++        chunks.push(u16(e.archiveIndex));
++        chunks.push(u32(e.offset));
++        chunks.push(u32(rest.length));
++        chunks.push(u16(0xffff));
++        chunks.push(preload);
++      }
++      chunks.push(str(''));
++    }
++    chunks.push(str(''));
++  }
++  chunks.push(str(''));
++
++  const treeBuf = Buffer.concat(chunks);
++  const header = Buffer.alloc(version === 1 ? 12 : 28);
++  header.writeUInt32LE(0x55aa1234, 0);
++  header.writeUInt32LE(version, 4);
++  header.writeUInt32LE(treeBuf.length, 8);
++  if (version === 2) {
++    header.writeUInt32LE(dataSection.length, 12);
++    // remaining v2 section sizes stay 0
++  }
++  return Buffer.concat([header, treeBuf, dataSection]);
++}
++
++function entryCrc(e: FakeEntry, preload: Buffer, rest: Buffer): number {
++  if (e.crcOverride !== undefined) return e.crcOverride;
++  return crc32(Buffer.concat([preload, rest]));
++}
++
++const dirs: string[] = [];
++function tempDir(): string {
++  const dir = mkdtempSync(join(tmpdir(), 'ws-vpk-'));
++  dirs.push(dir);
++  return dir;
++}
++
++afterAll(() => {
++  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
++});
++
++describe('openVPK (synthetic)', () => {
++  it('reads external archive entries with preload bytes and embedded entries (v1)', () => {
++    const dir = tempDir();
++    const files: FakeEntry[] = [
++      { path: 'models/test/a.mdl', data: Buffer.from('IDST-hello'), preload: 4, archiveIndex: 0, offset: 0 },
++      { path: 'scripts/root.txt', data: Buffer.from('embedded'), archiveIndex: 0x7fff, offset: 0 },
++    ];
++    // External entry carries 4 preload bytes, so only the tail lives in the archive.
++    const archive0 = Buffer.from('-hello');
++    const embedded = Buffer.from('embedded');
++    const dirVpk = join(dir, 'pak01_dir.vpk');
++    writeFileSync(dirVpk, buildVpk(1, files, embedded));
++    writeFileSync(join(dir, 'pak01_000.vpk'), archive0);
++
++    const vpk = openVPK(dirVpk);
++    expect(vpk.list('').map((e) => e.path).sort()).toEqual(['models/test/a.mdl', 'scripts/root.txt']);
++    expect(vpk.find('MODELS/TEST/A.MDL')?.path).toBe('models/test/a.mdl');
++    expect(vpk.find('models/test/missing.mdl')).toBeUndefined();
++    expect(vpk.find('models/test/a.mdl') && vpk.read(vpk.find('models/test/a.mdl')!).toString()).toBe('IDST-hello');
++    expect(vpk.read(vpk.find('scripts/root.txt')!).toString()).toBe('embedded');
++    expect(vpk.list('models/').map((e) => e.path)).toEqual(['models/test/a.mdl']);
++  });
++
++  it('reads v2 directories with embedded data', () => {
++    const dir = tempDir();
++    const embedded = Buffer.from('v2-data');
++    const entries: FakeEntry[] = [
++      { path: 'materials/x.vmt', data: Buffer.from('v2-data'), archiveIndex: 0x7fff, offset: 0 },
++    ];
++    const dirVpk = join(dir, 'pak01_dir.vpk');
++    writeFileSync(dirVpk, buildVpk(2, entries, embedded));
++
++    const vpk = openVPK(dirVpk);
++    const entry = vpk.find('materials/x.vmt');
++    expect(entry).toBeDefined();
++    expect(vpk.read(entry!).toString()).toBe('v2-data');
++  });
++
++  it('rejects CRC mismatches and parent-directory paths', () => {
++    const dir = tempDir();
++    const embedded = Buffer.from('tampered');
++    const bad: FakeEntry[] = [
++      { path: 'scripts/bad.txt', data: Buffer.from('tampered'), archiveIndex: 0x7fff, offset: 0, crcOverride: 123 },
++      { path: '../escape.txt', data: Buffer.from('tampered'), archiveIndex: 0x7fff, offset: 0 },
++    ];
++    const dirVpk = join(dir, 'pak01_dir.vpk');
++    writeFileSync(dirVpk, buildVpk(1, bad, embedded));
++    const vpk = openVPK(dirVpk);
++    expect(() => vpk.read(vpk.find('scripts/bad.txt')!)).toThrow(/CRC/i);
++    expect(() => vpk.read(vpk.find('../escape.txt')!)).toThrow(/\.\./);
++  });
++
++  it('throws an actionable error for non-VPK files and missing archives', () => {
++    const dir = tempDir();
++    const bogus = join(dir, 'pak01_dir.vpk');
++    writeFileSync(bogus, 'not a vpk at all');
++    expect(() => openVPK(bogus)).toThrow(/signature/i);
++    expect(() => openVPK(join(dir, 'missing_dir.vpk'))).toThrow(/ENOENT|not found/i);
++
++    const vpkPath = join(dir, 'good_dir.vpk');
++    writeFileSync(
++      vpkPath,
++      buildVpk(1, [{ path: 'a/b.txt', data: Buffer.from('data'), archiveIndex: 3, offset: 0 }], Buffer.alloc(0)),
++    );
++    const vpk = openVPK(vpkPath);
++    expect(() => vpk.read(vpk.find('a/b.txt')!)).toThrow(/good_003\.vpk/);
++  });
++});
++
++const sourceDir = process.env.SOURCE_GAME_DIR;
++const hasInstall = Boolean(sourceDir && sourceDir.length > 0);
++
++describe.skipIf(!hasInstall)('openVPK (reference install)', () => {
++  const vpkPath = join(sourceDir ?? '', 'pak01_dir.vpk');
++
++  it('lists at least 15000 entries and finds ak47 viewmodel files', () => {
++    const vpk = openVPK(vpkPath);
++    expect(vpk.list('').length).toBeGreaterThanOrEqual(15000);
++    const mdl = vpk.find('models/weapons/v_rif_ak47.mdl');
++    const vvd = vpk.find('models/weapons/v_rif_ak47.vvd');
++    expect(mdl).toBeDefined();
++    expect(vvd).toBeDefined();
++    const data = vpk.read(mdl!);
++    expect(data.subarray(0, 4).toString('ascii')).toBe('IDST');
++    expect(data.length).toBeGreaterThan(1000);
++    expect(vpk.read(vvd!).length).toBeGreaterThan(1000);
++  });
++
++  it('finds ak47 weapon sounds', () => {
++    const vpk = openVPK(vpkPath);
++    const sounds = vpk.list('sound/weapons/ak47/');
++    expect(sounds.length).toBeGreaterThan(0);
++    expect(vpk.read(sounds[0]!).length).toBeGreaterThan(100);
++  });
++});
+diff --git a/tools/importer/src/vpk.ts b/tools/importer/src/vpk.ts
+new file mode 100644
+index 0000000..7aa03f7
+--- /dev/null
++++ b/tools/importer/src/vpk.ts
+@@ -0,0 +1,197 @@
++import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
++import { crc32 } from 'node:zlib';
++
++export interface VPKEntry {
++  /** Lowercase forward-slash path inside the VPK, e.g. `models/weapons/v_rif_ak47.mdl`. */
++  path: string;
++  crc32: number;
++  preloadBytes: number;
++  archiveIndex: number;
++  archiveOffset: number;
++  entryLength: number;
++  preload: Buffer;
++}
++
++export interface VPK {
++  find(path: string): VPKEntry | undefined;
++  list(prefix: string): VPKEntry[];
++  read(entry: VPKEntry): Buffer;
++}
++
++const VPK_SIGNATURE = 0x55aa1234;
++const EMBEDDED_ARCHIVE = 0x7fff;
++
++function normalizePath(path: string): string {
++  return path.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
++}
++
++function assertSafePath(path: string): void {
++  if (path.startsWith('/') || path.includes('\\') || path.includes('\0') || path.includes(':')) {
++    throw new Error(`Refusing to read unsafe VPK path "${path}"`);
++  }
++  if (path.split('/').some((segment) => segment === '..' || segment === '.' || segment === '')) {
++    throw new Error(`Refusing to read unsafe VPK path "${path}" (contains ".." or an empty segment)`);
++  }
++}
++
++function archivePathFor(dirVpkPath: string, archiveIndex: number): string {
++  const suffix = String(archiveIndex).padStart(3, '0');
++  const dirMatch = /^(.*)_dir\.vpk$/i.exec(dirVpkPath);
++  if (dirMatch) return `${dirMatch[1]}_${suffix}.vpk`;
++  const vpkMatch = /^(.*)\.vpk$/i.exec(dirVpkPath);
++  return vpkMatch ? `${vpkMatch[1]}_${suffix}.vpk` : `${dirVpkPath}_${suffix}.vpk`;
++}
++
++function readExact(fd: number, length: number, position: number, archivePath: string): Buffer {
++  const out = Buffer.alloc(length);
++  let done = 0;
++  while (done < length) {
++    const n = readSync(fd, out, done, length - done, position + done);
++    if (n <= 0) throw new Error(`Unexpected end of VPK archive ${archivePath} at offset ${position + done}`);
++    done += n;
++  }
++  return out;
++}
++
++export function openVPK(dirVpkPath: string): VPK {
++  let dirBuf: Buffer;
++  try {
++    dirBuf = readFileSync(dirVpkPath);
++  } catch (err) {
++    const code = (err as NodeJS.ErrnoException).code;
++    throw new Error(`Cannot open VPK directory file "${dirVpkPath}": ${code ?? (err as Error).message}`);
++  }
++  if (dirBuf.length < 12) throw new Error(`Invalid VPK "${dirVpkPath}": file too small for a VPK header`);
++  const signature = dirBuf.readUInt32LE(0);
++  if (signature !== VPK_SIGNATURE) {
++    throw new Error(
++      `Invalid VPK "${dirVpkPath}": bad signature 0x${signature.toString(16)} (expected 0x${VPK_SIGNATURE.toString(16)})`,
++    );
++  }
++  const version = dirBuf.readUInt32LE(4);
++  let headerSize: number;
++  if (version === 1) {
++    headerSize = 12;
++  } else if (version === 2) {
++    if (dirBuf.length < 28) throw new Error(`Invalid VPK "${dirVpkPath}": truncated v2 header`);
++    headerSize = 28;
++  } else {
++    throw new Error(`Unsupported VPK version ${version} in "${dirVpkPath}" (only v1 and v2 are supported)`);
++  }
++  const treeSize = dirBuf.readUInt32LE(8);
++  const dataStart = headerSize + treeSize;
++  if (dataStart > dirBuf.length) {
++    throw new Error(
++      `Invalid VPK "${dirVpkPath}": directory tree size ${treeSize} exceeds file size ${dirBuf.length}`,
++    );
++  }
++
++  const entries = new Map<string, VPKEntry>();
++  let pos = headerSize;
++  const treeEnd = dataStart;
++  const readCString = (): string => {
++    const end = dirBuf.indexOf(0, pos);
++    if (end === -1 || end >= treeEnd) {
++      throw new Error(`Invalid VPK "${dirVpkPath}": unterminated directory string at offset ${pos}`);
++    }
++    const value = dirBuf.toString('utf8', pos, end);
++    pos = end + 1;
++    return value;
++  };
++
++  for (let ext = readCString(); ext !== ''; ext = readCString()) {
++    for (let dir = readCString(); dir !== ''; dir = readCString()) {
++      for (let base = readCString(); base !== ''; base = readCString()) {
++        if (pos + 18 > treeEnd) {
++          throw new Error(`Invalid VPK "${dirVpkPath}": truncated entry header at offset ${pos}`);
++        }
++        const entryCrc = dirBuf.readUInt32LE(pos);
++        const preloadBytes = dirBuf.readUInt16LE(pos + 4);
++        const archiveIndex = dirBuf.readUInt16LE(pos + 6);
++        const archiveOffset = dirBuf.readUInt32LE(pos + 8);
++        const entryLength = dirBuf.readUInt32LE(pos + 12);
++        const terminator = dirBuf.readUInt16LE(pos + 16);
++        pos += 18;
++        if (terminator !== 0xffff) {
++          throw new Error(
++            `Invalid VPK "${dirVpkPath}": bad entry terminator 0x${terminator.toString(16)} at offset ${pos - 2}`,
++          );
++        }
++        if (pos + preloadBytes > treeEnd) {
++          throw new Error(`Invalid VPK "${dirVpkPath}": preload data for entry exceeds directory tree`);
++        }
++        const preload = dirBuf.subarray(pos, pos + preloadBytes);
++        pos += preloadBytes;
++        const fileName = ext === '' ? base : `${base}.${ext}`;
++        const fullPath = normalizePath(dir === ' ' || dir === '' ? fileName : `${dir}/${fileName}`);
++        entries.set(fullPath, {
++          path: fullPath,
++          crc32: entryCrc,
++          preloadBytes,
++          archiveIndex,
++          archiveOffset,
++          entryLength,
++          preload,
++        });
++      }
++    }
++  }
++
++  const sorted = [...entries.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
++
++  return {
++    find(path: string): VPKEntry | undefined {
++      return entries.get(normalizePath(path));
++    },
++    list(prefix: string): VPKEntry[] {
++      const key = normalizePath(prefix);
++      return sorted.filter((entry) => entry.path.startsWith(key));
++    },
++    read(entry: VPKEntry): Buffer {
++      assertSafePath(entry.path);
++      let data: Buffer;
++      if (entry.archiveIndex === EMBEDDED_ARCHIVE) {
++        const start = dataStart + entry.archiveOffset;
++        const end = start + entry.entryLength;
++        if (end > dirBuf.length) {
++          throw new Error(
++            `VPK entry "${entry.path}" points past the end of "${dirVpkPath}" (${start}+${entry.entryLength} > ${dirBuf.length})`,
++          );
++        }
++        data = dirBuf.subarray(start, end);
++      } else {
++        const archivePath = archivePathFor(dirVpkPath, entry.archiveIndex);
++        let fd: number;
++        try {
++          fd = openSync(archivePath, 'r');
++        } catch (err) {
++          const code = (err as NodeJS.ErrnoException).code;
++          throw new Error(
++            `Missing VPK archive "${archivePath}" needed for entry "${entry.path}" (${code ?? (err as Error).message})`,
++          );
++        }
++        try {
++          const size = statSync(archivePath).size;
++          if (entry.archiveOffset + entry.entryLength > size) {
++            throw new Error(
++              `VPK entry "${entry.path}" points past the end of "${archivePath}" (${entry.archiveOffset}+${entry.entryLength} > ${size})`,
++            );
++          }
++          data = readExact(fd, entry.entryLength, entry.archiveOffset, archivePath);
++        } finally {
++          closeSync(fd);
++        }
++      }
++      const full = entry.preloadBytes > 0 ? Buffer.concat([entry.preload, data]) : Buffer.from(data);
++      if (entry.crc32 !== 0) {
++        const actual = crc32(full) >>> 0;
++        if (actual !== entry.crc32) {
++          throw new Error(
++            `CRC32 mismatch for VPK entry "${entry.path}": expected 0x${entry.crc32.toString(16)}, got 0x${actual.toString(16)}`,
++          );
++        }
++      }
++      return full;
++    },
++  };
++}
+diff --git a/tools/importer/tsconfig.json b/tools/importer/tsconfig.json
+new file mode 100644
+index 0000000..052c6c7
+--- /dev/null
++++ b/tools/importer/tsconfig.json
+@@ -0,0 +1,17 @@
++{
++  "compilerOptions": {
++    "target": "ES2023",
++    "module": "ESNext",
++    "moduleResolution": "Bundler",
++    "lib": ["ES2023"],
++    "types": ["node"],
++    "strict": true,
++    "noUncheckedIndexedAccess": true,
++    "noImplicitOverride": true,
++    "esModuleInterop": true,
++    "resolveJsonModule": true,
++    "skipLibCheck": true,
++    "noEmit": true
++  },
++  "include": ["src"]
++}
