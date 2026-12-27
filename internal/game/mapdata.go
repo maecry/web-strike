@@ -43,11 +43,14 @@ type MapData struct {
 	Callouts  []Callout          `json:"callouts"`
 }
 
-// RequiredCallouts are the HUD callout names every siesta map must define.
+// RequiredCallouts are the HUD callout names the original siesta map defines.
 var RequiredCallouts = []string{
 	"Raider Spawn", "Warden Spawn", "Mid Plaza", "A Site", "B Site", "Window",
 	"Catwalk", "Ticket", "Market", "Bazaar", "Rambla", "Long Doors", "Mid Doors", "Center Crates",
 }
+
+// BaseCallouts are the minimum callout names every other map must define.
+var BaseCallouts = []string{"Raider Spawn", "Warden Spawn", "A Site", "B Site"}
 
 func LoadMap(data []byte) (*MapData, error) {
 	var m MapData
@@ -104,7 +107,11 @@ func (m *MapData) validateStatic() error {
 		}
 		callouts[c.Name] = true
 	}
-	for _, name := range RequiredCallouts {
+	required := BaseCallouts
+	if m.Name == "siesta" {
+		required = RequiredCallouts
+	}
+	for _, name := range required {
 		if !callouts[name] {
 			return fmt.Errorf("missing callout %q", name)
 		}
