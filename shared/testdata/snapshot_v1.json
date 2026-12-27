@@ -1,0 +1,381 @@
+{
+  "tick": 7488,
+  "ackSeq": 314,
+  "self": 1,
+  "phase": "live",
+  "phaseEndsAt": 175.5,
+  "round": 3,
+  "scoreRaiders": 1,
+  "scoreWardens": 1,
+  "firstTo": 8,
+  "you": {
+    "money": 3250,
+    "primary": "marauder",
+    "secondary": "sparrow",
+    "grenades": [
+      1,
+      2,
+      1,
+      0,
+      0
+    ],
+    "hasBomb": false,
+    "defuseKit": false,
+    "ownedSlots": 15
+  },
+  "players": [
+    {
+      "id": 1,
+      "team": "raiders",
+      "pos": {
+        "x": 1024.5,
+        "y": 0,
+        "z": -512.25
+      },
+      "vel": {
+        "x": -128.5,
+        "y": 0,
+        "z": 64.25
+      },
+      "onGround": true,
+      "duckFrac": 0.25,
+      "stamina": 48.5,
+      "yaw": 45.5,
+      "pitch": -12.25,
+      "flags": 3,
+      "health": 86,
+      "armor": 92,
+      "helmet": true,
+      "activeSlot": 1,
+      "weaponId": "marauder",
+      "ammo": 27,
+      "reserve": 90,
+      "zoomLevel": 0
+    },
+    {
+      "id": 2,
+      "team": "wardens",
+      "pos": {
+        "x": -256.25,
+        "y": 0,
+        "z": 1536.75
+      },
+      "vel": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "onGround": true,
+      "duckFrac": 0,
+      "stamina": 0,
+      "yaw": -90,
+      "pitch": 3.5,
+      "flags": 27,
+      "health": 74,
+      "armor": 88,
+      "helmet": false,
+      "activeSlot": 1,
+      "weaponId": "kestrel",
+      "ammo": 5,
+      "reserve": 30,
+      "zoomLevel": 1
+    }
+  ],
+  "projectiles": [
+    {
+      "id": 1,
+      "kind": "frag",
+      "pos": {
+        "x": 128.5,
+        "y": 40.25,
+        "z": -64.5
+      },
+      "vel": {
+        "x": -100.5,
+        "y": 40.25,
+        "z": -200
+      },
+      "owner": 1,
+      "startTick": 7400,
+      "endTick": 7496,
+      "radius": 4,
+      "grounded": false,
+      "resting": false
+    }
+  ],
+  "smokes": [
+    {
+      "id": 1,
+      "pos": {
+        "x": -512.5,
+        "y": 8,
+        "z": 1024.25
+      },
+      "radius": 144,
+      "owner": 2,
+      "startTick": 7200,
+      "endTick": 8352
+    }
+  ],
+  "fires": [
+    {
+      "id": 1,
+      "kind": "incendiary",
+      "pos": {
+        "x": -1370,
+        "y": 0,
+        "z": -1200
+      },
+      "radius": 150,
+      "owner": 2,
+      "startTick": 7450,
+      "endTick": 7898,
+      "nextDamageTick": 7482
+    }
+  ],
+  "bomb": {
+    "carrier": 0,
+    "planted": true,
+    "pos": {
+      "x": 1150,
+      "y": 24,
+      "z": -1100
+    },
+    "plantTick": 7480,
+    "explodeTick": 10040,
+    "defuser": 2,
+    "defuseEndTick": 8088,
+    "plantProgress": 0,
+    "defuseProgress": 0.0625
+  },
+  "spotted": [
+    2
+  ],
+  "events": [
+    {
+      "type": "shot",
+      "actor": 1,
+      "target": 2,
+      "pos": {
+        "x": 1024.5,
+        "y": 64,
+        "z": -512.25
+      },
+      "pos2": {
+        "x": -256.25,
+        "y": 56,
+        "z": 1536.75
+      },
+      "weapon": "marauder",
+      "value": 28,
+      "flags": 0,
+      "dir": {
+        "x": 0.5,
+        "y": 0,
+        "z": -0.5
+      },
+      "group": "chest",
+      "radius": 0
+    },
+    {
+      "type": "kill",
+      "actor": 1,
+      "target": 2,
+      "pos": {
+        "x": -256.25,
+        "y": 0,
+        "z": 1536.75
+      },
+      "pos2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weapon": "marauder",
+      "value": 300,
+      "flags": 1,
+      "dir": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "group": "head",
+      "radius": 0
+    },
+    {
+      "type": "grenade-thrown",
+      "actor": 2,
+      "target": 0,
+      "pos": {
+        "x": -480.25,
+        "y": 56,
+        "z": 1180.5
+      },
+      "pos2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weapon": "smoke",
+      "value": 2,
+      "flags": 4,
+      "dir": {
+        "x": 0.25,
+        "y": 0.5,
+        "z": -0.75
+      },
+      "group": "chest",
+      "radius": 0
+    },
+    {
+      "type": "smoke-bloom",
+      "actor": 2,
+      "target": 0,
+      "pos": {
+        "x": -512.5,
+        "y": 8,
+        "z": 1024.25
+      },
+      "pos2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weapon": "smoke",
+      "value": 1,
+      "flags": 0,
+      "dir": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "group": "chest",
+      "radius": 144
+    },
+    {
+      "type": "flash",
+      "actor": 2,
+      "target": 1,
+      "pos": {
+        "x": -500,
+        "y": 20,
+        "z": 1000
+      },
+      "pos2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weapon": "flashbang",
+      "value": 192,
+      "flags": 0,
+      "dir": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "group": "chest",
+      "radius": 1024
+    },
+    {
+      "type": "explosion",
+      "actor": 1,
+      "target": 0,
+      "pos": {
+        "x": 128.5,
+        "y": 0,
+        "z": -64.5
+      },
+      "pos2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weapon": "frag",
+      "value": 1,
+      "flags": 0,
+      "dir": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "group": "chest",
+      "radius": 350
+    },
+    {
+      "type": "round-start",
+      "actor": 0,
+      "target": 0,
+      "pos": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "pos2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weapon": "",
+      "value": 0,
+      "flags": 0,
+      "dir": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "group": "chest",
+      "radius": 0
+    },
+    {
+      "type": "round-end",
+      "actor": 0,
+      "target": 0,
+      "pos": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "pos2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weapon": "",
+      "value": 1,
+      "flags": 0,
+      "dir": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "group": "chest",
+      "radius": 0
+    },
+    {
+      "type": "zoom",
+      "actor": 2,
+      "target": 0,
+      "pos": {
+        "x": -256.25,
+        "y": 0,
+        "z": 1536.75
+      },
+      "pos2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weapon": "kestrel",
+      "value": 1,
+      "flags": 0,
+      "dir": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "group": "chest",
+      "radius": 0
+    }
+  ]
+}

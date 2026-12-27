@@ -265,6 +265,7 @@ type Sim struct {
 	Bomb             BombInfo
 	bombPlanted      bool // Charge was planted during the current round
 	pending          []Event
+	lastEvents       []Event
 	Drops            []DroppedWeapon
 	history          [HistoryTicks]historyFrame
 	projectiles      []ProjectileState
@@ -644,6 +645,7 @@ func (s *Sim) Step(inputs map[PlayerID]Input) []Event {
 		s.ComputeSpotted()
 	}
 	s.RecordHistory(s.tick)
+	s.lastEvents = evs
 	return evs
 }
 
