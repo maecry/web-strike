@@ -9,6 +9,7 @@ import {
 	SRGBColorSpace,
 	TextureLoader,
 } from 'three';
+import { normalizeVmtTexture, resolveVmtTextureUrl } from './vmtTexture';
 
 const VMTLoader = function ( manager ) {
 
@@ -58,18 +59,8 @@ VMTLoader.prototype = {
 
 		}
 
-		baseTexture = baseTexture.replace( /\\/g, '/' ).toLowerCase();
-		if ( baseTexture.startsWith( 'materials/' ) ) baseTexture = baseTexture.slice( 'materials/'.length );
-		if ( ! baseTexture.endsWith( '.vtf' ) ) baseTexture += '.vtf';
-		// The importer emits downscaled WebP textures under the same base path as the source VTF.
-		baseTexture = baseTexture.replace( /\.vtf$/, '.webp' );
-
-		const lowerUrl = url.toLowerCase();
-		const materialsIndex = lowerUrl.lastIndexOf( '/materials/' );
-		const basePath = materialsIndex === -1
-			? '/assets/local/materials/'
-			: url.slice( 0, materialsIndex + '/materials/'.length );
-		const textureUrl = `${ basePath }${ baseTexture }`;
+		baseTexture = normalizeVmtTexture( baseTexture );
+		const textureUrl = resolveVmtTextureUrl( baseTexture, url );
 
 		return new Promise( ( resolve, reject ) => {
 

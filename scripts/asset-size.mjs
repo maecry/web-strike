@@ -1,9 +1,18 @@
 // Reports raw and gzip sizes of served generated output: generated/webroot + generated/assets.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
-const root = 'generated';
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const root = join(repoRoot, 'generated');
+for (const dir of ['webroot', 'assets']) {
+  if (!existsSync(join(root, dir))) {
+    console.error(`Missing ${join(root, dir)}; run the importer and client build into generated/ first.`);
+    process.exit(1);
+  }
+}
+
 const groups = new Map();
 let totalRaw = 0;
 let totalGz = 0;
@@ -20,10 +29,7 @@ function walk(dir) {
     totalRaw += data.length;
     totalGz += gz;
     const rel = relative(root, abs).split(sep);
-    let key;
-    if (rel[0] === 'webroot') key = 'webroot';
-    else if (rel[0] === 'assets') key = `assets/${rel.slice(1, 3).join('/')}`;
-    else continue;
+    const key = rel[0] === 'webroot' ? 'webroot' : `assets/${rel.slice(1, 3).join('/')}`;
     const g = groups.get(key) ?? { files: 0, raw: 0, gz: 0 };
     g.files += 1;
     g.raw += data.length;
@@ -32,9 +38,7 @@ function walk(dir) {
   }
 }
 
-for (const dir of ['webroot', 'assets']) {
-  if (statSync(join(root, dir)).isDirectory()) walk(join(root, dir));
-}
+for (const dir of ['webroot', 'assets']) walk(join(root, dir));
 
 const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
 for (const [key, g] of [...groups].sort((a, b) => b[1].gz - a[1].gz)) {

@@ -8,10 +8,12 @@ import {
   encodeVtfWebp,
   extractVpkFile,
   generateFxSprites,
+  pruneStaleAssets,
   resolveBaseTexturePath,
   runImport,
   type ImportResult,
 } from './media';
+import type { FileRecord } from './manifest';
 import { MAP_MATERIAL_KEYS, PARTICLE_KEYS, SFX_KEYS } from './manifest';
 import { ROSTER, WEAPON_IDS } from './roster';
 import { loadTuning } from './items';
@@ -105,6 +107,46 @@ describe('media helpers', () => {
     expect(radar.width ?? 0).toBeLessThanOrEqual(256);
     expect(radar.height ?? 0).toBeLessThanOrEqual(256);
     expect(radar.hasAlpha).toBe(true);
+  });
+
+  it('prunes only unlisted files under generated/assets/local and keeps manifest files plus outside files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'webstrike-prune-'));
+    const assetsRoot = join(root, 'assets');
+    try {
+      const write = (rel: string): void => {
+        const abs = join(assetsRoot, ...rel.split('/'));
+        mkdirSync(join(abs, '..'), { recursive: true });
+        writeFileSync(abs, 'x');
+      };
+      write('local/models/a.webp');
+      write('local/materials/models/old.vtf');
+      write('local/materials/nested/stale.bin');
+      write('manifest.json');
+      write('.keep');
+      write('outside-stale.txt');
+      write('other/stale.txt');
+      mkdirSync(join(assetsRoot, 'local', 'empty'), { recursive: true });
+      const manifest = {
+        files: [{ path: '/assets/local/models/a.webp' } as FileRecord],
+      } as Parameters<typeof pruneStaleAssets>[1];
+
+      const removed = pruneStaleAssets(assetsRoot, manifest);
+      expect(removed).toEqual([
+        '/assets/local/materials/models/old.vtf',
+        '/assets/local/materials/nested/stale.bin',
+      ]);
+      expect(existsSync(join(assetsRoot, 'local', 'models', 'a.webp'))).toBe(true);
+      expect(existsSync(join(assetsRoot, 'local', 'materials', 'models', 'old.vtf'))).toBe(false);
+      expect(existsSync(join(assetsRoot, 'local', 'materials', 'nested'))).toBe(false);
+      expect(existsSync(join(assetsRoot, 'local', 'empty'))).toBe(false);
+      expect(existsSync(join(assetsRoot, 'manifest.json'))).toBe(true);
+      expect(existsSync(join(assetsRoot, '.keep'))).toBe(true);
+      expect(existsSync(join(assetsRoot, 'outside-stale.txt'))).toBe(true);
+      expect(existsSync(join(assetsRoot, 'other', 'stale.txt'))).toBe(true);
+      expect(pruneStaleAssets(assetsRoot, manifest)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('rejects a missing reference game directory with an actionable message', async () => {

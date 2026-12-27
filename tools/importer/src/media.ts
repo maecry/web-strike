@@ -15,7 +15,7 @@ import {
 } from './manifest';
 import { GEAR_IDS, GRENADE_IDS, ROSTER, WEAPON_IDS } from './roster';
 import { runModelStage } from './models';
-import { encodeVtfWebp } from './texture';
+import { WEBP_QUALITY, encodeVtfWebp } from './texture';
 import { openVPK, type VPK } from './vpk';
 
 export { encodeVtfWebp } from './texture';
@@ -54,7 +54,6 @@ type Category = keyof ImportReport['categories'];
 /** Stage 5 media sets; icons are resized to this square bound, preserving aspect and alpha. */
 const ICON_MAX_SIZE = 128;
 const MATERIAL_MAX_SIZE = 1024;
-const WEBP_QUALITY = 82;
 
 /**
  * Reads a VPK entry required by the media stage. Rejects unsafe paths (traversal, absolute) and
@@ -87,11 +86,15 @@ export function resolveBaseTexturePath(vmtText: string, vmtPath: string): string
   return `materials/${base}`;
 }
 
-/** Removes files under generated/assets that the manifest no longer lists (e.g. old raw VTFs). */
-function pruneStaleAssets(assetsRoot: string, manifest: Manifest): void {
+/**
+ * Removes files under generated/assets/local that the manifest no longer lists (e.g. old raw
+ * VTFs), returning the removed public URL paths. Files outside local/ are never touched.
+ */
+export function pruneStaleAssets(assetsRoot: string, manifest: Manifest): string[] {
+  const localRoot = join(assetsRoot, 'local');
+  if (!existsSync(localRoot)) return [];
   const keep = new Set(manifest.files.map((file) => file.path));
-  keep.add('/assets/manifest.json');
-  keep.add('/assets/.keep');
+  const removed: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const abs = join(dir, entry.name);
@@ -100,11 +103,15 @@ function pruneStaleAssets(assetsRoot: string, manifest: Manifest): void {
         if (readdirSync(abs).length === 0) rmdirSync(abs);
       } else {
         const urlPath = `/assets/${relative(assetsRoot, abs).split(sep).join('/')}`;
-        if (!keep.has(urlPath)) unlinkSync(abs);
+        if (!keep.has(urlPath)) {
+          unlinkSync(abs);
+          removed.push(urlPath);
+        }
       }
     }
   };
-  walk(assetsRoot);
+  walk(localRoot);
+  return removed.sort();
 }
 
 // Original Web-Strike sprites (MIT); the radar glyph is a simple sun-under-an-arch mark, not map art.
@@ -378,7 +385,8 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
   };
   mkdirSync(assetsRoot, { recursive: true });
   writeFileSync(join(assetsRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  pruneStaleAssets(assetsRoot, manifest);
+  const pruned = pruneStaleAssets(assetsRoot, manifest);
+  if (pruned.length > 0) console.log(`Pruned ${pruned.length} stale asset file(s): ${pruned.join(', ')}`);
 
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   const warnings: string[] = [];
