@@ -22,11 +22,21 @@ foreach ($tool in @('npm', 'node')) {
     throw "Required tool '$tool' was not found on PATH. Install Node.js 26 (it includes npm) and reopen the terminal."
   }
 }
-if (-not (Test-Path -LiteralPath (Join-Path $root 'tools\importer\node_modules'))) {
-  throw "Importer dependencies are missing. Run: npm --prefix tools/importer install"
-}
-if (-not (Test-Path -LiteralPath (Join-Path $root 'client\node_modules'))) {
-  throw "Client dependencies are missing. Run: npm --prefix client install"
+$deps = @(
+  @{ Name = 'importer'; Dir = 'tools\importer' },
+  @{ Name = 'client'; Dir = 'client' }
+)
+foreach ($dep in $deps) {
+  if (-not (Test-Path -LiteralPath (Join-Path $root "$($dep.Dir)\node_modules"))) {
+    Write-Host "==> Installing $($dep.Name) dependencies (npm ci)"
+    Push-Location -LiteralPath $root
+    try {
+      & npm --prefix $dep.Dir ci
+      if ($LASTEXITCODE -ne 0) { throw "npm --prefix $($dep.Dir) ci failed." }
+    } finally {
+      Pop-Location
+    }
+  }
 }
 
 Push-Location -LiteralPath $root

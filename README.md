@@ -89,7 +89,7 @@ as functional mappings; every game-facing name in Web-Strike is original.
 From the repository root:
 
 ```powershell
-# 1. Install dependencies (once)
+# 1. Install dependencies (once; prepare.ps1 also runs npm ci automatically if they are missing)
 npm --prefix tools/importer install
 npm --prefix client install
 
@@ -143,8 +143,8 @@ Everything under `generated\` is local output and is gitignored:
   re-run `prepare.ps1`.
 - Unsupported VTF image format, MDL/model version or unexpected items data fail the import with an
   actionable message instead of producing a blank model or silent placeholder.
-- `Importer dependencies are missing` / `Client dependencies are missing` — run the matching
-  `npm --prefix ... install` command shown in the error.
+- Importer/client dependency install failures — re-run `npm --prefix tools/importer ci` or
+  `npm --prefix client ci` manually to see the npm error (network or proxy issues).
 
 ---
 
