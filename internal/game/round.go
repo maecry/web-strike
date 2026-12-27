@@ -1,0 +1,205 @@
+package game
+
+// startMatch resets scores and players and enters the first freeze period.
+func (s *Sim) startMatch() []Event {
+	s.scoreRaiders, s.scoreWardens = 0, 0
+	s.lossStreak = [3]int{}
+	s.roundsPlayed = 0
+	s.swapped = false
+	s.roundWinner = 0
+	s.bombPlanted = false
+	s.exploding = false
+	s.Bomb = BombInfo{}
+	for _, id := range s.sortedIDs() {
+		p := s.players[id]
+		s.resetPlayerFull(p)
+		p.Ready = false
+	}
+	s.assignCharge()
+	s.phase = PhaseFreeze
+	s.phaseTicks = 0
+	return []Event{{Type: EvRoundStart}}
+}
+
+// finishRound ends a live round: scores, economy, halftime swap or round-end
+// banner. Returns nil when the sim is not live.
+func (s *Sim) finishRound(winner Team) []Event {
+	if s.phase != PhaseLive {
+		return nil
+	}
+	s.roundWinner = winner
+	s.roundsPlayed++
+	if winner == TeamRaiders {
+		s.scoreRaiders++
+	} else {
+		s.scoreWardens++
+	}
+	s.phaseTicks = 0
+	s.Bomb.PlantTicks = 0
+	s.Bomb.DefuseTicks = 0
+	s.Bomb.Defuser = 0
+	s.applyRoundEconomy(winner)
+	evs := []Event{{Type: EvRoundEnd, Value: int32(winner)}}
+	switch {
+	case s.scoreRaiders >= s.cfg.FirstTo || s.scoreWardens >= s.cfg.FirstTo:
+		s.phase = PhaseRoundEnd
+	case !s.swapped && s.roundsPlayed == s.cfg.FirstTo-1:
+		// Sides swap after FirstTo-1 rounds with a full halftime reset.
+		s.halftimeReset()
+		s.phase = PhaseHalftime
+	default:
+		s.phase = PhaseRoundEnd
+	}
+	return evs
+}
+
+// afterRoundEnd runs when the round-end/halftime banner delay expires.
+func (s *Sim) afterRoundEnd() []Event {
+	if s.scoreRaiders >= s.cfg.FirstTo || s.scoreWardens >= s.cfg.FirstTo {
+		winner := TeamRaiders
+		if s.scoreWardens > s.scoreRaiders {
+			winner = TeamWardens
+		}
+		s.phase = PhaseMatchEnd
+		s.phaseTicks = 0
+		return []Event{{Type: EvMatchEnd, Value: int32(winner)}}
+	}
+	return s.startNextRound()
+}
+
+func (s *Sim) startNextRound() []Event {
+	s.resetRound()
+	s.phase = PhaseFreeze
+	s.phaseTicks = 0
+	return []Event{{Type: EvRoundStart}}
+}
+
+// resetRound respawns everyone at their team spawn. Survivors keep their
+// weapons, remaining armor, grenades, kit and Charge; dead players fall back
+// to the default pistol and blade. Ammo refill belongs to Task 8.
+func (s *Sim) resetRound() {
+	s.Bomb = BombInfo{}
+	s.bombPlanted = false
+	s.roundWinner = 0
+	s.exploding = false
+	for _, id := range s.sortedIDs() {
+		p := s.players[id]
+		if !p.Alive {
+			s.giveDefaultLoadout(p)
+			p.Armor = 0
+			p.Helmet = false
+		}
+		p.Alive = true
+		p.Health = 100
+		s.placeAtSpawn(p)
+		p.Pitch = 0
+		if p.Loadout.Primary != "" {
+			p.ActiveSlot = SlotPrimary
+		} else {
+			p.ActiveSlot = SlotSecondary
+		}
+	}
+	s.assignCharge()
+}
+
+// assignCharge gives the Charge to the surviving Raider carrier if there is
+// one, otherwise to the lowest-ID living Raider.
+func (s *Sim) assignCharge() {
+	var carrier PlayerID
+	for _, id := range s.sortedIDs() {
+		p := s.players[id]
+		if p.Team == TeamRaiders && p.Alive && p.Loadout.HasBomb && carrier == 0 {
+			carrier = id
+			continue
+		}
+		p.Loadout.HasBomb = false
+	}
+	if carrier == 0 {
+		for _, id := range s.sortedIDs() {
+			p := s.players[id]
+			if p.Team == TeamRaiders && p.Alive {
+				carrier = id
+				p.Loadout.HasBomb = true
+				break
+			}
+		}
+	}
+	s.Bomb = BombInfo{Phase: BombNone}
+	if carrier != 0 {
+		s.Bomb.Phase = BombCarried
+		s.Bomb.Carrier = carrier
+	}
+}
+
+// halftimeReset swaps every player's team, swaps scores, clears loss streaks
+// and performs the full loadout/money reset.
+func (s *Sim) halftimeReset() {
+	for _, id := range s.sortedIDs() {
+		p := s.players[id]
+		switch p.Team {
+		case TeamRaiders:
+			p.Team = TeamWardens
+		case TeamWardens:
+			p.Team = TeamRaiders
+		}
+	}
+	s.scoreRaiders, s.scoreWardens = s.scoreWardens, s.scoreRaiders
+	s.lossStreak = [3]int{}
+	s.swapped = true
+	s.reindexTeams()
+	s.Bomb = BombInfo{}
+	s.bombPlanted = false
+	s.roundWinner = 0
+	s.exploding = false
+	for _, id := range s.sortedIDs() {
+		s.resetPlayerFull(s.players[id])
+	}
+	s.assignCharge()
+}
+
+// returnToLobby ends a finished match: teams are kept, scores and loadouts
+// reset and everyone is unready so a rematch can start.
+func (s *Sim) returnToLobby() {
+	s.phase = PhaseLobby
+	s.phaseTicks = 0
+	s.scoreRaiders, s.scoreWardens = 0, 0
+	s.lossStreak = [3]int{}
+	s.roundsPlayed = 0
+	s.swapped = false
+	s.roundWinner = 0
+	s.exploding = false
+	s.Bomb = BombInfo{}
+	s.bombPlanted = false
+	s.reindexTeams()
+	for _, id := range s.sortedIDs() {
+		p := s.players[id]
+		s.resetPlayerFull(p)
+		p.Ready = false
+	}
+}
+
+// checkElimination ends a live round when a team is wiped. All Raiders dead
+// only loses the round when the Charge is not planted.
+func (s *Sim) checkElimination() []Event {
+	if s.phase != PhaseLive || s.exploding {
+		return nil
+	}
+	raiders, wardens := 0, 0
+	for _, p := range s.players {
+		if !p.Alive || !p.Connected {
+			continue
+		}
+		if p.Team == TeamRaiders {
+			raiders++
+		} else {
+			wardens++
+		}
+	}
+	if raiders == 0 && s.Bomb.Phase != BombPlanted {
+		return s.finishRound(TeamWardens)
+	}
+	if wardens == 0 {
+		return s.finishRound(TeamRaiders)
+	}
+	return nil
+}

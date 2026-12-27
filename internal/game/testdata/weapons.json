@@ -1,0 +1,1077 @@
+{
+  "weapons": {
+    "blade": {
+      "id": "blade",
+      "name": "Ranger Blade",
+      "category": "melee",
+      "slot": "melee",
+      "team": "both",
+      "price": 0,
+      "damage": 50,
+      "armorRatio": 1.7,
+      "penetration": 1,
+      "range": 4096,
+      "rangeModifier": 0.99,
+      "cycleTime": 0.15,
+      "magSize": 0,
+      "reserveMax": 0,
+      "reloadTime": 0,
+      "drawTime": 0.5,
+      "maxSpeed": 250,
+      "killReward": 1500,
+      "fireModes": [
+        "melee"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 0,
+        "crouch": 0,
+        "move": 0,
+        "jump": 0,
+        "jumpInitial": 0,
+        "land": 0,
+        "fire": 0,
+        "spread": 0
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 0,
+        "magnitude": 0,
+        "magnitudeVariance": 0,
+        "seed": 26701,
+        "heatPerShot": 0.25,
+        "recoveryStand": 1,
+        "recoveryStandFinal": -1,
+        "recoveryCrouch": 1,
+        "recoveryCrouchFinal": -1
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_knife_default_ct",
+        "world": "/assets/local/models/weapons/w_knife_default_ct",
+        "icon": "/assets/local/icons/blade.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/blade/fire.wav",
+        "reload": "",
+        "draw": "/assets/local/sounds/blade/draw.wav",
+        "clipout": "",
+        "clipin": "",
+        "bolt": "",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": ""
+      }
+    },
+    "sparrow": {
+      "id": "sparrow",
+      "name": "Sparrow",
+      "category": "pistol",
+      "slot": "secondary",
+      "team": "raiders",
+      "price": 200,
+      "damage": 30,
+      "armorRatio": 0.94,
+      "penetration": 1,
+      "range": 4096,
+      "rangeModifier": 0.85,
+      "cycleTime": 0.15,
+      "magSize": 20,
+      "reserveMax": 120,
+      "reloadTime": 2.2,
+      "drawTime": 1,
+      "maxSpeed": 240,
+      "killReward": 300,
+      "fireModes": [
+        "semi-auto",
+        "burst"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 5.6,
+        "crouch": 4.2,
+        "move": 10,
+        "jump": 87.870003,
+        "jumpInitial": 96.620003,
+        "land": 0.185,
+        "fire": 56,
+        "spread": 2
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 20,
+        "magnitude": 18,
+        "magnitudeVariance": 0,
+        "seed": 4484,
+        "heatPerShot": 0.3,
+        "recoveryStand": 0.2,
+        "recoveryStandFinal": 0.33,
+        "recoveryCrouch": 0.2,
+        "recoveryCrouchFinal": 0.33
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_pist_glock18",
+        "world": "/assets/local/models/weapons/w_pist_glock18",
+        "icon": "/assets/local/icons/sparrow.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/sparrow/fire.wav",
+        "reload": "/assets/local/sounds/sparrow/reload.wav",
+        "draw": "/assets/local/sounds/sparrow/draw.wav",
+        "clipout": "/assets/local/sounds/sparrow/clipout.wav",
+        "clipin": "/assets/local/sounds/sparrow/clipin.wav",
+        "bolt": "/assets/local/sounds/sparrow/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/sparrow/empty.wav"
+      }
+    },
+    "hush": {
+      "id": "hush",
+      "name": "Hush",
+      "category": "pistol",
+      "slot": "secondary",
+      "team": "wardens",
+      "price": 200,
+      "damage": 35,
+      "armorRatio": 1.01,
+      "penetration": 1,
+      "range": 4096,
+      "rangeModifier": 0.91,
+      "cycleTime": 0.17,
+      "magSize": 12,
+      "reserveMax": 24,
+      "reloadTime": 2.2,
+      "drawTime": 1,
+      "maxSpeed": 240,
+      "killReward": 300,
+      "fireModes": [
+        "semi-auto"
+      ],
+      "zoom": [],
+      "silencer": true,
+      "inaccuracy": {
+        "stand": 4.9,
+        "crouch": 3.68,
+        "move": 13.87,
+        "jump": 94.480003,
+        "jumpInitial": 96.599998,
+        "land": 0.191,
+        "fire": 71,
+        "spread": 2.5
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 0,
+        "magnitude": 29,
+        "magnitudeVariance": 0,
+        "seed": 5426,
+        "heatPerShot": 0.3,
+        "recoveryStand": 0.349532,
+        "recoveryStandFinal": 0.349532,
+        "recoveryCrouch": 0.291277,
+        "recoveryCrouchFinal": 0.291277
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_pist_223",
+        "world": "/assets/local/models/weapons/w_pist_223",
+        "icon": "/assets/local/icons/hush.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/hush/fire.wav",
+        "reload": "/assets/local/sounds/hush/reload.wav",
+        "draw": "/assets/local/sounds/hush/draw.wav",
+        "clipout": "/assets/local/sounds/hush/clipout.wav",
+        "clipin": "/assets/local/sounds/hush/clipin.wav",
+        "bolt": "/assets/local/sounds/hush/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/hush/empty.wav"
+      }
+    },
+    "rook": {
+      "id": "rook",
+      "name": "Rook",
+      "category": "pistol",
+      "slot": "secondary",
+      "team": "both",
+      "price": 300,
+      "damage": 38,
+      "armorRatio": 1.28,
+      "penetration": 1,
+      "range": 4096,
+      "rangeModifier": 0.9,
+      "cycleTime": 0.15,
+      "magSize": 13,
+      "reserveMax": 26,
+      "reloadTime": 2.2,
+      "drawTime": 1,
+      "maxSpeed": 240,
+      "killReward": 300,
+      "fireModes": [
+        "semi-auto"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 9.1,
+        "crouch": 6.83,
+        "move": 20,
+        "jump": 92.959999,
+        "jumpInitial": 96.620003,
+        "land": 0.19,
+        "fire": 52.450001,
+        "spread": 2
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 10,
+        "magnitude": 26,
+        "magnitudeVariance": 3,
+        "seed": 9788,
+        "heatPerShot": 0.3,
+        "recoveryStand": 0.345388,
+        "recoveryStandFinal": 0.345388,
+        "recoveryCrouch": 0.287823,
+        "recoveryCrouchFinal": 0.287823
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_pist_p250",
+        "world": "/assets/local/models/weapons/w_pist_p250",
+        "icon": "/assets/local/icons/rook.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/rook/fire.wav",
+        "reload": "/assets/local/sounds/rook/reload.wav",
+        "draw": "/assets/local/sounds/rook/draw.wav",
+        "clipout": "/assets/local/sounds/rook/clipout.wav",
+        "clipin": "/assets/local/sounds/rook/clipin.wav",
+        "bolt": "/assets/local/sounds/rook/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/rook/empty.wav"
+      }
+    },
+    "hammer": {
+      "id": "hammer",
+      "name": "Hammer",
+      "category": "pistol",
+      "slot": "secondary",
+      "team": "both",
+      "price": 700,
+      "damage": 53,
+      "armorRatio": 1.864,
+      "penetration": 2,
+      "range": 4096,
+      "rangeModifier": 0.85,
+      "cycleTime": 0.225,
+      "magSize": 7,
+      "reserveMax": 35,
+      "reloadTime": 2.2,
+      "drawTime": 1,
+      "maxSpeed": 230,
+      "killReward": 300,
+      "fireModes": [
+        "semi-auto"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 4.2,
+        "crouch": 2.18,
+        "move": 48.099998,
+        "jump": 40.549999,
+        "jumpInitial": 548.820007,
+        "land": 0.043,
+        "fire": 72.230003,
+        "spread": 2
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 60,
+        "magnitude": 48.200001,
+        "magnitudeVariance": 18,
+        "seed": 1454,
+        "heatPerShot": 0.3,
+        "recoveryStand": 0.8112,
+        "recoveryStandFinal": 0.8112,
+        "recoveryCrouch": 0.449927,
+        "recoveryCrouchFinal": 0.449927
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_pist_deagle",
+        "world": "/assets/local/models/weapons/w_pist_deagle",
+        "icon": "/assets/local/icons/hammer.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/hammer/fire.wav",
+        "reload": "/assets/local/sounds/hammer/reload.wav",
+        "draw": "/assets/local/sounds/hammer/draw.wav",
+        "clipout": "/assets/local/sounds/hammer/clipout.wav",
+        "clipin": "/assets/local/sounds/hammer/clipin.wav",
+        "bolt": "/assets/local/sounds/hammer/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/hammer/empty.wav"
+      }
+    },
+    "wasp": {
+      "id": "wasp",
+      "name": "Wasp",
+      "category": "smg",
+      "slot": "primary",
+      "team": "raiders",
+      "price": 1050,
+      "damage": 29,
+      "armorRatio": 1.15,
+      "penetration": 1,
+      "range": 3600,
+      "rangeModifier": 0.8,
+      "cycleTime": 0.075,
+      "magSize": 30,
+      "reserveMax": 100,
+      "reloadTime": 3.15,
+      "drawTime": 1,
+      "maxSpeed": 240,
+      "killReward": 600,
+      "fireModes": [
+        "full-auto"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 13.3,
+        "crouch": 9.98,
+        "move": 13.99,
+        "jump": 33.299999,
+        "jumpInitial": 34.990002,
+        "land": 0.069,
+        "fire": 4.76,
+        "spread": 0.6
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 70,
+        "magnitude": 18,
+        "magnitudeVariance": 1,
+        "seed": 34079,
+        "heatPerShot": 0.3,
+        "recoveryStand": 0.399729,
+        "recoveryStandFinal": 0.399729,
+        "recoveryCrouch": 0.285521,
+        "recoveryCrouchFinal": 0.285521
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_smg_mac10",
+        "world": "/assets/local/models/weapons/w_smg_mac10",
+        "icon": "/assets/local/icons/wasp.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/wasp/fire.wav",
+        "reload": "/assets/local/sounds/wasp/reload.wav",
+        "draw": "/assets/local/sounds/wasp/draw.wav",
+        "clipout": "/assets/local/sounds/wasp/clipout.wav",
+        "clipin": "/assets/local/sounds/wasp/clipin.wav",
+        "bolt": "/assets/local/sounds/wasp/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/wasp/empty.wav"
+      }
+    },
+    "veil": {
+      "id": "veil",
+      "name": "Veil",
+      "category": "smg",
+      "slot": "primary",
+      "team": "wardens",
+      "price": 1250,
+      "damage": 26,
+      "armorRatio": 1.2,
+      "penetration": 1,
+      "range": 3600,
+      "rangeModifier": 0.87,
+      "cycleTime": 0.07,
+      "magSize": 30,
+      "reserveMax": 120,
+      "reloadTime": 2.1,
+      "drawTime": 1,
+      "maxSpeed": 240,
+      "killReward": 600,
+      "fireModes": [
+        "full-auto"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 9,
+        "crouch": 5.5,
+        "move": 29.040001,
+        "jump": 18.43,
+        "jumpInitial": 37.279999,
+        "land": 0.056,
+        "fire": 3.7,
+        "spread": 0.6
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 70,
+        "magnitude": 19,
+        "magnitudeVariance": 1,
+        "seed": 50729,
+        "heatPerShot": 0.3,
+        "recoveryStand": 0.25789,
+        "recoveryStandFinal": 0.25789,
+        "recoveryCrouch": 0.184207,
+        "recoveryCrouchFinal": 0.184207
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_smg_mp9",
+        "world": "/assets/local/models/weapons/w_smg_mp9",
+        "icon": "/assets/local/icons/veil.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/veil/fire.wav",
+        "reload": "/assets/local/sounds/veil/reload.wav",
+        "draw": "/assets/local/sounds/veil/draw.wav",
+        "clipout": "/assets/local/sounds/veil/clipout.wav",
+        "clipin": "/assets/local/sounds/veil/clipin.wav",
+        "bolt": "/assets/local/sounds/veil/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/veil/empty.wav"
+      }
+    },
+    "jackal": {
+      "id": "jackal",
+      "name": "Jackal",
+      "category": "rifle",
+      "slot": "primary",
+      "team": "raiders",
+      "price": 1800,
+      "damage": 30,
+      "armorRatio": 1.55,
+      "penetration": 2,
+      "range": 8192,
+      "rangeModifier": 0.98,
+      "cycleTime": 0.09,
+      "magSize": 35,
+      "reserveMax": 90,
+      "reloadTime": 3,
+      "drawTime": 1,
+      "maxSpeed": 215,
+      "killReward": 300,
+      "fireModes": [
+        "full-auto"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 8.77,
+        "crouch": 6.58,
+        "move": 123.559998,
+        "jump": 149.779999,
+        "jumpInitial": 105.389999,
+        "land": 0.256,
+        "fire": 7,
+        "spread": 0.6
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 70,
+        "magnitude": 21,
+        "magnitudeVariance": 1,
+        "seed": 51191,
+        "heatPerShot": 0.35,
+        "recoveryStand": 0.3,
+        "recoveryStandFinal": 0.5,
+        "recoveryCrouch": 0.15,
+        "recoveryCrouchFinal": 0.47
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_rif_galilar",
+        "world": "/assets/local/models/weapons/w_rif_galilar",
+        "icon": "/assets/local/icons/jackal.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/jackal/fire.wav",
+        "reload": "/assets/local/sounds/jackal/reload.wav",
+        "draw": "/assets/local/sounds/jackal/draw.wav",
+        "clipout": "/assets/local/sounds/jackal/clipout.wav",
+        "clipin": "/assets/local/sounds/jackal/clipin.wav",
+        "bolt": "/assets/local/sounds/jackal/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/jackal/empty.wav"
+      }
+    },
+    "lynx": {
+      "id": "lynx",
+      "name": "Lynx",
+      "category": "rifle",
+      "slot": "primary",
+      "team": "wardens",
+      "price": 2050,
+      "damage": 30,
+      "armorRatio": 1.4,
+      "penetration": 2,
+      "range": 8192,
+      "rangeModifier": 0.96,
+      "cycleTime": 0.09,
+      "magSize": 25,
+      "reserveMax": 90,
+      "reloadTime": 3.3,
+      "drawTime": 1,
+      "maxSpeed": 220,
+      "killReward": 300,
+      "fireModes": [
+        "full-auto",
+        "burst"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 9.85,
+        "crouch": 7.39,
+        "move": 99.339996,
+        "jump": 110.389999,
+        "jumpInitial": 94.769997,
+        "land": 0.205,
+        "fire": 6.05,
+        "spread": 0.6
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 60,
+        "magnitude": 20,
+        "magnitudeVariance": 1,
+        "seed": 39623,
+        "heatPerShot": 0.35,
+        "recoveryStand": 0.25,
+        "recoveryStandFinal": 0.5,
+        "recoveryCrouch": 0.12,
+        "recoveryCrouchFinal": 0.48
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_rif_famas",
+        "world": "/assets/local/models/weapons/w_rif_famas",
+        "icon": "/assets/local/icons/lynx.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/lynx/fire.wav",
+        "reload": "/assets/local/sounds/lynx/reload.wav",
+        "draw": "/assets/local/sounds/lynx/draw.wav",
+        "clipout": "/assets/local/sounds/lynx/clipout.wav",
+        "clipin": "/assets/local/sounds/lynx/clipin.wav",
+        "bolt": "/assets/local/sounds/lynx/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/lynx/empty.wav"
+      }
+    },
+    "marauder": {
+      "id": "marauder",
+      "name": "Marauder",
+      "category": "rifle",
+      "slot": "primary",
+      "team": "raiders",
+      "price": 2700,
+      "damage": 36,
+      "armorRatio": 1.55,
+      "penetration": 2,
+      "range": 8192,
+      "rangeModifier": 0.98,
+      "cycleTime": 0.1,
+      "magSize": 30,
+      "reserveMax": 90,
+      "reloadTime": 2.5,
+      "drawTime": 1,
+      "maxSpeed": 215,
+      "killReward": 300,
+      "fireModes": [
+        "full-auto"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 6.41,
+        "crouch": 4.81,
+        "move": 175.059998,
+        "jump": 140.759995,
+        "jumpInitial": 100.940002,
+        "land": 0.242,
+        "fire": 7.8,
+        "spread": 0.6
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 70,
+        "magnitude": 30,
+        "magnitudeVariance": 0,
+        "seed": 223,
+        "heatPerShot": 0.3,
+        "recoveryStand": 0.368,
+        "recoveryStandFinal": 0.506,
+        "recoveryCrouch": 0.305257,
+        "recoveryCrouchFinal": 0.419728
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_rif_ak47",
+        "world": "/assets/local/models/weapons/w_rif_ak47",
+        "icon": "/assets/local/icons/marauder.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/marauder/fire.wav",
+        "reload": "/assets/local/sounds/marauder/reload.wav",
+        "draw": "/assets/local/sounds/marauder/draw.wav",
+        "clipout": "/assets/local/sounds/marauder/clipout.wav",
+        "clipin": "/assets/local/sounds/marauder/clipin.wav",
+        "bolt": "/assets/local/sounds/marauder/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/marauder/empty.wav"
+      }
+    },
+    "sentinel": {
+      "id": "sentinel",
+      "name": "Sentinel",
+      "category": "rifle",
+      "slot": "primary",
+      "team": "wardens",
+      "price": 3100,
+      "damage": 33,
+      "armorRatio": 1.4,
+      "penetration": 2,
+      "range": 8192,
+      "rangeModifier": 0.97,
+      "cycleTime": 0.09,
+      "magSize": 30,
+      "reserveMax": 90,
+      "reloadTime": 3.1,
+      "drawTime": 1,
+      "maxSpeed": 225,
+      "killReward": 300,
+      "fireModes": [
+        "full-auto"
+      ],
+      "zoom": [],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 4.9,
+        "crouch": 4.1,
+        "move": 137.880005,
+        "jump": 97.269997,
+        "jumpInitial": 94.410004,
+        "land": 0.192,
+        "fire": 7,
+        "spread": 0.6
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 70,
+        "magnitude": 23,
+        "magnitudeVariance": 0,
+        "seed": 38965,
+        "heatPerShot": 0.35,
+        "recoveryStand": 0.338941,
+        "recoveryStandFinal": 0.466044,
+        "recoveryCrouch": 0.2421,
+        "recoveryCrouchFinal": 0.332888
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_rif_m4a1",
+        "world": "/assets/local/models/weapons/w_rif_m4a1",
+        "icon": "/assets/local/icons/sentinel.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/sentinel/fire.wav",
+        "reload": "/assets/local/sounds/sentinel/reload.wav",
+        "draw": "/assets/local/sounds/sentinel/draw.wav",
+        "clipout": "/assets/local/sounds/sentinel/clipout.wav",
+        "clipin": "/assets/local/sounds/sentinel/clipin.wav",
+        "bolt": "/assets/local/sounds/sentinel/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/sentinel/empty.wav"
+      }
+    },
+    "wraith": {
+      "id": "wraith",
+      "name": "Wraith",
+      "category": "rifle",
+      "slot": "primary",
+      "team": "wardens",
+      "price": 2900,
+      "damage": 38,
+      "armorRatio": 1.4,
+      "penetration": 2,
+      "range": 8192,
+      "rangeModifier": 0.94,
+      "cycleTime": 0.1,
+      "magSize": 20,
+      "reserveMax": 80,
+      "reloadTime": 3.1,
+      "drawTime": 1,
+      "maxSpeed": 225,
+      "killReward": 300,
+      "fireModes": [
+        "full-auto"
+      ],
+      "zoom": [],
+      "silencer": true,
+      "inaccuracy": {
+        "stand": 4.9,
+        "crouch": 4.1,
+        "move": 92.879997,
+        "jump": 99.699997,
+        "jumpInitial": 96.769997,
+        "land": 0.197,
+        "fire": 12,
+        "spread": 0.6
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 65,
+        "magnitude": 25,
+        "magnitudeVariance": 3,
+        "seed": 38965,
+        "heatPerShot": 0.35,
+        "recoveryStand": 0.338941,
+        "recoveryStandFinal": 0.466044,
+        "recoveryCrouch": 0.2421,
+        "recoveryCrouchFinal": 0.332888
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_rif_m4a1_s",
+        "world": "/assets/local/models/weapons/w_rif_m4a1_s",
+        "icon": "/assets/local/icons/wraith.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/wraith/fire.wav",
+        "reload": "/assets/local/sounds/wraith/reload.wav",
+        "draw": "/assets/local/sounds/wraith/draw.wav",
+        "clipout": "/assets/local/sounds/wraith/clipout.wav",
+        "clipin": "/assets/local/sounds/wraith/clipin.wav",
+        "bolt": "/assets/local/sounds/wraith/bolt.wav",
+        "zoomIn": "",
+        "zoomOut": "",
+        "empty": "/assets/local/sounds/wraith/empty.wav"
+      }
+    },
+    "kestrel": {
+      "id": "kestrel",
+      "name": "Kestrel",
+      "category": "sniper",
+      "slot": "primary",
+      "team": "both",
+      "price": 1700,
+      "damage": 88,
+      "armorRatio": 1.7,
+      "penetration": 2.5,
+      "range": 8192,
+      "rangeModifier": 0.98,
+      "cycleTime": 1.25,
+      "magSize": 10,
+      "reserveMax": 90,
+      "reloadTime": 3.7,
+      "drawTime": 1.25,
+      "maxSpeed": 230,
+      "killReward": 300,
+      "fireModes": [
+        "bolt-action"
+      ],
+      "zoom": [
+        {
+          "fov": 40,
+          "time": 0.05
+        },
+        {
+          "fov": 15,
+          "time": 0.05
+        }
+      ],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 31.700001,
+        "crouch": 23.780001,
+        "move": 123.449997,
+        "jump": 5.72,
+        "jumpInitial": 208.720001,
+        "land": 0.215,
+        "fire": 22.92,
+        "spread": 0.28
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 20,
+        "magnitude": 33,
+        "magnitudeVariance": 15,
+        "seed": 1278,
+        "heatPerShot": 0.5,
+        "recoveryStand": 0.142096,
+        "recoveryStandFinal": 0.142096,
+        "recoveryCrouch": 0.055783,
+        "recoveryCrouchFinal": 0.055783
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_snip_ssg08",
+        "world": "/assets/local/models/weapons/w_snip_ssg08",
+        "icon": "/assets/local/icons/kestrel.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/kestrel/fire.wav",
+        "reload": "/assets/local/sounds/kestrel/reload.wav",
+        "draw": "/assets/local/sounds/kestrel/draw.wav",
+        "clipout": "/assets/local/sounds/kestrel/clipout.wav",
+        "clipin": "/assets/local/sounds/kestrel/clipin.wav",
+        "bolt": "/assets/local/sounds/kestrel/bolt.wav",
+        "zoomIn": "/assets/local/sounds/kestrel/zoomIn.wav",
+        "zoomOut": "/assets/local/sounds/kestrel/zoomOut.wav",
+        "empty": "/assets/local/sounds/kestrel/empty.wav"
+      }
+    },
+    "titan": {
+      "id": "titan",
+      "name": "Titan",
+      "category": "sniper",
+      "slot": "primary",
+      "team": "both",
+      "price": 4750,
+      "damage": 115,
+      "armorRatio": 1.95,
+      "penetration": 2.5,
+      "range": 8192,
+      "rangeModifier": 0.99,
+      "cycleTime": 1.455,
+      "magSize": 5,
+      "reserveMax": 30,
+      "reloadTime": 3.7,
+      "drawTime": 1.25,
+      "maxSpeed": 200,
+      "killReward": 100,
+      "fireModes": [
+        "bolt-action"
+      ],
+      "zoom": [
+        {
+          "fov": 40,
+          "time": 0.05
+        },
+        {
+          "fov": 10,
+          "time": 0.05
+        }
+      ],
+      "silencer": false,
+      "inaccuracy": {
+        "stand": 80.800003,
+        "crouch": 60.599998,
+        "move": 176.479996,
+        "jump": 133.830002,
+        "jumpInitial": 172.860001,
+        "land": 0.307,
+        "fire": 53.849998,
+        "spread": 0.2
+      },
+      "recoil": {
+        "angle": 0,
+        "angleVariance": 20,
+        "magnitude": 78,
+        "magnitudeVariance": 15,
+        "seed": 4100,
+        "heatPerShot": 1.5,
+        "recoveryStand": 0.34539,
+        "recoveryStandFinal": 0.34539,
+        "recoveryCrouch": 0.24671,
+        "recoveryCrouchFinal": 0.24671
+      },
+      "model": {
+        "view": "/assets/local/models/weapons/v_snip_awp",
+        "world": "/assets/local/models/weapons/w_snip_awp",
+        "icon": "/assets/local/icons/titan.webp"
+      },
+      "sounds": {
+        "fire": "/assets/local/sounds/titan/fire.wav",
+        "reload": "/assets/local/sounds/titan/reload.wav",
+        "draw": "/assets/local/sounds/titan/draw.wav",
+        "clipout": "/assets/local/sounds/titan/clipout.wav",
+        "clipin": "/assets/local/sounds/titan/clipin.wav",
+        "bolt": "/assets/local/sounds/titan/bolt.wav",
+        "zoomIn": "/assets/local/sounds/titan/zoomIn.wav",
+        "zoomOut": "/assets/local/sounds/titan/zoomOut.wav",
+        "empty": "/assets/local/sounds/titan/empty.wav"
+      }
+    }
+  },
+  "gear": {
+    "vest": {
+      "id": "vest",
+      "name": "Armor Vest",
+      "price": 650,
+      "team": "both",
+      "icon": "/assets/local/icons/vest.webp"
+    },
+    "vest_helmet": {
+      "id": "vest_helmet",
+      "name": "Vest + Helmet",
+      "price": 1000,
+      "team": "both",
+      "icon": "/assets/local/icons/vest_helmet.webp"
+    },
+    "defuse_kit": {
+      "id": "defuse_kit",
+      "name": "Defuse Kit",
+      "price": 400,
+      "team": "wardens",
+      "icon": "/assets/local/icons/defuse_kit.webp"
+    }
+  },
+  "grenades": {
+    "frag": {
+      "id": "frag",
+      "name": "Frag Grenade",
+      "price": 300,
+      "team": "both",
+      "killReward": 300,
+      "icon": "/assets/local/icons/frag.webp",
+      "model": "/assets/local/models/weapons/w_eq_fraggrenade",
+      "spec": {
+        "fuseSeconds": 1.5,
+        "radius": 350,
+        "durationSeconds": 0,
+        "maxDamage": 98,
+        "dps": 0,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    },
+    "flashbang": {
+      "id": "flashbang",
+      "name": "Flashbang",
+      "price": 200,
+      "team": "both",
+      "killReward": 300,
+      "icon": "/assets/local/icons/flashbang.webp",
+      "model": "/assets/local/models/weapons/w_eq_flashbang",
+      "spec": {
+        "fuseSeconds": 1.5,
+        "radius": 1024,
+        "durationSeconds": 0,
+        "maxDamage": 0,
+        "dps": 0,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 5,
+        "flashMinDot": 0.5
+      }
+    },
+    "smoke": {
+      "id": "smoke",
+      "name": "Smoke Grenade",
+      "price": 300,
+      "team": "both",
+      "killReward": 300,
+      "icon": "/assets/local/icons/smoke.webp",
+      "model": "/assets/local/models/weapons/w_eq_smokegrenade",
+      "spec": {
+        "fuseSeconds": 1.5,
+        "radius": 144,
+        "durationSeconds": 18,
+        "maxDamage": 0,
+        "dps": 0,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    },
+    "firebomb": {
+      "id": "firebomb",
+      "name": "Firebomb",
+      "price": 400,
+      "team": "raiders",
+      "killReward": 300,
+      "icon": "/assets/local/icons/firebomb.webp",
+      "model": "/assets/local/models/weapons/w_eq_molotov",
+      "spec": {
+        "fuseSeconds": 0,
+        "radius": 150,
+        "durationSeconds": 7,
+        "maxDamage": 0,
+        "dps": 40,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    },
+    "incendiary": {
+      "id": "incendiary",
+      "name": "Incendiary",
+      "price": 600,
+      "team": "wardens",
+      "killReward": 300,
+      "icon": "/assets/local/icons/incendiary.webp",
+      "model": "/assets/local/models/weapons/w_eq_incendiarygrenade",
+      "spec": {
+        "fuseSeconds": 0,
+        "radius": 150,
+        "durationSeconds": 7,
+        "maxDamage": 0,
+        "dps": 40,
+        "throwSpeed": 750,
+        "underhandSpeed": 450,
+        "restitution": 0.55,
+        "friction": 0.6,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    },
+    "charge": {
+      "id": "charge",
+      "name": "Charge",
+      "price": 0,
+      "team": "raiders",
+      "killReward": 0,
+      "icon": "/assets/local/icons/charge.webp",
+      "model": "/assets/local/models/weapons/w_ied",
+      "spec": {
+        "fuseSeconds": 0,
+        "radius": 0,
+        "durationSeconds": 0,
+        "maxDamage": 0,
+        "dps": 0,
+        "throwSpeed": 0,
+        "underhandSpeed": 0,
+        "restitution": 0,
+        "friction": 0,
+        "flashMaxSeconds": 0,
+        "flashMinDot": 0
+      }
+    }
+  },
+  "economy": {
+    "startMoney": 800,
+    "maxMoney": 16000,
+    "winReward": 3250,
+    "plantBonus": 800,
+    "buyTimeSeconds": 20,
+    "lossLadder": [
+      1400,
+      1900,
+      2400,
+      2900,
+      3400
+    ]
+  }
+}
