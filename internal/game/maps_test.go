@@ -1,6 +1,7 @@
 package game
 
 import (
+	"fmt"
 	"encoding/json"
 	"math"
 	"os"
@@ -128,7 +129,7 @@ var mapSpecs = []mapSpec{
 			{"Horno step two", 820, -220, 96},
 			{"A Site", 1150, -150, 96},
 			{"Pozo", 960, 400, -16},
-			{"Balcón", 1500, 200, 128},
+			{"Balcón", 1620, 200, 128},
 			{"B Site", -400, -1150, 96},
 			{"B Platform", -820, -1480, 128},
 		},
@@ -505,6 +506,128 @@ func TestNewMapWalkRoutes(t *testing.T) {
 					t.Logf("%s: %.2f s", r.name, got)
 				})
 			}
+		})
+	}
+}
+
+// walkProbe drives the real movement sim forward from start for ticks ticks and
+// returns the final feet position, OnGround and the lowest feet height reached.
+func walkProbe(w *World, start Vec3, yaw float32, ticks int) (Vec3, bool, float64) {
+	st := MoveState{Pos: start, OnGround: true}
+	// A hull on a ramp stands on the highest ramp surface under its footprint,
+	// not on the centre-line raycast height used by the walkable grid.
+	if floor, ok := w.groundHeight(st.Pos, st.Pos.Y+18, PlayerHalfWidth); ok && math.Abs(floor-st.Pos.Y) <= 18 {
+		st.Pos.Y = floor
+	}
+	minY := st.Pos.Y
+	for tick := 0; tick < ticks; tick++ {
+		in := Input{Seq: uint32(tick), Tick: uint32(tick), Forward: 1, Yaw: yaw}
+		StepMovement(w, &st, in, 250, uint32(tick), TickDT)
+		if st.Pos.Y < minY {
+			minY = st.Pos.Y
+		}
+	}
+	return st.Pos, st.OnGround, minY
+}
+
+func assertSupported(t *testing.T, w *World, label string, pos Vec3, onGround bool) {
+	t.Helper()
+	floor, ok := w.groundHeight(pos, pos.Y+1, PlayerHalfWidth)
+	if !onGround || !ok || math.Abs(floor-pos.Y) > 2 {
+		t.Errorf("%s: ended unsupported at %+v (onGround=%v floor=%.1f ok=%v)", label, pos, onGround, floor, ok)
+	}
+}
+
+// TestZocoPozoEdgeAndASouthGuarded is the regression for the under-Balcón void
+// and the unguarded A south edge drop: walking east off Pozo or south off A
+// (outside the ramp) must stay on supported floor, and the ramp must still work.
+func TestZocoPozoEdgeAndASouthGuarded(t *testing.T) {
+	_, w := loadMapFile(t, "zoco")
+	const pozoY = -16.0
+	for _, z := range []float64{180, 280, 380, 480, 580, 640} {
+		label := fmt.Sprintf("Pozo east edge z=%.0f", z)
+		pos, onGround, minY := walkProbe(w, Vec3{X: 1300, Y: pozoY, Z: z}, -90, 160)
+		if minY < pozoY-1.5 {
+			t.Errorf("%s: fell to y=%.1f (below Pozo floor %.1f), ended at %+v", label, minY, pozoY, pos)
+		}
+		if math.Abs(pos.Y-pozoY) > 1.5 || pos.X > 1396 {
+			t.Errorf("%s: ended at %+v, want blocked on Pozo floor near x<=1396", label, pos)
+		}
+		assertSupported(t, w, label, pos, onGround)
+	}
+	const aY = 96.0
+	for _, x := range []float64{860, 960, 1340, 1440} {
+		label := fmt.Sprintf("A south edge x=%.0f", x)
+		pos, onGround, minY := walkProbe(w, Vec3{X: x, Y: aY, Z: 90}, 180, 160)
+		if minY < aY-0.5 {
+			t.Errorf("%s: dropped to y=%.1f, want guarded on A (%.0f)", label, minY, aY)
+		}
+		if math.Abs(pos.Y-aY) > 1 || pos.Z > 118 {
+			t.Errorf("%s: ended at %+v, want blocked on A near z<=118", label, pos)
+		}
+		assertSupported(t, w, label, pos, onGround)
+	}
+	// The intended ramp must still carry a hull down into Pozo.
+	pos, onGround, minY := walkProbe(w, Vec3{X: 1160, Y: aY, Z: 90}, 180, 200)
+	if minY < pozoY-1.5 {
+		t.Errorf("A to Pozo ramp: dropped to y=%.1f below Pozo floor", minY)
+	}
+	if pos.Y > -10 || pos.Z < 300 {
+		t.Errorf("A to Pozo ramp: ended at %+v, want descended into Pozo", pos)
+	}
+	assertSupported(t, w, "A to Pozo ramp", pos, onGround)
+}
+
+// TestReachableEdgesStaySupported probes every reachable walkable-grid cell that
+// borders a missing neighbour or a >18 u drop: walking straight off that edge
+// with the real movement sim must never fall into a void or below the lowest
+// floor tier, and must end supported on a floor.
+func TestReachableEdgesStaySupported(t *testing.T) {
+	dirs := []struct {
+		dx, dz int
+		yaw    float32
+	}{
+		{0, -1, 0}, {0, 1, 180}, {1, 0, -90}, {-1, 0, 90},
+	}
+	for _, spec := range mapSpecs {
+		t.Run(spec.name, func(t *testing.T) {
+			_, w := loadMapFile(t, spec.name)
+			grid, err := walkableGrid(w, 32)
+			if err != nil {
+				t.Fatalf("walkableGrid: %v", err)
+			}
+			reached := map[int]bool{}
+			m := w.Map()
+			for _, team := range []string{"raiders", "wardens"} {
+				for idx := range grid.reachableFrom(m.Spawns[team]) {
+					reached[idx] = true
+				}
+			}
+			minFloor := math.Inf(1)
+			for _, p := range spec.floors {
+				minFloor = math.Min(minFloor, p.want)
+			}
+			minFloor -= 2
+			probes := 0
+			for idx := range reached {
+				c := grid.cells[idx]
+				key := [2]int{int(math.Round(c.x / grid.step)), int(math.Round(c.z / grid.step))}
+				for _, d := range dirs {
+					nidx, ok := grid.index[[2]int{key[0] + d.dx, key[1] + d.dz}]
+					if ok && grid.cells[nidx].y >= c.y-18 {
+						continue // normal connected edge (floor, step or ramp)
+					}
+					probes++
+					label := fmt.Sprintf("edge (%0.f,%.0f,y=%.1f) dir (%d,%d)", c.x, c.z, c.y, d.dx, d.dz)
+					pos, onGround, minY := walkProbe(w, Vec3{X: c.x, Y: c.y, Z: c.z}, d.yaw, 96)
+					if minY < minFloor-1 {
+						t.Errorf("%s: fell into void to y=%.1f (min floor %.1f), ended at %+v", label, minY, minFloor+2, pos)
+						continue
+					}
+					assertSupported(t, w, label, pos, onGround)
+				}
+			}
+			t.Logf("%d reachable cells, %d edge probes", len(reached), probes)
 		})
 	}
 }

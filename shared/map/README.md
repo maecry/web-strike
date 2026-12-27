@@ -103,15 +103,15 @@ z -1700…1700; datum `y = 0` is Plaza / B Site level.
 | Pasaje | -1040…-720 | -1640…-1080 | +24 covered corridor from Warden ramp; two steps down to B; crate and stall |
 | A Site | 640…1440 | -1080…-420 | +64 plateau; plinth crates, stall, sandbags, block, barrels, metal oven, awnings, lamp |
 | Riad | 800…1400 | -1520…-1120 | +112 covered hall over A via 24 % ramp; table, crates, balcony prop, roof |
-| Arco | 1040…1400 | 1240…1660 | +16 covered gatehouse under Raider Spawn's east ramp; arch piers, stall, crate, awning |
+| Arco | 1040…1400 | 1240…1660 | +16 covered gatehouse under Raider Spawn's east ramp; arch piers with a 224 u opening, stall, crate, awning |
 | Terraza | 1000…1400 | 40…640 | +48 terrace lane between Arco ramp (+16) and A ramp (+64); stall, crate, planter, table, awning |
 
 ## `zoco` map
 
-`zoco.json`: winding market-lane and courtyard map, 124 solids (43 boundary walls,
-18 floors, 10 ramps, 45 cover pieces + ceilings/steps), 34 props, 14 callouts.
-Walkable tiers span **-16…+128 u** (144 u relief, 9 tiers). Footprint roughly
-x -960…1600, z -1680…1720; datum `y = 0` is Raider Spawn.
+`zoco.json`: winding market-lane and courtyard map, 127 solids (44 boundary walls,
+18 floors, 10 ramps, 45 cover pieces + ceilings/steps/guards/wall/well), 34 props,
+14 callouts. Walkable tiers span **-16…+128 u** (144 u relief, 9 tiers). Footprint
+roughly x -960…1680, z -1680…1720; datum `y = 0` is Raider Spawn.
 
 - **Concept:** Raider Spawn sits low (0) south. The **Zoco**, a winding walled
   market lane, climbs north through a narrow ramp (+16), a bend (+16…+32), a roofed
@@ -120,14 +120,18 @@ x -960…1600, z -1680…1720; datum `y = 0` is Raider Spawn.
   **Pila** (16 u high, octagonal rim prop and basin overlay) and a raised corner
   platform (+128) with a step. **Alameda** (0→+48 ramp) leads from Raider Spawn to
   **Pasarela** (mid, +48), which connects north via a long ramp to **Callejón**
-  (+96, an arched passage between B and mid) and east through **Horno** (covered
-  arcade +64 with two 16 u steps) to **A Site** (+96 plateau). **Pozo** is the
-  sunken pit beside A (-16, 112 u below A), reached by a long 22.4 % ramp, and
-  **Balcón** (+128) is the raised overlook strip beside A/Pozo reached by a short
-  ramp, with a stone parapet over the pit. Warden Spawn (+112) is a northern
-  plateau whose covered upper route runs through **Patio** (upper hall) and
-  **Mirador** (covered gallery) and ramps down to A; it also steps down into
-  Callejón for the B rotation.
+  (+96, a passage between B and mid with a stone arch over its ramp-side entrance)
+  and east through **Horno** (covered arcade +64 with two 16 u steps) to **A Site**
+  (+96 plateau). **Pozo** is the sunken pit beside A (-16, 112 u below A), reached
+  by a long 22.4 % ramp (x 1040…1280); low guard walls close the rest of A's south
+  edge, and an explicit 32 u thick wall (`pozo_balcon_wall`, x 1408…1440, z 140…656,
+  top 168) separates Pozo from the raised **Balcón** (+128 overlook strip on
+  x 1440…1680, reached by a short ramp from A), acting as its parapet and closing
+  the under-slab space so nobody can walk under the Balcón or fall off the map.
+  Warden
+  Spawn (+112) is a northern plateau whose covered upper route runs through
+  **Patio** (upper hall) and **Mirador** (covered gallery) and ramps down to A; it
+  also steps down into Callejón for the B rotation.
 - **Props (34):** 9 awnings, 6 hip roofs, 3 arch rings, 3 balconies, 2 decor crates,
   4 palms, 4 lamps, 2 shutters, 1 well rim overlay.
 - **Bombsites:** `a` x 900…1440, z -460…80; `b` x -920…-160, z -1600…-1080.
@@ -141,13 +145,13 @@ x -960…1600, z -1680…1720; datum `y = 0` is Raider Spawn.
 | Zoco | -800…-400 | -700…1260 | 0 → +16 bend → +32 covered arcade → +48 upper lane → +96 B ramp; 2 arches, stalls, crates, barrels, lamps, awnings, shutters |
 | B Site | -960…-80 | -1660…-1020 | +96 courtyard; Pila kerb, corner platform (+128) with step and crate, crates, sandbags, stall, block, barrels, awnings, palm, lamp |
 | Pila | -600…-440 | -1420…-1260 | Callout inside B Site over the raised fountain kerb/basin |
-| Callejón | -160…120 | -1500…1200 | +96 arched passage linking B Site and the mid ramp; arch piers, crate |
+| Callejón | -160…120 | -1500…1200 | +96 passage linking B Site and the mid ramp; entrance arch spans x -140…100 at z -1240…-1200 (152 u clear opening between piers), crate |
 | Alameda | -80…440 | 60…900 | +48 lane below Raider Spawn ramp; palm, awning |
 | Pasarela | -200…440 | -700…60 | +48 mid; ramps to Callejón (+96) and Horno (+64), lamps |
 | Horno | 600…760 (+ramp 440…600, steps to 840) | -380…-60 | +64 covered arcade; +64 → +80 → +96 step floors into A; counter, crate, awning |
 | A Site | 840…1520 | -520…140 | +96 plateau; stand with crate stack, market cart, sandbags, stall, awnings, lamp; ramps to Pozo, Balcón and Patio/Mirador |
-| Pozo | 840…1440 | 140…680 | -16 sunken pit; 22.4 % ramp to A (run 500 u), crate, stone block |
-| Balcón | 1440…1600 | -300…640 | +128 raised overlook via ramp from A; parapet over Pozo, planter |
+| Pozo | 840…1408 | 140…680 | -16 sunken pit; 22.4 % ramp to A (run 500 u), guard walls on the rest of A's south edge, explicit wall on its east edge, crate, stone block |
+| Balcón | 1440…1680 | -300…640 | +128 raised overlook via ramp from A; shares the 32 u wall (top 168) as a parapet over Pozo, planter |
 | Warden Spawn | 120…760 | -1680…-1260 | +112 plateau; portico, columns, stall, crate, awnings, balcony prop; step down to Callejón, doorway to Patio |
 | Patio | 760…1220 | -1620…-1240 | +112 covered upper hall; crates, stall, shutter; roof |
 | Mirador | 840…1220 | -1240…-860 | +112 covered gallery; posts, crate; ramp down to A |
@@ -171,7 +175,7 @@ implied, and Web-Strike is not affiliated with or endorsed by Valve.
 | Key | Meaning |
 |---|---|
 | `version` | Schema version (`1`). |
-| `name` | `siesta`. |
+| `name` | Map name matching the filename: `siesta`, `medina` or `zoco`. |
 | `solids` | Collidable geometry (see below). |
 | `props` | Client-only decorative items `{kind, name, min:[x,y,z], max:[x,y,z], material, facing?, floor?}`; never collide. |
 | `spawns.raiders`, `spawns.wardens` | 5 entries each: `{pos:{x,y,z}, yaw}` in degrees. Yaw 0 faces north (-Z); 180 faces south (+Z). |
@@ -284,6 +288,10 @@ gives the wall side; `floor` gives the pole/corbel ground height.
   `palm_trunk`, `lamp_glow`) coloured through vertex colours.
 - Lighting: warm directional sun + cool hemisphere fill, no shadows. Sky dome
   adds a sun disc/halo and three pale cloud bands; fog is unchanged.
+- Zone tints: `zoneTint` in `mapShading.ts` is keyed to siesta coordinates, so
+  medina and zoco currently pick up whichever siesta zone rule their coordinates
+  fall into rather than neutral or map-specific tints. A separate zone-tint pass
+  for the new maps is deferred; materials and props still read distinctly.
 
 ## Validation
 
@@ -298,7 +306,11 @@ both spawns to both bombsites, required callouts (and every callout on medina/zo
 intended floor and ramp heights at representative points with no unintended floor
 tiers; every ramp grade ≤ 24 % and inside the -128…128 u vertical budget; and
 simulated-movement routes from both spawns to both sites through the real lanes,
-ramps, arches and cover. `world_test.go` and `route_test.go` keep the detailed
+ramps, arches and cover. It also walks the real movement sim east across Pozo's
+east edge (all z under the old Balcón overhang) and south off A's south edge
+outside the ramp, and probes every reachable walkable-grid edge that faces a gap
+or a >18 u drop to prove no hull falls into a void or below the lowest tier.
+`world_test.go` and `route_test.go` keep the detailed
 siesta checks:
 
 `go test ./internal/game` proves: the map loads and validates; all 10 spawns are

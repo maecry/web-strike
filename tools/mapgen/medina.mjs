@@ -141,8 +141,8 @@ const MANUAL = [
 
   // Arco gatehouse: covered roof bay, arch piers, stall, crate.
   ['ceiling_arco', 1020, 1420, 1360, 1680, 176, 236, 'terracotta', 'Arco Ceiling'],
-  ['cover_arco_pier_w', 1040, 1088, 1330, 1374, 16, 176, 'stone_wall', 'Arco Pier West'],
-  ['cover_arco_pier_e', 1352, 1400, 1330, 1374, 16, 176, 'stone_wall', 'Arco Pier East'],
+  ['cover_arco_pier_w', 1040, 1108, 1330, 1374, 16, 176, 'stone_wall', 'Arco Pier West'],
+  ['cover_arco_pier_e', 1332, 1400, 1330, 1374, 16, 176, 'stone_wall', 'Arco Pier East'],
   ['cover_arco_stall', 1336, 1400, 1440, 1580, 16, 72, 'wood_crate', 'Arco Stall'],
   ['cover_arco_crate', 1072, 1130, 1560, 1620, 16, 64, 'wood_crate', 'Arco Crate'],
 
@@ -177,7 +177,7 @@ const PROPS = [
   // Arch rings over openings (collision is in the piers/ceilings).
   prop('arch', 'Souk Arch One', [-1312, 0, 300], [-1088, 216, 344], 'terracotta'),
   prop('arch', 'Souk Arch Two', [-1312, 0, 980], [-1088, 216, 1024], 'terracotta'),
-  prop('arch', 'Arco Gate', [1088, 16, 1330], [1352, 176, 1374], 'terracotta'),
+  prop('arch', 'Arco Gate', [1108, 16, 1330], [1332, 176, 1374], 'terracotta'),
   prop('arch', 'Aljibe Arch West', [-804, -32, -596], [-780, 144, -284], 'stone_wall'),
 
   // Balconies (slab + rails + corbels).

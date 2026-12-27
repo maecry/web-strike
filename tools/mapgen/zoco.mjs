@@ -28,8 +28,8 @@ const FLOORS = [
   ['floor_horno_step1', 760, 800, -380, -60, 80, 'cobble_floor', 'Horno Step One'],
   ['floor_horno_step2', 800, 840, -380, -60, 96, 'cobble_floor', 'Horno Step Two'],
   ['floor_a_site', 840, 1520, -520, 140, 96, 'sand_floor', 'A Site'],
-  ['floor_pozo', 840, 1440, 140, 680, -16, 'dark_stone', 'Pozo'],
-  ['floor_balcon', 1440, 1600, -300, 640, 128, 'cobble_floor', 'Balcón'],
+  ['floor_pozo', 840, 1408, 140, 680, -16, 'dark_stone', 'Pozo'],
+  ['floor_balcon', 1440, 1680, -300, 640, 128, 'cobble_floor', 'Balcón'],
   ['floor_b_site', -960, -80, -1660, -1020, 96, 'cobble_floor', 'B Site'],
   ['floor_b_platform', -960, -760, -1660, -1400, 128, 'cobble_floor', 'B Platform'],
 ];
@@ -50,6 +50,9 @@ const RAMPS = [
 
 // Zone wall styling (first match wins). Wall centres sit ~64 u outside floor edges.
 function wallStyle(cx, cz) {
+  // Low stone parapet/divider along the Pozo-Balcón split: also fills the gap
+  // between the two floors so no hull can pass under the Balcón slab.
+  if (cx > 1200 && cx < 1620 && cz > 100 && cz < 700) return { material: 'stone_wall', top: 168 };
   if (cx > 1400 && cz > -400) return { material: 'stone_wall', top: 380 }; // Balcón
   if (cx > 800 && cz > 100) return { material: 'stone_wall', top: 320 }; // Pozo
   if (cx > 760 && cz < 200) return { material: 'stone_wall', top: 360 }; // A Site / patio
@@ -95,8 +98,8 @@ const MANUAL = [
   ['cover_b_barrels', -700, -644, -1300, -1244, 96, 144, 'wood_crate', 'B Barrels'],
 
   // Callejón arch and crate.
-  ['cover_callejon_arch_n', -100, -60, -1500, -1452, 96, 224, 'stone_wall', 'Callejón Arch Pier North'],
-  ['cover_callejon_arch_s', -100, -60, -1248, -1200, 96, 224, 'stone_wall', 'Callejón Arch Pier South'],
+  ['cover_callejon_arch_w', -140, -96, -1240, -1200, 96, 272, 'stone_wall', 'Callejón Arch Pier West'],
+  ['cover_callejon_arch_e', 56, 100, -1240, -1200, 96, 272, 'stone_wall', 'Callejón Arch Pier East'],
   ['cover_callejon_crate', 40, 92, -1500, -1448, 96, 144, 'wood_crate', 'Callejón Crate'],
 
   // Warden Spawn portico and cover.
@@ -124,15 +127,17 @@ const MANUAL = [
   ['cover_a_stand', 920, 1100, -360, -200, 96, 120, 'stone_wall', 'A Stand'],
   ['cover_a_crate_a', 940, 1010, -340, -270, 120, 184, 'wood_crate', 'A Stand Crate A'],
   ['cover_a_crate_b', 1020, 1080, -330, -260, 120, 184, 'wood_crate', 'A Stand Crate B'],
-  ['cover_a_cart', 1280, 1400, 60, 140, 96, 152, 'metal', 'A Market Cart'],
+  ['cover_a_cart', 1280, 1400, -20, 60, 96, 152, 'metal', 'A Market Cart'],
   ['cover_a_sandbags', 1320, 1400, -500, -400, 96, 140, 'sand_wall', 'A Sandbags'],
   ['cover_a_stall', 840, 900, -500, -400, 96, 152, 'wood_crate', 'A Stall'],
 
-  // Pozo (Pit) cover, Balcón parapet/planter.
-  ['cover_pozo_crate', 1300, 1360, 480, 540, -16, 32, 'wood_crate', 'Pozo Crate'],
-  ['cover_pozo_block', 880, 950, 520, 590, -16, 32, 'stone_wall', 'Pozo Stone Block'],
-  ['balcon_parapet', 1424, 1440, 140, 640, 128, 168, 'terracotta', 'Balcón Parapet'],
-  ['cover_balcon_planter', 1460, 1520, 560, 620, 128, 168, 'sand_wall', 'Balcón Planter'],
+  // Pozo (Pit) cover, A south-edge guard walls (ramp is the only lawful entry), Balcón planter.
+  ['cover_pozo_crate', 1310, 1370, 200, 260, -16, 32, 'wood_crate', 'Pozo Crate'],
+  ['cover_pozo_block', 940, 1010, 520, 590, -16, 32, 'stone_wall', 'Pozo Stone Block'],
+  ['pozo_guard_w', 840, 1040, 128, 140, 96, 156, 'stone_wall', 'Pozo Guard West'],
+  ['pozo_guard_e', 1280, 1440, 128, 140, 96, 156, 'stone_wall', 'Pozo Guard East'],
+  ['pozo_balcon_wall', 1408, 1440, 140, 656, -128, 168, 'stone_wall', 'Pozo Balcón Wall'],
+  ['cover_balcon_planter', 1580, 1640, 560, 620, 128, 168, 'sand_wall', 'Balcón Planter'],
 ];
 
 // Decorative props (never collide). Kinds: awning | roof | arch | balcony | crate | palm | lamp | panel | well.
@@ -159,7 +164,7 @@ const PROPS = [
   // Arch rings over openings (collision is in the piers).
   prop('arch', 'Zoco Arch One', [-752, 32, 100], [-528, 168, 144], 'terracotta'),
   prop('arch', 'Zoco Arch Two', [-752, 48, -520], [-528, 192, -476], 'terracotta'),
-  prop('arch', 'Callejón Arch', [-100, 96, -1500], [-60, 224, -1200], 'terracotta'),
+  prop('arch', 'Callejón Arch', [-140, 96, -1240], [100, 272, -1200], 'terracotta'),
 
   // Balconies.
   prop('balcony', 'A Balcony', [1180, 140, -520], [1400, 164, -452], 'wood_door', { facing: 's' }),
@@ -224,7 +229,7 @@ const CALLOUTS = [
   ['Mirador', 840, 1220, -1240, -860],
   ['Horno', 440, 840, -380, -60],
   ['Pozo', 840, 1440, 140, 680],
-  ['Balcón', 1420, 1620, -300, 660],
+  ['Balcón', 1450, 1690, -300, 660],
   ['Callejón', -160, 120, -1500, -1200],
   ['Zoco', -820, -400, -702, 1260],
   ['Raider Spawn', -660, 440, 1240, 1740],
