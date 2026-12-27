@@ -255,13 +255,13 @@ func TestBuyWindowAndZones(t *testing.T) {
 		t.Errorf("sell outside buyzone err = %v, want ErrNotInBuyZone", err)
 	}
 	// Standing in the enemy buyzone is not one's own buyzone.
-	placePlayer(raider, Vec3{X: -300, Y: 0, Z: 1330})
-	placePlayer(warden, Vec3{X: -300, Y: 0, Z: 1330})
+	placePlayer(raider, Vec3{X: -300, Y: 64, Z: 1400})
+	placePlayer(warden, Vec3{X: -300, Y: 64, Z: 1400})
 	if err := s.Buy(w[0], "sentinel"); !errors.Is(err, ErrNotInBuyZone) {
 		t.Errorf("warden in Raider spawn err = %v, want ErrNotInBuyZone", err)
 	}
-	placePlayer(raider, Vec3{X: -300, Y: 0, Z: 1330})
-	placePlayer(warden, Vec3{X: 0, Y: 0, Z: -1600})
+	placePlayer(raider, Vec3{X: -300, Y: 64, Z: 1400})
+	placePlayer(warden, Vec3{X: 0, Y: 48, Z: -1600})
 
 	// Freeze ends after 5 s. Buying stays open for the first 20 s of live.
 	advanceTo(t, s, PhaseLive, 100000)

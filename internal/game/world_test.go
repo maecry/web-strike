@@ -60,6 +60,9 @@ func TestLoadSiestaMap(t *testing.T) {
 	if len(m.Solids) < 60 {
 		t.Errorf("solids = %d, want >= 60", len(m.Solids))
 	}
+	if len(m.Props) < 30 {
+		t.Errorf("props = %d, want >= 30", len(m.Props))
+	}
 }
 
 func TestSpawnPointsClearAndOnFloor(t *testing.T) {
@@ -113,11 +116,16 @@ func TestReachabilityFromBothSpawns(t *testing.T) {
 	}
 }
 
+// Intended walkable floor tiers of siesta v2 (Mid Plaza is datum 0).
+var intendedTiers = map[float64]bool{
+  -48: true, 0: true, 8: true, 16: true, 24: true, 32: true, 40: true, 48: true, 64: true, 96: true, 120: true,
+}
+
 func TestOnlyIntendedElevations(t *testing.T) {
-	_, w := loadSiesta(t)
+	m, w := loadSiesta(t)
 	floor := func(x, z float64) float64 {
 		t.Helper()
-		hit, ok := w.Raycast(Vec3{X: x, Y: 400, Z: z}, Vec3{Y: -1}, 800)
+		hit, ok := w.Raycast(Vec3{X: x, Y: 140, Z: z}, Vec3{Y: -1}, 400)
 		if !ok {
 			t.Fatalf("no floor at (%.1f, %.1f)", x, z)
 		}
@@ -126,41 +134,75 @@ func TestOnlyIntendedElevations(t *testing.T) {
 	for _, p := range []struct {
 		name string
 		x, z float64
-	}{
-		{"Raider Spawn", 0, 1600},
-		{"Warden Spawn", 0, -1500},
-		{"B Site", -1550, -800},
-		{"Mid Plaza", 0, 600},
-		{"Window", 0, -1100},
-		{"Bazaar", -1400, 800},
-		{"Market", -650, -1300},
-		{"Catwalk", 500, -250},
-		{"Rambla north", 1325, -300},
-		{"Rambla south", 1325, 800},
-	} {
-		if got := floor(p.x, p.z); math.Abs(got) > 0.01 {
-			t.Errorf("%s floor = %.2f, want 0", p.name, got)
-		}
-	}
-	if got := floor(1325, 280); math.Abs(got-(-24)) > 0.01 {
-		t.Errorf("Pit floor = %.2f, want -24", got)
-	}
-	if got := floor(1100, -1100); math.Abs(got-24) > 0.01 {
-		t.Errorf("A plateau floor = %.2f, want 24", got)
-	}
-	for _, p := range []struct {
-		name string
-		x, z float64
 		want float64
 	}{
-		{"Catwalk ramp", 800, -560, 12},
-		{"Ticket ramp", 800, -1640, 12},
-		{"Rambla ramp", 1325, -575, 12},
-		{"Pit north ramp", 1325, -10, -12},
-		{"Pit south ramp", 1325, 550, -12},
+		{"Raider Spawn", 0, 1620, 64},
+		{"Warden Spawn", 0, -1600, 48},
+		{"B Site", -1300, -1300, 40},
+		{"B Platform", -1500, -1000, 64},
+		{"Bazaar South", -1200, 700, 24},
+		{"Bazaar North", -1280, -150, 32},
+		{"Market", -700, -1600, 48},
+		{"B Link", -500, -500, 8},
+		{"B Connector", -750, -600, 24},
+		{"Mid Plaza", 0, 300, 0},
+		{"Mid North", 0, -700, 16},
+		{"Mid Doors", 0, 720, 24},
+		{"Window", 150, -1200, 32},
+		{"Long Doors", 700, 950, 16},
+		{"Catwalk South", 400, -150, 0},
+		{"Catwalk Landing", 800, -500, 48},
+		{"Rambla North", 1100, -300, 0},
+		{"Rambla South", 1100, 625, 0},
+		{"Pit", 1100, 250, -48},
+		{"A Site", 850, -900, 96},
+		{"A Back Terrace", 1080, -1380, 120},
+		{"Ticket Arcade", 600, -1830, 48},
+	} {
+		if got := floor(p.x, p.z); math.Abs(got-p.want) > 0.01 {
+			t.Errorf("%s floor = %.2f, want %.0f", p.name, got, p.want)
+		}
+	}
+	for _, p := range []struct {
+		name      string
+		x, z, want float64
+	}{
+		{"Raider to B Doors ramp", -625, 1150, 40},
+		{"Raider to Mid Doors ramp", 0, 1150, 44},
+		{"Raider to Long Doors ramp", 650, 1150, 40},
+		{"Long Doors to Rambla ramp", 1100, 750, 8},
+		{"Pit South ramp", 1100, 480, -24},
+		{"Pit North ramp", 1100, 60, -24},
+		{"Rambla to A ramp", 1100, -600, 48},
+		{"Mid Doors ramp", 0, 625, 12},
+		{"Mid North ramp", 0, -225, 8},
+		{"Window to Warden ramp", 150, -1475, 40},
+		{"Ticket ramp", 830, -1600, 72},
+		{"Catwalk Lower ramp", 740, -300, 24},
+		{"Catwalk Upper ramp", 740, -700, 72},
+		{"Bazaar Bend ramp", -1180, 100, 28},
+		{"Market to B ramp", -900, -1350, 44},
+		{"B Connector ramp", -900, -525, 32},
+		{"B Link West ramp", -650, -500, 16},
+		{"B Link East ramp", -350, -500, 12},
 	} {
 		if got := floor(p.x, p.z); math.Abs(got-p.want) > 0.5 {
 			t.Errorf("%s floor = %.2f, want ~%.0f", p.name, got, p.want)
+		}
+	}
+	// No unintended floors: every floor solid sits on one of the intended
+	// tiers and every ramp stays inside the tier range.
+	for _, s := range m.Solids {
+		if s.Kind == "ramp" {
+			for _, y := range []float64{s.YMin, s.YMax} {
+				if !intendedTiers[y] {
+					t.Errorf("ramp %s ends at unintended height %.1f", s.ID, y)
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(s.ID, "floor_") && s.ID != "floor_a_terrace" && !intendedTiers[s.Max.Y] {
+			t.Errorf("floor %s top = %.1f is not an intended tier", s.ID, s.Max.Y)
 		}
 	}
 }
@@ -187,12 +229,12 @@ func TestMapValidationRejectsBrokenData(t *testing.T) {
 
 func TestWindowOpeningOntoMid(t *testing.T) {
 	_, w := loadSiesta(t)
-	// Clear sightline through the 180 u window gap from Mid North into the window room.
-	if hit, ok := w.Raycast(Vec3{150, 40, -900}, Vec3{0, 0, -1}, 400); ok {
+	// Clear sightline through the 180 u window gap (sill top 112, header bottom 220).
+	if hit, ok := w.Raycast(Vec3{150, 160, -900}, Vec3{0, 0, -1}, 400); ok {
 		t.Errorf("window gap blocked by %s at T=%.1f", hit.SolidID, hit.T)
 	}
 	for _, x := range []float64{20, 270} {
-		hit, ok := w.Raycast(Vec3{x, 40, -900}, Vec3{0, 0, -1}, 200)
+		hit, ok := w.Raycast(Vec3{x, 160, -900}, Vec3{0, 0, -1}, 200)
 		if !ok {
 			t.Errorf("ray at x=%.0f passed through the window wall", x)
 			continue
@@ -202,17 +244,26 @@ func TestWindowOpeningOntoMid(t *testing.T) {
 				x, hit.SolidID, hit.Penetrable, hit.Thickness)
 		}
 	}
+	// The sill (y 16..112) and header (y 220..300) are penetrable plaster too.
+	for _, y := range []float64{70, 260} {
+		hit, ok := w.Raycast(Vec3{150, y, -900}, Vec3{0, 0, -1}, 200)
+		if !ok || !strings.Contains(hit.SolidID, "window_") || !hit.Penetrable || hit.Thickness > 48 {
+			t.Errorf("ray at y=%.0f hit %+v ok=%v, want penetrable window sill/header", y, hit, ok)
+		}
+	}
 }
 
 func TestBazaarBendOpen(t *testing.T) {
 	_, w := loadSiesta(t)
-	for z := 150.0; z <= 250; z += 8 {
-		if w.OverlapHull(Vec3{-1375, 0.05, z}, 16, 72) {
-			t.Errorf("bazaar bend blocked at z=%.0f", z)
+	for z := 20.0; z <= 190; z += 8 {
+		want := 32 - 8*(z/200)
+		hit, ok := w.Raycast(Vec3{-1180, 140, z}, Vec3{0, -1, 0}, 400)
+		if !ok || math.Abs(hit.Point.Y-want) > 0.1 {
+			t.Errorf("bazaar bend floor at z=%.0f = %+v ok=%v, want y=%.2f", z, hit.Point, ok, want)
+			continue
 		}
-		hit, ok := w.Raycast(Vec3{-1375, 400, z}, Vec3{0, -1, 0}, 800)
-		if !ok || math.Abs(hit.Point.Y) > 0.01 {
-			t.Errorf("bazaar bend floor at z=%.0f = %+v ok=%v, want y=0", z, hit.Point, ok)
+		if w.OverlapHull(Vec3{-1180, hit.Point.Y + 0.05, z}, 16, 72) {
+			t.Errorf("bazaar bend blocked at z=%.0f", z)
 		}
 	}
 }
@@ -319,14 +370,14 @@ type walkGrid struct {
 
 func walkableGrid(w *World, step float64) (*walkGrid, error) {
 	g := &walkGrid{index: map[[2]int]int{}, step: step}
-	for ix := -1750.0; ix <= 1750; ix += step {
-		for iz := -1950.0; iz <= 1950; iz += step {
-			hit, ok := w.Raycast(Vec3{X: ix, Y: 400, Z: iz}, Vec3{Y: -1}, 800)
+	for ix := -1700.0; ix <= 1700; ix += step {
+		for iz := -1960.0; iz <= 1960; iz += step {
+			hit, ok := w.Raycast(Vec3{X: ix, Y: 140, Z: iz}, Vec3{Y: -1}, 400)
 			if !ok {
 				continue
 			}
 			y := hit.Point.Y
-			if y < -30 || y > 30 {
+			if y < -60 || y > 132 {
 				continue
 			}
 			if w.OverlapHull(Vec3{X: ix, Y: y + 0.05, Z: iz}, 16, 72) {

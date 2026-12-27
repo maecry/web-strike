@@ -6,7 +6,7 @@ import type { Event, PlayerState, Snapshot } from '../net/protocol';
 import type { Vec3 } from '../sim/vec3';
 import { buildMapMesh, type Manifest, type RenderMapData } from './mapMesh';
 import { RemotePlayers } from './remotePlayers';
-import { buildSkyDome, SKY_HORIZON } from './sky';
+import { buildSkyDome, SKY_HORIZON, SUN_DIRECTION } from './sky';
 import { ViewModel, type LookDelta } from './viewmodel';
 
 export interface WeaponZoom {
@@ -88,7 +88,7 @@ export class SceneView {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly sky: THREE.Mesh;
+  private readonly sky: THREE.Group;
   private readonly mapGroup: THREE.Group;
   private readonly labelsRoot: HTMLDivElement;
   private readonly remote: RemotePlayers;
@@ -130,10 +130,11 @@ export class SceneView {
     this.sky = buildSkyDome();
     this.scene.add(this.sky);
 
-    const hemi = new THREE.HemisphereLight(0xbfd9ff, 0xb08a5a, 1.2);
+    // Warm sun + cool hemisphere fill; no shadow maps.
+    const hemi = new THREE.HemisphereLight(0xa4c6ff, 0xbd9366, 1.0);
     this.scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xfff1d6, 1.8);
-    sun.position.set(-3200, 5600, 3200); // south-west, ~51 degrees elevation
+    const sun = new THREE.DirectionalLight(0xffe2b8, 2.5);
+    sun.position.copy(SUN_DIRECTION).multiplyScalar(6000);
     this.scene.add(sun);
 
     this.camera = new THREE.PerspectiveCamera(73.7, 1, 4, 12000);

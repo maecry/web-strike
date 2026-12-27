@@ -144,8 +144,8 @@ func killPlayer(t *testing.T, s *Sim, target, attacker PlayerID) []Event {
 }
 
 var (
-	testSiteB = Vec3{X: -1370, Y: 0, Z: -1200} // open floor on B site, clear of the Well
-	testSiteA = Vec3{X: 1150, Y: 24, Z: -1100}
+	testSiteB = Vec3{X: -1300, Y: 40, Z: -1320} // open floor on B site, clear of the Well
+	testSiteA = Vec3{X: 960, Y: 96, Z: -1340}
 )
 
 func placePlayer(p *Player, pos Vec3) {
@@ -723,7 +723,7 @@ func TestPlayerDisconnectDropsBomb(t *testing.T) {
 	if carrier == 0 {
 		t.Fatalf("no Charge carrier at round start")
 	}
-	dropPos := Vec3{X: -1200, Y: 0, Z: -1100}
+	dropPos := Vec3{X: -1300, Y: 40, Z: -1320}
 	placePlayer(s.Player(carrier), dropPos)
 	s.RemovePlayer(carrier)
 	if s.Player(carrier) != nil {

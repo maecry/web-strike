@@ -191,7 +191,7 @@ describe('Predictor', () => {
     useFlatWorld({ map: await loadJSON<MapData>(SIESTA) });
     const p = new Predictor(WORLD, 1);
     // Pit floor, running north (yaw 0) up ramp_pit_north toward the plaza.
-    p.reconcile(snapshot(1, 'live', [player({ pos: vec(1325, -24, 280) })]));
+    p.reconcile(snapshot(1, 'live', [player({ pos: vec(1100, -48, 360) })]));
     const inputs: InputFrame[] = [];
     for (let i = 0; i < 80; i++) {
       const inp = input(i + 1, i + 1, { yaw: 0 });
@@ -205,8 +205,9 @@ describe('Predictor', () => {
     expect(p.pendingCount).toBe(20);
     expect(WORLD.overlapHull(p.state.pos, 16, 72)).toBe(false);
     expect(p.state.onGround).toBe(true);
-    expect(p.state.pos.y).toBeGreaterThanOrEqual(-24.001);
-    expect(Math.abs(p.state.pos.x - 1325)).toBeLessThan(1);
+    expect(p.state.pos.y).toBeGreaterThan(-48.001);
+    expect(p.state.pos.y).toBeGreaterThan(-40); // climbed the ramp north out of the pit
+    expect(Math.abs(p.state.pos.x - 1100)).toBeLessThan(1);
   });
 
   it('ignores stale and duplicate snapshots by tick', async () => {

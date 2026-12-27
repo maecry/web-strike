@@ -143,9 +143,9 @@ func (m *MapData) validateStatic() error {
 			if !finite(s.YMin) || !finite(s.YMax) || s.YMin == s.YMax {
 				return fmt.Errorf("ramp %q has invalid ymin/ymax %.2f/%.2f", s.ID, s.YMin, s.YMax)
 			}
-			lo, hi := math.Min(math.Abs(s.YMin), math.Abs(s.YMax)), math.Max(math.Abs(s.YMin), math.Abs(s.YMax))
-			if lo > 1e-9 || hi > 64 {
-				return fmt.Errorf("ramp %q must connect grade (0) to an elevated floor <= 64 u", s.ID)
+			lo, hi := math.Min(s.YMin, s.YMax), math.Max(s.YMin, s.YMax)
+			if lo < -128 || hi > 128 {
+				return fmt.Errorf("ramp %q y %.2f..%.2f is outside the map vertical budget (-128..128)", s.ID, lo, hi)
 			}
 		default:
 			return fmt.Errorf("solid %q has invalid kind %q", s.ID, s.Kind)

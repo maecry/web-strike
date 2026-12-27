@@ -28,59 +28,66 @@ func siestaRoutes() []routeSpec {
 		{
 			name: "Raider to A via Long", team: "raiders", weaponSpeed: 250, want: 12.0, targetCallout: "A Site",
 			waypoints: []Vec3{
-				{X: 540, Z: 1270},
-				{X: 1175, Z: 760},
-				{X: 1175, Z: -712},
+				{X: 650, Z: 1325},
+				{X: 700, Z: 985},
+				{X: 1040, Z: 820},
+				{X: 1100, Z: -840},
 			},
 		},
 		{
 			name: "Raider to A via Catwalk", team: "raiders", weaponSpeed: 250, want: 11.0, targetCallout: "A Site",
 			waypoints: []Vec3{
-				{X: -140, Z: 1200},
-				{X: -10, Z: 860},
-				{X: -10, Z: 150},
-				{X: 300, Z: -135},
-				{X: 540, Z: -320},
-				{X: 770, Z: -380},
-				{X: 780, Z: -712},
+				{X: 0, Z: 1325},
+				{X: 0, Z: 985},
+				{X: 0, Z: 860},
+				{X: 0, Z: 150},
+				{X: 150, Z: -30},
+				{X: 450, Z: -60},
+				{X: 740, Z: -210},
+				{X: 740, Z: -400},
+				{X: 740, Z: -600},
+				{X: 740, Z: -800},
+				{X: 740, Z: -840},
 			},
 		},
 		{
 			name: "Raider to B via Bazaar", team: "raiders", weaponSpeed: 250, want: 10.0, targetCallout: "B Site",
 			waypoints: []Vec3{
-				{X: -540, Z: 1250},
-				{X: -1190, Z: 930},
-				{X: -1300, Z: 560},
-				{X: -1300, Z: -712},
+				{X: -625, Z: 1325},
+				{X: -625, Z: 985},
+				{X: -1050, Z: 620},
+				{X: -1285, Z: -240},
+				{X: -1250, Z: -570},
 			},
 		},
 		{
 			name: "Raider to Mid Doors", team: "raiders", weaponSpeed: 250, want: 3.5, targetCallout: "Mid Doors",
 			waypoints: []Vec3{
-				{X: -120, Z: 1200},
-				{X: 0, Z: 1000},
-				{X: 0, Z: 720},
+				{X: 0, Z: 1325},
+				{X: 0, Z: 985},
+				{X: 0, Z: 760},
 			},
 		},
 		{
 			name: "Warden to A", team: "wardens", weaponSpeed: 250, want: 4.0, targetCallout: "A Site",
 			waypoints: []Vec3{
-				{X: 740, Z: -1592},
-				{X: 740, Z: -1460},
+				{X: 540, Z: -1790},
+				{X: 830, Z: -1790},
+				{X: 830, Z: -1430},
 			},
 		},
 		{
 			name: "Warden to B", team: "wardens", weaponSpeed: 250, want: 4.0, targetCallout: "B Site",
 			waypoints: []Vec3{
-				{X: -560, Z: -1340},
-				{X: -1050, Z: -1100},
+				{X: -900, Z: -1490},
+				{X: -900, Z: -1410},
 			},
 		},
 		{
 			name: "Warden to Window", team: "wardens", weaponSpeed: 250, want: 3.0, targetCallout: "Window",
 			waypoints: []Vec3{
-				{X: 180, Z: -1235},
-				{X: 125, Z: -1100},
+				{X: 150, Z: -1560},
+				{X: 150, Z: -1150},
 			},
 		},
 	}
@@ -194,12 +201,12 @@ func TestRouteSegmentsClear(t *testing.T) {
 				for s := 0; s <= steps; s++ {
 					f := float64(s) / float64(steps)
 					x, z := a.X+dx*f, a.Z+dz*f
-					hit, ok := w.Raycast(Vec3{X: x, Y: 500, Z: z}, Vec3{Y: -1}, 900)
+					hit, ok := w.Raycast(Vec3{X: x, Y: 140, Z: z}, Vec3{Y: -1}, 400)
 					if !ok {
 						t.Errorf("seg %d sample (%.1f,%.1f): no floor", i, x, z)
 						continue
 					}
-					if hit.Point.Y < -30 || hit.Point.Y > 40 {
+					if hit.Point.Y < -60 || hit.Point.Y > 130 {
 						t.Errorf("seg %d sample (%.1f,%.1f): top surface y=%.1f is not a walkable floor (hit %s)", i, x, z, hit.Point.Y, hit.SolidID)
 						continue
 					}

@@ -336,21 +336,29 @@ describe('ClientWorld on siesta.json', () => {
     const w = new ClientWorld(map);
     const down = vec(0, -1, 0);
     const floor = (x: number, z: number): number => {
-      const hit = w.raycast(vec(x, 400, z), down, 800);
+      const hit = w.raycast(vec(x, 140, z), down, 400);
       expect(hit, `floor at ${x},${z}`).not.toBeNull();
       return hit!.point.y;
     };
-    expect(floor(-300, 1330)).toBeCloseTo(0, 2); // raider spawn
-    expect(floor(-240, -1600)).toBeCloseTo(0, 2); // warden spawn
-    expect(floor(0, 600)).toBeCloseTo(0, 2); // mid plaza
-    expect(floor(1325, 280)).toBeCloseTo(-24, 2); // pit
-    expect(floor(1100, -1100)).toBeCloseTo(24, 2); // A plateau
+    expect(floor(-100, 1360)).toBeCloseTo(64, 2); // raider spawn terrace
+    expect(floor(0, -1600)).toBeCloseTo(48, 2); // warden spawn plateau
+    expect(floor(0, 300)).toBeCloseTo(0, 2); // mid plaza (datum)
+    expect(floor(1100, 250)).toBeCloseTo(-48, 2); // pit
+    expect(floor(850, -900)).toBeCloseTo(96, 2); // A plateau
+    expect(floor(-1300, -1300)).toBeCloseTo(40, 2); // B site courtyard
+    expect(floor(150, -1200)).toBeCloseTo(32, 2); // window room
+    expect(floor(-500, -500)).toBeCloseTo(8, 2); // B Link underpass
+    expect(floor(1080, -1380)).toBeCloseTo(120, 2); // A back terrace
+    expect(floor(-1500, -1000)).toBeCloseTo(64, 2); // B platform
     for (const [x, z, want] of [
-      [800, -560, 12],
-      [800, -1640, 12],
-      [1325, -575, 12],
-      [1325, -10, -12],
-      [1325, 550, -12],
+      [740, -300, 24], // catwalk lower ramp
+      [740, -700, 72], // catwalk upper ramp
+      [830, -1600, 72], // ticket ramp
+      [1100, -600, 48], // rambla to A ramp
+      [1100, 60, -24], // pit north ramp
+      [1100, 480, -24], // pit south ramp
+      [-1180, 100, 28], // bazaar bend ramp
+      [0, 625, 12], // mid doors ramp
     ] as const) {
       expect(Math.abs(floor(x, z) - want), `ramp at ${x},${z}`).toBeLessThan(0.5);
     }
@@ -366,7 +374,7 @@ describe('ClientWorld on siesta.json', () => {
       }
     }
     // Origin inside the floor slab reports T=0.
-    const inside = w.raycast(vec(0, -20, 1600), down, 100);
+    const inside = w.raycast(vec(0, 30, 1600), down, 100);
     expect(inside).not.toBeNull();
     expect(inside!.t).toBe(0);
     // Horizontal ray from inside the open plaza hits the first wall face, normal pointing back.
