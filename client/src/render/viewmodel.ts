@@ -4,6 +4,16 @@
 import * as THREE from 'three';
 import { loadSourceModel, type SourceModelStats } from '../modelLoader';
 import { PLAYER_FLAG_ALIVE, type Event, type PlayerState, type Team } from '../net/protocol';
+import {
+  cancelInspect as endInspect,
+  freshInspectState,
+  INSPECT_NEUTRAL,
+  inspectClass,
+  inspectStateOffset,
+  startInspect as beginInspect,
+  stepInspect,
+  type InspectOffset,
+} from './inspect';
 import type { GameData, WeaponData } from './scene';
 
 export interface ViewModelPose {
@@ -53,8 +63,24 @@ const GUN_YAW = P; // gun models render barrel along +Z after the Z-up fix; a ha
 
 // Tuned per weapon id; positions are in camera space (x right, y up, -z forward).
 // Gun models turn with GUN_YAW; the knife's blade starts vertical and needs a pitch.
+const KNIFE_POSE: ViewModelPose = { x: 7.8, y: -7.4, z: -16, rx: -1.22, ry: 0.3, rz: 0.32, scale: 1 };
+// Knives whose MDL binds the blade along +Y (already pointing forward) need a small
+// forward pitch and sit lower/closer instead of the vertical knives' -1.22 rad tilt.
+const KNIFE_FORWARD: ViewModelPose = { x: 6.2, y: -3.6, z: -15.5, rx: 0.35, ry: 0.55, rz: 0.32, scale: 1 };
 export const VIEWMODEL_POSE: Record<string, ViewModelPose> = {
-  blade: { x: 7.8, y: -7.4, z: -16, rx: -1.22, ry: 0.3, rz: 0.32, scale: 1 },
+  blade: KNIFE_POSE,
+  blade_butterfly: { ...KNIFE_POSE },
+  blade_karambit: { ...KNIFE_POSE },
+  blade_m9: { ...KNIFE_POSE },
+  blade_flip: { ...KNIFE_FORWARD },
+  blade_huntsman: { ...KNIFE_POSE },
+  blade_falchion: { ...KNIFE_FORWARD },
+  blade_bowie: { ...KNIFE_POSE },
+  blade_stiletto: { ...KNIFE_FORWARD },
+  blade_talon: { ...KNIFE_POSE },
+  blade_ursus: { ...KNIFE_POSE },
+  blade_navaja: { ...KNIFE_FORWARD },
+  blade_gut: { ...KNIFE_POSE },
   sparrow: { x: 7.4, y: -6.6, z: -15.5, rx: 0.04, ry: GUN_YAW + 0.15, rz: -0.08, scale: 1 },
   hush: { x: 7.4, y: -6.6, z: -15.5, rx: 0.04, ry: GUN_YAW + 0.15, rz: -0.08, scale: 1 },
   rook: { x: 7.5, y: -6.7, z: -16, rx: 0.04, ry: GUN_YAW + 0.15, rz: -0.08, scale: 1 },
@@ -76,8 +102,22 @@ export function viewmodelPose(id: string | null): ViewModelPose {
 
 // Arm/sleeve offset in Source viewmodel space (x right, y forward, z up) so the hands grip the
 // weapon; the reference arm bones' rest pose sits below/behind each gun's mesh.
+const KNIFE_ARMS_OFFSET: readonly [number, number, number] = [-5, 8, 9];
+const HORIZONTAL_KNIFE_IDS = new Set(['blade_flip', 'blade_falchion', 'blade_stiletto', 'blade_navaja']);
 export const VIEWMODEL_ARMS_OFFSET: Record<string, readonly [number, number, number]> = {
-  blade: [-5, 8, 9],
+  blade: KNIFE_ARMS_OFFSET,
+  blade_butterfly: KNIFE_ARMS_OFFSET,
+  blade_karambit: KNIFE_ARMS_OFFSET,
+  blade_m9: KNIFE_ARMS_OFFSET,
+  blade_flip: KNIFE_ARMS_OFFSET,
+  blade_huntsman: KNIFE_ARMS_OFFSET,
+  blade_falchion: KNIFE_ARMS_OFFSET,
+  blade_bowie: KNIFE_ARMS_OFFSET,
+  blade_stiletto: KNIFE_ARMS_OFFSET,
+  blade_talon: KNIFE_ARMS_OFFSET,
+  blade_ursus: KNIFE_ARMS_OFFSET,
+  blade_navaja: KNIFE_ARMS_OFFSET,
+  blade_gut: KNIFE_ARMS_OFFSET,
   sentinel: [2, 2, 12],
   wraith: [2.5, -2, 5.5],
 };
@@ -118,24 +158,25 @@ export function stepViewModelAnim(
   }
 }
 
-/** Composes the fixed pose with procedural offsets. Pure; unit-tested. */
+/** Composes the fixed pose with procedural offsets (and an optional inspect offset). Pure; unit-tested. */
 export function viewmodelTransform(
   pose: ViewModelPose,
   anim: ViewModelAnim,
   speed: number,
   onGround: boolean,
+  inspect: InspectOffset = INSPECT_NEUTRAL,
 ): ViewModelTransform {
   const bobAmp = onGround ? Math.min(1, Math.max(0, speed) / 260) : 0;
   const bobX = Math.sin(anim.bobPhase) * 0.35 * bobAmp;
   const bobY = -Math.abs(Math.cos(anim.bobPhase)) * 0.3 * bobAmp;
   const reload = anim.reloadActive ? Math.sin(Math.PI * clamp(anim.reloadT, 0, 1)) : 0;
   return {
-    x: pose.x + bobX + anim.swayY * 0.15,
-    y: pose.y + bobY - anim.swayX * 0.15 - reload * 4 - anim.rise * 6 + anim.kick * 0.5,
-    z: pose.z + anim.kick * 1.8 + anim.rise * 1.5,
-    rx: pose.rx + anim.swayX * 0.02 - anim.kick * 0.08 - reload * 0.55 - anim.rise * 0.35,
-    ry: pose.ry + anim.swayY * 0.02 + reload * 0.25,
-    rz: pose.rz + reload * 0.45 + anim.swayY * 0.015,
+    x: pose.x + bobX + anim.swayY * 0.15 + inspect.x,
+    y: pose.y + bobY - anim.swayX * 0.15 - reload * 4 - anim.rise * 6 + anim.kick * 0.5 + inspect.y,
+    z: pose.z + anim.kick * 1.8 + anim.rise * 1.5 + inspect.z,
+    rx: pose.rx + anim.swayX * 0.02 - anim.kick * 0.08 - reload * 0.55 - anim.rise * 0.35 + inspect.rx,
+    ry: pose.ry + anim.swayY * 0.02 + reload * 0.25 + inspect.ry,
+    rz: pose.rz + reload * 0.45 + anim.swayY * 0.015 + inspect.rz,
     scale: pose.scale,
   };
 }
@@ -286,6 +327,7 @@ export class ViewModel {
   private armTeam: Team | null = null;
   private currentArms: THREE.Group | null = null;
   private readonly anim = freshViewModelAnim();
+  private readonly inspectState = freshInspectState();
   private readonly muzzle: THREE.Sprite;
   private readonly flashTexture: THREE.Texture;
   private currentModel: THREE.Group | null = null;
@@ -336,8 +378,35 @@ export class ViewModel {
     return this.currentTriangles;
   }
 
+  /** True once the requested weapon/knife model is loaded and attached (not the previous one). */
+  get modelReady(): boolean {
+    return this._currentId !== null && this.currentModel !== null && this.models.get(this._currentId)?.group === this.currentModel;
+  }
+
+  get inspectActive(): boolean {
+    return this.inspectState.active;
+  }
+
+  get inspectElapsed(): number {
+    return this.inspectState.elapsed;
+  }
+
+  /** Plays the inspect once for the held weapon; retrigger restarts it. */
+  startInspect(): void {
+    if (this._currentId) beginInspect(this.inspectState, this._currentId);
+  }
+
+  cancelInspect(): void {
+    endInspect(this.inspectState);
+  }
+
   private viewUrl(id: string): string {
-    const view = this.weapons.weapons?.[id]?.model?.view ?? this.weapons.grenades?.[id]?.model ?? '';
+    const knife = this.weapons.knives?.find((k) => k.id === id);
+    const view =
+      this.weapons.weapons?.[id]?.model?.view ??
+      knife?.model?.view ??
+      this.weapons.grenades?.[id]?.model ??
+      '';
     return typeof view === 'string' ? view : '';
   }
 
@@ -388,6 +457,9 @@ export class ViewModel {
     if (!team) return;
     const entry = this._currentId ? this.models.get(this._currentId) : undefined;
     this.currentTriangles = entry?.stats.triangles ?? 0;
+    // The +Y-bind knives carry a T-pose arm skeleton whose hand bones sit far from the
+    // grip, which stretches the merged sleeve across the screen; render them knife-only.
+    if (HORIZONTAL_KNIFE_IDS.has(this._currentId ?? '')) return;
     const arms = this.armModels.get(team);
     if (!arms) {
       void this.loadArms(team);
@@ -407,6 +479,7 @@ export class ViewModel {
     if (next === this._currentId && (next === null || this.models.has(next) || this.loading.has(next) || this.failed.has(next))) {
       return;
     }
+    if (next !== this._currentId) endInspect(this.inspectState);
     this._currentId = next;
     this.token += 1;
     const myToken = this.token;
@@ -501,12 +574,14 @@ export class ViewModel {
     if (this.selfId === 0 || e.actor !== this.selfId) return;
     switch (e.type) {
       case 'shot':
+        endInspect(this.inspectState);
         if (!this._currentId || e.weapon === this._currentId) {
           this.anim.kick = 1;
           this.flashTimer = MUZZLE_FLASH_S;
         }
         break;
       case 'reload-start': {
+        endInspect(this.inspectState);
         const dur = this.weaponDef()?.reloadTime || 1.5;
         this.reloadDuration = dur > 0 ? dur : 1.5;
         this.reloadRemaining = this.reloadDuration;
@@ -516,8 +591,13 @@ export class ViewModel {
         this.reloadRemaining = 0;
         break;
       case 'switch':
+        endInspect(this.inspectState);
         this.reloadRemaining = 0;
         this.anim.rise = 1;
+        break;
+      case 'buy':
+      case 'sell':
+        endInspect(this.inspectState);
         break;
       default:
         break;
@@ -544,13 +624,38 @@ export class ViewModel {
       this.anim.reloadT = 0;
     }
 
+    const alive = (self.flags & PLAYER_FLAG_ALIVE) !== 0;
+    stepInspect(this.inspectState, dt, this._currentId, alive && self.zoomLevel <= 0);
+    const cls = inspectClass(this._currentId, this._currentId ? this.weapons.weapons?.[this._currentId]?.category : undefined);
+    const inspectOffset = inspectStateOffset(this.inspectState, cls);
+    const isKnife = cls === 'knife';
+    // A knife spin pivots the blade around the grip (knife group) while the arms only
+    // take a gentle share of the motion, so the sleeve never sweeps across the camera.
+    const bodyInspect: InspectOffset = isKnife
+      ? {
+          x: inspectOffset.x * 0.3,
+          y: inspectOffset.y * 0.3,
+          z: inspectOffset.z * 0.3,
+          rx: clamp(inspectOffset.rx * 0.2, -0.28, 0.28),
+          ry: clamp(inspectOffset.ry * 0.2, -0.3, 0.3),
+          rz: 0,
+        }
+      : inspectOffset;
     const pose = viewmodelPose(this._currentId);
-    const t = viewmodelTransform(pose, this.anim, speed, onGround);
+    const t = viewmodelTransform(pose, this.anim, speed, onGround, bodyInspect);
     this.root.position.set(t.x, t.y, t.z);
     this.root.rotation.set(t.rx, t.ry, t.rz);
     this.root.scale.setScalar(t.scale);
+    if (this.currentModel) {
+      if (isKnife) {
+        this.currentModel.position.set(inspectOffset.x * 0.7, inspectOffset.y * 0.7, inspectOffset.z * 0.7);
+        this.currentModel.rotation.set(-Math.PI / 2 + inspectOffset.rx, inspectOffset.ry, inspectOffset.rz);
+      } else {
+        this.currentModel.position.set(0, 0, 0);
+        this.currentModel.rotation.set(-Math.PI / 2, 0, 0);
+      }
+    }
 
-    const alive = (self.flags & PLAYER_FLAG_ALIVE) !== 0;
     this.root.visible = alive && self.zoomLevel <= 0;
 
     this.flashTimer = Math.max(0, this.flashTimer - dt);

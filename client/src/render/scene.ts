@@ -2,7 +2,7 @@
 // remote players. Units are Source/Hammer units (1 unit = 1 Three.js unit).
 import * as THREE from 'three';
 import { loadCrosshairSettings } from '../hud/crosshair';
-import type { Event, PlayerState, Snapshot } from '../net/protocol';
+import type { Event, PlayerState, Snapshot, Team } from '../net/protocol';
 import type { Vec3 } from '../sim/vec3';
 import { buildMapMesh, type Manifest, type RenderMapData } from './mapMesh';
 import { RemotePlayers } from './remotePlayers';
@@ -12,6 +12,13 @@ import { ViewModel, type LookDelta } from './viewmodel';
 export interface WeaponZoom {
   fov: number;
   time?: number;
+}
+
+export interface KnifeData {
+  id?: string;
+  name?: string;
+  kind?: string;
+  model?: { view?: string; world?: string; icon?: string };
 }
 
 export interface WeaponData {
@@ -43,6 +50,8 @@ export interface ItemData {
 
 export interface GameData {
   weapons: Record<string, WeaponData>;
+  knives?: KnifeData[];
+  arms?: Partial<Record<Team, string>>;
   grenades?: Record<string, ItemData>;
   gear?: Record<string, ItemData>;
 }
@@ -200,6 +209,10 @@ export class SceneView {
     return this.viewModel.triangles;
   }
 
+  viewmodelReady(): boolean {
+    return this.viewModel.modelReady;
+  }
+
   setViewModelVisible(visible: boolean): void {
     this.viewModel.debugVisible = visible;
   }
@@ -210,6 +223,22 @@ export class SceneView {
 
   onViewModelEvent(e: Event): void {
     this.viewModel.onEvent(e);
+  }
+
+  startInspect(): void {
+    this.viewModel.startInspect();
+  }
+
+  cancelInspect(): void {
+    this.viewModel.cancelInspect();
+  }
+
+  inspectActive(): boolean {
+    return this.viewModel.inspectActive;
+  }
+
+  inspectTime(): number {
+    return this.viewModel.inspectElapsed;
   }
 
   /** Renders one frame; localPos is the camera eye position (feet + eyeHeight). */

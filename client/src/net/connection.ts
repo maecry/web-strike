@@ -93,6 +93,10 @@ export class Connection {
     this.sendJSON({ type: 'setting', firstTo });
   }
 
+  sendKnife(knife: string): void {
+    this.sendJSON({ type: 'knife', knife });
+  }
+
   sendBuy(item: string): void {
     this.sendJSON({ type: 'buy', item });
   }

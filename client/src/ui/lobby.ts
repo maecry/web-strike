@@ -1,13 +1,21 @@
 import type { LobbyState, Notice, Phase, Team, Welcome } from '../net/protocol';
 
+export interface KnifeOption {
+  id: string;
+  name: string;
+}
+
 export interface LobbyHandlers {
   onConnect(name: string): void;
   onTeam(team: Team): void;
   onReady(ready: boolean): void;
   onFirstTo(firstTo: 5 | 8 | 13): void;
+  onKnife(knife: string): void;
 }
 
 const NAME_KEY = 'webstrike.name';
+const KNIFE_KEY = 'webstrike.knife';
+const DEFAULT_KNIFE = 'blade';
 const MAX_TEAM = 5;
 const NOTICE_MS = 4000;
 const DEFAULT_NAME = 'Player';
@@ -34,6 +42,28 @@ function saveName(name: string): void {
   }
 }
 
+function loadKnife(): string {
+  try {
+    const saved = window.localStorage.getItem(KNIFE_KEY) ?? '';
+    return saved && (saved === DEFAULT_KNIFE || saved.startsWith('blade_')) ? saved : DEFAULT_KNIFE;
+  } catch {
+    return DEFAULT_KNIFE;
+  }
+}
+
+function saveKnife(knife: string): void {
+  try {
+    window.localStorage.setItem(KNIFE_KEY, knife);
+  } catch {
+    // Storage disabled: the picker still works for this session.
+  }
+}
+
+function defaultKnifeLabel(id: string): string {
+  if (id === DEFAULT_KNIFE) return 'Standard Blade';
+  return id.replace(/^blade_/, '').replace(/^\w/, (c) => c.toUpperCase()) + ' Blade';
+}
+
 /**
  * Owns the lobby/menu overlay DOM (markup lives in index.html). Player names
  * are only ever written with textContent; nothing from the wire reaches innerHTML.
@@ -44,6 +74,7 @@ export class LobbyView {
   private readonly placeholderEl: HTMLElement;
   private readonly formEl: HTMLFormElement;
   private readonly nameEl: HTMLInputElement;
+  private readonly knifeEl: HTMLSelectElement;
   private readonly connectEl: HTMLButtonElement;
   private readonly readyEl: HTMLButtonElement;
   private readonly teamEls: Record<Team, HTMLButtonElement>;
@@ -61,6 +92,9 @@ export class LobbyView {
   private phase: Phase = 'lobby';
   private ready = false;
   private statusTimer: number | undefined;
+  private knives: KnifeOption[] = [{ id: DEFAULT_KNIFE, name: defaultKnifeLabel(DEFAULT_KNIFE) }];
+  private selectedKnife = loadKnife();
+  private confirmedKnife: string | null = null;
 
   constructor(root: ParentNode, handlers: LobbyHandlers) {
     this.handlers = handlers;
@@ -68,6 +102,7 @@ export class LobbyView {
     this.placeholderEl = requireEl(root, '#match-placeholder');
     this.formEl = requireEl<HTMLFormElement>(root, '#connect-form');
     this.nameEl = requireEl<HTMLInputElement>(root, '#player-name');
+    this.knifeEl = requireEl<HTMLSelectElement>(root, '#knife-select');
     this.connectEl = requireEl<HTMLButtonElement>(root, '#connect-btn');
     this.readyEl = requireEl<HTMLButtonElement>(root, '#ready-btn');
     this.teamEls = {
@@ -86,6 +121,9 @@ export class LobbyView {
     this.statusEl = requireEl(root, '#lobby-status');
 
     this.nameEl.value = loadName();
+    this.knifeEl.addEventListener('change', () => {
+      this.setKnife(this.knifeEl.value);
+    });
 
     this.formEl.addEventListener('submit', (ev) => {
       ev.preventDefault();
@@ -110,11 +148,66 @@ export class LobbyView {
       }
     });
 
+    this.populateKnives();
     this.render();
   }
 
   get playerName(): string {
     return this.nameEl.value.trim() || DEFAULT_NAME;
+  }
+
+  get selectedKnifeId(): string {
+    return this.selectedKnife;
+  }
+
+  /** Server-confirmed knife once welcome/lobby arrived, else the local pick. */
+  get knifeId(): string {
+    return this.confirmedKnife ?? this.selectedKnife;
+  }
+
+  /** Fills the picker from game data knives plus the implicit default blade. */
+  setKnives(knives: readonly KnifeOption[]): void {
+    const seen = new Set<string>();
+    const list: KnifeOption[] = [{ id: DEFAULT_KNIFE, name: defaultKnifeLabel(DEFAULT_KNIFE) }];
+    seen.add(DEFAULT_KNIFE);
+    for (const k of knives) {
+      if (!k || typeof k.id !== 'string' || seen.has(k.id)) continue;
+      seen.add(k.id);
+      list.push({ id: k.id, name: k.name || defaultKnifeLabel(k.id) });
+    }
+    this.knives = list;
+    if (!seen.has(this.selectedKnife)) this.selectedKnife = DEFAULT_KNIFE;
+    this.populateKnives();
+  }
+
+  private populateKnives(): void {
+    const frag = document.createDocumentFragment();
+    const options = this.knives.slice();
+    if (!options.some((k) => k.id === this.selectedKnife)) {
+      options.push({ id: this.selectedKnife, name: defaultKnifeLabel(this.selectedKnife) });
+    }
+    for (const k of options) {
+      const opt = document.createElement('option');
+      opt.value = k.id;
+      opt.textContent = k.name;
+      frag.appendChild(opt);
+    }
+    this.knifeEl.replaceChildren(frag);
+    this.knifeEl.value = this.selectedKnife;
+  }
+
+  private knifeName(id: string): string {
+    const found = this.knives.find((k) => k.id === id);
+    return found?.name ?? defaultKnifeLabel(id || DEFAULT_KNIFE);
+  }
+
+  /** Programmatic picker change used by the select element and test hooks. */
+  setKnife(id: string): void {
+    const next = this.knives.some((k) => k.id === id) ? id : DEFAULT_KNIFE;
+    this.selectedKnife = next;
+    saveKnife(next);
+    if (this.knifeEl.value !== next) this.knifeEl.value = next;
+    if (this.connected && this.phase === 'lobby') this.handlers.onKnife(next);
   }
 
   /** Socket opened; hello sent, waiting for welcome. */
@@ -128,6 +221,7 @@ export class LobbyView {
   setConnected(welcome: Welcome): void {
     this.connected = true;
     this.myId = welcome.playerId;
+    this.confirmedKnife = welcome.knife || DEFAULT_KNIFE;
     this.connectEl.disabled = true;
     this.connectEl.textContent = 'Connected';
     this.nameEl.disabled = true;
@@ -140,10 +234,16 @@ export class LobbyView {
     this.phase = lobby.phase;
     const self = this.myId === null ? undefined : lobby.players.find((p) => p.id === this.myId);
     this.ready = self?.ready ?? false;
+    if (self?.knife) this.confirmedKnife = self.knife;
     this.render();
   }
 
   showNotice(notice: Notice): void {
+    if (notice.code === 'bad_setting' && this.confirmedKnife) {
+      this.selectedKnife = this.confirmedKnife;
+      this.knifeEl.value = this.confirmedKnife;
+      saveKnife(this.confirmedKnife);
+    }
     this.setStatus('notice', notice.message || notice.code, NOTICE_MS);
   }
 
@@ -212,6 +312,9 @@ export class LobbyView {
     }
 
     this.countEl.textContent = `${players.length}/10`;
+    // Knife is a lobby-only server setting; lock the picker once a match is running.
+    this.knifeEl.disabled = this.connected && this.phase !== 'lobby';
+    this.knifeEl.value = this.selectedKnife;
 
     const canAct = this.connected && this.phase === 'lobby' && this.lobby !== null;
     this.readyEl.disabled = !canAct;
@@ -245,6 +348,7 @@ export class LobbyView {
       card.className = `player-card team-${p.team}`;
       card.dataset.playerId = String(p.id);
       card.dataset.playerTeam = p.team;
+      card.dataset.playerKnife = p.knife || DEFAULT_KNIFE;
 
       const tag = document.createElement('span');
       tag.className = 'team-tag';
@@ -254,6 +358,11 @@ export class LobbyView {
       name.className = 'player-name';
       name.textContent = p.name;
 
+      const knife = document.createElement('span');
+      knife.className = 'player-knife';
+      knife.dataset.knife = p.knife || DEFAULT_KNIFE;
+      knife.textContent = this.knifeName(p.knife || DEFAULT_KNIFE);
+
       const badges = document.createElement('span');
       badges.className = 'player-badges';
       if (p.id === myId) badges.appendChild(badge('you', 'You'));
@@ -261,7 +370,7 @@ export class LobbyView {
       if (p.ready) badges.appendChild(badge('ready', 'Ready'));
       if (!p.connected) badges.appendChild(badge('offline', 'Offline'));
 
-      card.append(tag, name, badges);
+      card.append(tag, name, knife, badges);
       frag.appendChild(card);
     }
     this.playersEl.replaceChildren(frag);

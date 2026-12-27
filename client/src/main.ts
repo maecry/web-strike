@@ -6,8 +6,10 @@ import { buildHudModel, type HudModel } from './hud/hudModel';
 import { InputController, type InputDebugState } from './input/input';
 import { Connection, defaultWsUrl } from './net/connection';
 import {
+  BTN_ALT,
   BTN_FIRE,
   BTN_JUMP,
+  BTN_RELOAD,
   PLAYER_FLAG_ALIVE,
   type InputFrame,
   type LobbyState,
@@ -34,6 +36,7 @@ export interface DebugApi {
   mapSolidCount: () => number;
   viewmodelId: () => string;
   viewmodelTriangles: () => number;
+  viewmodelReady: () => boolean;
   setViewModelVisible: (visible: boolean) => void;
   remotePlayerCount: () => number;
   input: () => InputDebugState;
@@ -44,6 +47,11 @@ export interface DebugApi {
   spectating: () => boolean;
   spectateTarget: () => number | null;
   liveElapsed: () => number;
+  knife: () => string;
+  setKnife: (id: string) => void;
+  setViewModel: (id: string | null) => void;
+  inspectActive: () => boolean;
+  inspectTime: () => number;
 }
 
 declare global {
@@ -77,6 +85,8 @@ interface MatchRuntime {
   crosshair: Crosshair;
   settings: CrosshairSettings;
   viewmodelWeaponId: string | null;
+  /** Debug-only viewmodel override (screenshots/tests); null follows the server slot. */
+  previewWeapon: string | null;
   lastYaw: number;
   lastPitch: number;
   buyMenu: BuyMenu;
@@ -123,6 +133,7 @@ function startApp(root: HTMLElement): void {
   let lastSnapshot: Snapshot | null = null;
   let match: MatchRuntime | null = null;
   let inputSeq = 0;
+  let myKnife = 'blade';
   const playerNames = new Map<number, string>();
 
   function setState(next: AppState): void {
@@ -144,7 +155,20 @@ function startApp(root: HTMLElement): void {
     onFirstTo(firstTo) {
       conn?.sendSetting(firstTo);
     },
+    onKnife(knife) {
+      if (state === 'lobby' && !inMatch) conn?.sendKnife(knife);
+    },
   });
+  window.__lobbyDebug = {
+    knife: () => view.knifeId,
+    setKnife: (id: string) => view.setKnife(id),
+  };
+
+  function isKnownKnife(id: string): boolean {
+    if (id === 'blade') return true;
+    const boot = window.__bootstrap as { weapons?: GameData } | undefined;
+    return Boolean(boot?.weapons?.knives?.some((k) => k.id === id));
+  }
 
   function loadBootstrap(): Promise<void> {
     if (!bootstrapPromise) {
@@ -155,6 +179,9 @@ function startApp(root: HTMLElement): void {
       ])
         .then(([map, weapons, manifest]) => {
           window.__bootstrap = { map, weapons, manifest };
+          view.setKnives(
+            ((weapons as GameData).knives ?? []).flatMap((k) => (k.id ? [{ id: k.id, name: k.name ?? k.id }] : [])),
+          );
         })
         .catch((err: unknown) => {
           bootstrapPromise = null;
@@ -237,6 +264,7 @@ function startApp(root: HTMLElement): void {
 
   function stepInput(m: MatchRuntime): void {
     const c = m.input.consume();
+    if ((c.buttons & (BTN_FIRE | BTN_RELOAD | BTN_ALT)) !== 0 || c.slot !== 0) m.scene.cancelInspect();
     const snap = m.lastSnapshot;
     const local = m.local;
     const alive = local !== null && (local.flags & PLAYER_FLAG_ALIVE) !== 0;
@@ -308,16 +336,20 @@ function startApp(root: HTMLElement): void {
 
   function syncLocalWeapon(m: MatchRuntime): void {
     const local = m.local;
-    const id = local?.weaponId ?? null;
+    const realId = local?.weaponId ?? null;
+    const weaponId = m.previewWeapon ?? realId;
+    // Slot 3 reports "blade"; the cosmetic knife picked in the lobby swaps its viewmodel.
+    const id = weaponId === 'blade' ? (isKnownKnife(myKnife) ? myKnife : 'blade') : weaponId;
     if (id !== m.viewmodelWeaponId) {
       m.viewmodelWeaponId = id;
       void m.scene.setViewModelWeapon(id);
     }
-    const modes = (id ? m.weapons.weapons[id]?.fireModes : undefined) ?? [];
+    const modes = (realId ? m.weapons.weapons[realId]?.fireModes : undefined) ?? [];
     m.input.setFullAuto(modes.includes('full-auto'));
   }
 
   function applySnapshotToUi(m: MatchRuntime, snap: Snapshot): void {
+    if (snap.phase !== 'live' && snap.phase !== 'freeze') m.scene.cancelInspect();
     m.hudModel.applySnapshot(snap, m.localId);
     for (const e of snap.events) {
       m.hudModel.applyEvent(e);
@@ -538,6 +570,7 @@ function startApp(root: HTMLElement): void {
             crosshair,
             settings,
             viewmodelWeaponId: null,
+            previewWeapon: null,
             lastYaw: local0?.yaw ?? 0,
             lastPitch: local0?.pitch ?? 0,
             buyMenu: buyUi,
@@ -602,6 +635,7 @@ function startApp(root: HTMLElement): void {
             mapSolidCount: () => m.map.solids.length,
             viewmodelId: () => m.scene.viewmodelCurrentId(),
             viewmodelTriangles: () => m.scene.viewmodelTriangles(),
+            viewmodelReady: () => m.scene.viewmodelReady(),
             setViewModelVisible: (visible: boolean) => m.scene.setViewModelVisible(visible),
             remotePlayerCount: () => m.scene.remotePlayerCount(),
             input: () => m.input.inspect(),
@@ -616,6 +650,26 @@ function startApp(root: HTMLElement): void {
             spectating: () => isSpectating(m),
             spectateTarget: () => m.spectateTarget,
             liveElapsed: () => (m.lastSnapshot ? liveElapsedSec(m.lastSnapshot) : 0),
+            knife: () => (isKnownKnife(myKnife) ? myKnife : 'blade'),
+            setKnife: (id: string) => {
+              if (!isKnownKnife(id)) return;
+              myKnife = id;
+              m.viewmodelWeaponId = null;
+              syncLocalWeapon(m);
+            },
+            setViewModel: (id: string | null) => {
+              m.previewWeapon = id;
+              m.viewmodelWeaponId = null;
+              syncLocalWeapon(m);
+            },
+            inspectActive: () => m.scene.inspectActive(),
+            inspectTime: () => m.scene.inspectTime(),
+          };
+          input.onInspect = () => {
+            const phase = lastSnapshot?.phase;
+            if (phase !== 'live' && phase !== 'freeze') return;
+            if (!m.local || (m.local.flags & PLAYER_FLAG_ALIVE) === 0) return;
+            m.scene.startInspect();
           };
           if (snap) applySnapshotToUi(m, snap);
           else syncLocalWeapon(m);
@@ -699,14 +753,19 @@ function startApp(root: HTMLElement): void {
     view.setConnecting();
     c.onWelcome = (welcome: Welcome) => {
       selfId = welcome.playerId;
+      myKnife = welcome.knife || 'blade';
       setState('lobby');
       view.setConnected(welcome);
+      // A knife picked before joining is sent once the server has admitted us.
+      if (view.selectedKnifeId !== myKnife) c.sendKnife(view.selectedKnifeId);
       // Warm the bootstrap cache while players are still in the lobby.
       void loadBootstrap().catch(() => {
         // Retried when the match starts.
       });
     };
     c.onLobby = (lobby: LobbyState) => {
+      const self = selfId === null ? undefined : lobby.players.find((p) => p.id === selfId);
+      if (self?.knife) myKnife = self.knife;
       view.setLobby(lobby);
       updateNames(lobby);
     };
@@ -724,4 +783,8 @@ function startApp(root: HTMLElement): void {
     c.onClose = (reason: string) => onClosed(reason);
     c.connect(name);
   }
+
+  // Populate the lobby knife picker before the player connects; a failed fetch
+  // still leaves the default blade selectable and the match load retries it.
+  void loadBootstrap().catch(() => {});
 }

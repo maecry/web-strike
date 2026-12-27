@@ -71,6 +71,8 @@ function wrapYaw(yaw: number): number {
 }
 
 export class InputController {
+  /** Cosmetic weapon inspect (F); game-only, never sent to the server. */
+  onInspect?: () => void;
   private readonly canvas: HTMLCanvasElement;
   private readonly pressed = new Set<string>();
   private readonly result: InputConsume = { forward: 0, side: 0, buttons: 0, slot: 0, yawDeg: 0, pitchDeg: 0 };
@@ -93,6 +95,11 @@ export class InputController {
         this.pressed.add(ev.code);
         ev.preventDefault();
       }
+      return;
+    }
+    if (ev.code === 'KeyF') {
+      if (!ev.repeat) this.onInspect?.();
+      ev.preventDefault();
       return;
     }
     const slot = DIGIT_SLOTS[ev.code];

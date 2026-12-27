@@ -177,6 +177,7 @@ export interface LobbyPlayer {
   team: Team;
   ready: boolean;
   connected: boolean;
+  knife: string;
 }
 
 export interface LobbyState {
@@ -196,6 +197,7 @@ export interface Welcome {
   protocol: number;
   tickRate: number;
   host: boolean;
+  knife: string;
 }
 
 export interface Notice {
