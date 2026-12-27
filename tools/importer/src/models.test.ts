@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import sharp from 'sharp';
 import { runImport, type ImportResult } from './media';
 import { fileRecord, type FileRecord } from './manifest';
 import { extractModelBundle, OPERATOR_MODELS, runModelStage } from './models';
@@ -29,12 +30,12 @@ describe.skipIf(!hasInstall)('extractModelBundle (reference install)', () => {
     if (workDir) rmSync(workDir, { recursive: true, force: true });
   });
 
-  it('extracts .mdl/.vvd/.dx90.vtx and VMT/VTF materials for the Marauder viewmodel', () => {
+  it('extracts .mdl/.vvd/.dx90.vtx and VMT/WebP materials for the Marauder viewmodel', async () => {
     workDir = mkdtempSync(join(tmpdir(), 'webstrike-model-'));
     const outDir = join(workDir, 'assets');
     const files: FileRecord[] = [];
     const base = '/assets/local/models/weapons/v_rif_ak47';
-    extractModelBundle(vpk, outDir, base, files);
+    await extractModelBundle(vpk, outDir, base, files);
 
     for (const ext of ['.mdl', '.vvd', '.dx90.vtx']) {
       const abs = join(outDir, 'local', 'models', 'weapons', `v_rif_ak47${ext}`);
@@ -50,10 +51,11 @@ describe.skipIf(!hasInstall)('extractModelBundle (reference install)', () => {
     expect(mdl.toString('latin1', 0, 4)).toBe('IDST');
 
     const vmt = files.filter((f) => f.path.endsWith('.vmt'));
-    const vtf = files.filter((f) => f.path.endsWith('.vtf'));
+    const webp = files.filter((f) => f.path.endsWith('.webp'));
     expect(vmt.length).toBeGreaterThan(0);
-    expect(vtf.length).toBeGreaterThan(0);
-    for (const f of [...vmt, ...vtf]) {
+    expect(webp.length).toBeGreaterThan(0);
+    expect(files.some((f) => f.path.endsWith('.vtf'))).toBe(false);
+    for (const f of [...vmt, ...webp]) {
       expect(f.path.startsWith('/assets/local/materials/'), f.path).toBe(true);
       const abs = join(outDir, ...f.path.slice('/assets/'.length).split('/'));
       expect(existsSync(abs), f.path).toBe(true);
@@ -61,19 +63,26 @@ describe.skipIf(!hasInstall)('extractModelBundle (reference install)', () => {
       expect(f.size).toBe(data.length);
       expect(f.sha256).toBe(fileRecord(f.path, data).sha256);
     }
+    for (const f of webp) {
+      const data = readFileSync(join(outDir, ...f.path.slice('/assets/'.length).split('/')));
+      expect(data.toString('latin1', 0, 4), f.path).toBe('RIFF');
+      expect(data.toString('latin1', 8, 12), f.path).toBe('WEBP');
+      const meta = await sharp(data).metadata();
+      expect(Math.max(meta.width ?? 0, meta.height ?? 0), f.path).toBeLessThanOrEqual(1024);
+    }
 
     // Re-extracting the same bundle appends no duplicate manifest entries.
     const count = files.length;
-    extractModelBundle(vpk, outDir, base, files);
+    await extractModelBundle(vpk, outDir, base, files);
     expect(files.length).toBe(count);
   });
 
-  it('throws naming the missing model base', () => {
+  it('throws naming the missing model base', async () => {
     const files: FileRecord[] = [];
     const missing = '/assets/local/models/weapons/v_does_not_exist';
-    expect(() => extractModelBundle(vpk, join(tmpdir(), 'webstrike-model-missing'), missing, files)).toThrow(
-      /models\/weapons\/v_does_not_exist/,
-    );
+    await expect(
+      extractModelBundle(vpk, join(tmpdir(), 'webstrike-model-missing'), missing, files),
+    ).rejects.toThrow(/models\/weapons\/v_does_not_exist/);
     expect(files.length).toBe(0);
   });
 });
@@ -120,7 +129,7 @@ describe.skipIf(!hasInstall)('runImport model stage (reference install)', () => 
       }
     }
     expect(result.manifest.files.some((f) => f.path.endsWith('.vmt'))).toBe(true);
-    expect(result.manifest.files.some((f) => f.path.endsWith('.vtf'))).toBe(true);
+    expect(result.manifest.files.some((f) => f.path.endsWith('.webp'))).toBe(true);
   });
 
   it('extracts all knife viewmodel bundles and lists them in manifest files', () => {
@@ -154,13 +163,32 @@ describe.skipIf(!hasInstall)('runImport model stage (reference install)', () => 
     }
   });
 
-  it('throws naming the missing knife model when a knife viewmodel is absent', () => {
+  it('converts every model texture VTF to WebP and emits no raw VTFs', async () => {
+    const manifest = result.manifest;
+    expect(manifest.files.some((f) => f.path.endsWith('.vmt'))).toBe(true);
+    expect(manifest.files.some((f) => f.path.endsWith('.webp'))).toBe(true);
+    expect(manifest.files.some((f) => f.path.endsWith('.vtf'))).toBe(false);
+    for (const f of manifest.files.filter((entry) => entry.path.startsWith('/assets/local/materials/models/'))) {
+      const data = readFileSync(urlToGenerated(repoRoot, f.path));
+      if (f.path.endsWith('.webp')) {
+        expect(data.toString('latin1', 0, 4), f.path).toBe('RIFF');
+        expect(data.toString('latin1', 8, 12), f.path).toBe('WEBP');
+        expect(f.size, f.path).toBeLessThan(1024 * 1024);
+        const meta = await sharp(data).metadata();
+        expect(Math.max(meta.width ?? 0, meta.height ?? 0), f.path).toBeLessThanOrEqual(1024);
+      } else {
+        expect(f.path.endsWith('.vmt'), f.path).toBe(true);
+      }
+    }
+  });
+
+  it('throws naming the missing knife model when a knife viewmodel is absent', async () => {
     const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));
     const bad = structuredClone(result.weapons);
     const missing = '/assets/local/models/weapons/v_knife_does_not_exist';
     bad.weapons = {};
     bad.knives = [{ ...bad.knives[0]!, model: { view: missing } }];
-    expect(() => runModelStage(vpk, join(tmpdir(), 'webstrike-knife-missing'), bad, [])).toThrow(
+    await expect(runModelStage(vpk, join(tmpdir(), 'webstrike-knife-missing'), bad, [])).rejects.toThrow(
       /models\/weapons\/v_knife_does_not_exist\.mdl/,
     );
   });

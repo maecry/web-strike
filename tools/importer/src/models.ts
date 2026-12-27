@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import type { GameData } from './items';
 import { fileRecord, type FileRecord } from './manifest';
 import { ARMS, type ArmsId } from './roster';
+import { encodeVtfWebp } from './texture';
 import type { VPK } from './vpk';
 
 /** Reference operator models, mapped to original Web-Strike teams inside the importer only. */
@@ -13,6 +14,7 @@ export const OPERATOR_MODELS = {
 
 const MODEL_URL_PREFIX = '/assets/local/models/';
 const MODEL_ASSETS_PREFIX = '/assets/';
+const MODEL_TEXTURE_MAX_SIZE = 1024;
 const MDL_VERSION = 49;
 
 function normalizeVpkPath(path: string): string {
@@ -103,18 +105,19 @@ function writeAsset(outDir: string, urlPath: string, data: Buffer): void {
 
 /**
  * Extracts a Source model bundle (`.mdl`, `.vvd`, `.dx90.vtx` plus every referenced `$basetexture`
- * material `.vmt` + `.vtf`) from the VPK into `outDir` (the `generated/assets` directory) and
- * appends the written files to `manifestFiles`, skipping paths already listed.
+ * material `.vmt` and a downscaled `.webp` of its `.vtf`) from the VPK into `outDir` (the
+ * `generated/assets` directory) and appends the written files to `manifestFiles`, skipping paths
+ * already listed.
  *
  * `modelBase` is a public URL base such as `/assets/local/models/weapons/v_rif_ak47`.
  */
-export function extractModelBundle(
+export async function extractModelBundle(
   vpk: VPK,
   outDir: string,
   modelBase: string,
   manifestFiles: FileRecord[],
   vpkBaseOverride?: string,
-): void {
+): Promise<void> {
   const vpkBase = vpkBaseOverride ?? modelUrlToVpkBase(modelBase);
   const mdlPath = `${vpkBase}.mdl`;
   const mdlEntry = vpk.find(mdlPath);
@@ -158,7 +161,9 @@ export function extractModelBundle(
             `Missing VPK entry "${vtfVpkPath}" required for material "${vmtVpkPath}" of model "${modelBase}"`,
           );
         }
-        pending.push({ urlPath: `/assets/local/materials/${baseTexture}`, data: vpk.read(vtfEntry) });
+        // Model albedo alpha is a phong mask, and the Phong material is opaque, so drop it.
+        const { data } = await encodeVtfWebp(vpk.read(vtfEntry), MODEL_TEXTURE_MAX_SIZE, { opaque: true });
+        pending.push({ urlPath: `/assets/local/materials/${baseTexture.replace(/\.vtf$/, '.webp')}`, data });
       }
       break;
     }
@@ -186,12 +191,12 @@ export interface ModelStageResult {
 }
 
 /** Extracts every weapon and knife viewmodel, both operator models and both arm models. */
-export function runModelStage(
+export async function runModelStage(
   vpk: VPK,
   outDir: string,
   weapons: GameData,
   manifestFiles: FileRecord[],
-): ModelStageResult {
+): Promise<ModelStageResult> {
   const operators: { raiders: string; wardens: string } = {
     raiders: `${MODEL_URL_PREFIX}${OPERATOR_MODELS.raiders.replace(/^models\//, '')}`,
     wardens: `${MODEL_URL_PREFIX}${OPERATOR_MODELS.wardens.replace(/^models\//, '')}`,
@@ -205,14 +210,14 @@ export function runModelStage(
   const added: FileRecord[] = [];
   for (const base of bases) {
     const before = manifestFiles.length;
-    extractModelBundle(vpk, outDir, base, manifestFiles);
+    await extractModelBundle(vpk, outDir, base, manifestFiles);
     added.push(...manifestFiles.slice(before));
   }
   const arms: { raiders: string; wardens: string } = { raiders: '', wardens: '' };
   for (const id of Object.keys(ARMS) as ArmsId[]) {
     const entry = ARMS[id];
     const before = manifestFiles.length;
-    extractModelBundle(vpk, outDir, entry.model.view, manifestFiles, entry.referenceModelBase);
+    await extractModelBundle(vpk, outDir, entry.model.view, manifestFiles, entry.referenceModelBase);
     added.push(...manifestFiles.slice(before));
     arms[entry.team] = entry.model.view;
   }

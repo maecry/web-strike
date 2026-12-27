@@ -1,0 +1,27 @@
+import sharp from 'sharp';
+import { decodeVTF } from './vtf';
+
+/** Decodes a VTF's largest mip and encodes it as WebP, downscaling to fit maxSize x maxSize. */
+export async function encodeVtfWebp(
+  vtf: Buffer,
+  maxSize: number,
+  options: { opaque?: boolean } = {},
+): Promise<{ data: Buffer; width: number; height: number }> {
+  const { width, height, rgba } = decodeVTF(vtf);
+  const opaque = options.opaque ?? !hasTransparency(rgba);
+  let pipeline = sharp(rgba, { raw: { width, height, channels: 4 } }).resize(maxSize, maxSize, {
+    fit: 'inside',
+    withoutEnlargement: true,
+  });
+  if (opaque) pipeline = pipeline.removeAlpha();
+  const { data, info } = await pipeline.webp({ quality: 82 }).toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
+
+/** True when any pixel has alpha below 255; all-opaque textures skip WebP's alpha channel. */
+function hasTransparency(rgba: Uint8Array): boolean {
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] !== 255) return true;
+  }
+  return false;
+}

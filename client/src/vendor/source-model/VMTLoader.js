@@ -1,12 +1,14 @@
 // Vendored from gkjohnson/source-engine-model-loader (MIT, see LICENSE), adapted for current Three.js:
-// loads $basetexture as an sRGB map (model albedo) and resolves only after the VTF has decoded.
+// loads the importer's WebP into $basetexture as an sRGB map (model albedo) and resolves only
+// once the image has decoded.
 import {
 	DefaultLoadingManager,
 	DoubleSide,
 	FileLoader,
 	MeshPhongMaterial,
+	SRGBColorSpace,
+	TextureLoader,
 } from 'three';
-import { VTFLoader } from './VTFLoader.js';
 
 const VMTLoader = function ( manager ) {
 
@@ -59,18 +61,22 @@ VMTLoader.prototype = {
 		baseTexture = baseTexture.replace( /\\/g, '/' ).toLowerCase();
 		if ( baseTexture.startsWith( 'materials/' ) ) baseTexture = baseTexture.slice( 'materials/'.length );
 		if ( ! baseTexture.endsWith( '.vtf' ) ) baseTexture += '.vtf';
+		// The importer emits downscaled WebP textures under the same base path as the source VTF.
+		baseTexture = baseTexture.replace( /\.vtf$/, '.webp' );
 
 		const lowerUrl = url.toLowerCase();
 		const materialsIndex = lowerUrl.lastIndexOf( '/materials/' );
 		const basePath = materialsIndex === -1
 			? '/assets/local/materials/'
 			: url.slice( 0, materialsIndex + '/materials/'.length );
-		const vtfUrl = `${ basePath }${ baseTexture }`;
+		const textureUrl = `${ basePath }${ baseTexture }`;
 
 		return new Promise( ( resolve, reject ) => {
 
-			new VTFLoader( this.manager ).load( vtfUrl, texture => {
+			new TextureLoader( this.manager ).load( textureUrl, texture => {
 
+				texture.colorSpace = SRGBColorSpace;
+				texture.flipY = false;
 				const material = new MeshPhongMaterial( {
 					map: texture,
 					color: 0xffffff,

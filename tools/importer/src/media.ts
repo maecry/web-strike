@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import sharp from 'sharp';
 import { buildGameData, loadTuning, SOUND_NAMES, type GameData, type Tuning } from './items';
 import {
@@ -15,8 +15,10 @@ import {
 } from './manifest';
 import { GEAR_IDS, GRENADE_IDS, ROSTER, WEAPON_IDS } from './roster';
 import { runModelStage } from './models';
+import { encodeVtfWebp } from './texture';
 import { openVPK, type VPK } from './vpk';
-import { decodeVTF } from './vtf';
+
+export { encodeVtfWebp } from './texture';
 
 export interface CategoryTotals {
   count: number;
@@ -85,20 +87,24 @@ export function resolveBaseTexturePath(vmtText: string, vmtPath: string): string
   return `materials/${base}`;
 }
 
-/** Decodes a VTF's largest mip and encodes it as WebP, downscaling to fit maxSize x maxSize. */
-export async function encodeVtfWebp(
-  vtf: Buffer,
-  maxSize: number,
-  options: { opaque?: boolean } = {},
-): Promise<{ data: Buffer; width: number; height: number }> {
-  const { width, height, rgba } = decodeVTF(vtf);
-  let pipeline = sharp(rgba, { raw: { width, height, channels: 4 } }).resize(maxSize, maxSize, {
-    fit: 'inside',
-    withoutEnlargement: true,
-  });
-  if (options.opaque) pipeline = pipeline.removeAlpha();
-  const { data, info } = await pipeline.webp({ quality: WEBP_QUALITY }).toBuffer({ resolveWithObject: true });
-  return { data, width: info.width, height: info.height };
+/** Removes files under generated/assets that the manifest no longer lists (e.g. old raw VTFs). */
+function pruneStaleAssets(assetsRoot: string, manifest: Manifest): void {
+  const keep = new Set(manifest.files.map((file) => file.path));
+  keep.add('/assets/manifest.json');
+  keep.add('/assets/.keep');
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+        if (readdirSync(abs).length === 0) rmdirSync(abs);
+      } else {
+        const urlPath = `/assets/${relative(assetsRoot, abs).split(sep).join('/')}`;
+        if (!keep.has(urlPath)) unlinkSync(abs);
+      }
+    }
+  };
+  walk(assetsRoot);
 }
 
 // Original Web-Strike sprites (MIT); the radar glyph is a simple sun-under-an-arch mark, not map art.
@@ -356,7 +362,7 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(join(dataDir, 'weapons.json'), `${JSON.stringify(weapons, null, 2)}\n`);
 
-  const modelStage = runModelStage(vpk, assetsRoot, weapons, files);
+  const modelStage = await runModelStage(vpk, assetsRoot, weapons, files);
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   categoryTotals.models.count = modelStage.files.length;
   categoryTotals.models.bytes = modelStage.files.reduce((sum, file) => sum + file.size, 0);
@@ -372,6 +378,7 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
   };
   mkdirSync(assetsRoot, { recursive: true });
   writeFileSync(join(assetsRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  pruneStaleAssets(assetsRoot, manifest);
 
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   const warnings: string[] = [];
