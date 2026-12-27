@@ -97,25 +97,27 @@ type Loadout struct {
 	Grenades  map[string]int
 }
 
-// Player is the authoritative per-player state. Task 8 adds weapon runtimes.
+// Player is the authoritative per-player state.
 type Player struct {
-	ID         PlayerID
-	Name       string
-	Team       Team
-	Slot       int
-	Connected  bool
-	Ready      bool
-	Host       bool
-	Alive      bool
-	Move       MoveState
-	Yaw        float64
-	Pitch      float64
-	Health     int
-	Armor      int
-	Helmet     bool
-	Money      int
-	Loadout    Loadout
-	ActiveSlot uint8
+	ID          PlayerID
+	Name        string
+	Team        Team
+	Slot        int
+	Connected   bool
+	Ready       bool
+	Host        bool
+	Alive       bool
+	Move        MoveState
+	Yaw         float64
+	Pitch       float64
+	Health      int
+	Armor       int
+	Helmet      bool
+	Money       int
+	Loadout     Loadout
+	ActiveSlot  uint8
+	Weapons     map[string]*WeaponInstance
+	prevButtons uint32
 }
 
 type EventType uint8
@@ -154,13 +156,17 @@ const (
 	EvBuy
 	EvSell
 	EvPickup
+	EvDrop
 )
 
-// Event flags.
+// Event flags. Bit 0 = headshot (FlagHeadshot); bits 1 and 2 are FlagSilenced
+// and FlagUnderhand in combat.go.
 const FlagHeadshot uint8 = 1 << 0
 
 // Event is one discrete simulation event. Value carries the team for
-// round/match events, the money amount for buy/sell/kill, and damage for hits.
+// round/match events, the money amount for buy/sell/kill, damage for hits,
+// zoom level for EvZoom and 1/0 for the burst toggle on EvSwitch. Dir is the
+// aim direction of EvShot; Group is the body region of a player hit.
 type Event struct {
 	Type   EventType
 	Actor  PlayerID
@@ -170,6 +176,8 @@ type Event struct {
 	Weapon string
 	Value  int32
 	Flags  uint8
+	Dir    Vec3
+	Group  HitGroup
 }
 
 var (
@@ -249,6 +257,8 @@ type Sim struct {
 	Bomb         BombInfo
 	bombPlanted  bool // Charge was planted during the current round
 	pending      []Event
+	Drops        []DroppedWeapon
+	history      [HistoryTicks]historyFrame
 }
 
 func NewSim(w *World, data *GameData, cfg MatchConfig) *Sim {
@@ -377,6 +387,7 @@ func (s *Sim) giveDefaultLoadout(p *Player) {
 		HasBlade:  true,
 		Grenades:  map[string]int{},
 	}
+	s.rebuildWeapons(p)
 }
 
 func (s *Sim) placeAtSpawn(p *Player) {
@@ -404,6 +415,7 @@ func (s *Sim) resetPlayerFull(p *Player) {
 	p.Money = s.data.Economy.StartMoney
 	p.ActiveSlot = SlotSecondary
 	p.Pitch = 0
+	p.prevButtons = 0
 	s.placeAtSpawn(p)
 }
 
@@ -611,6 +623,7 @@ func (s *Sim) Step(inputs map[PlayerID]Input) []Event {
 			s.returnToLobby()
 		}
 	}
+	s.RecordHistory(s.tick)
 	return evs
 }
 
@@ -642,7 +655,9 @@ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
 			s.Bomb.Pos = Vec3{}
 			p.Loadout.HasBomb = true
 			evs = append(evs, Event{Type: EvBombPickup, Actor: p.ID, Pos: pos})
+			evs = append(evs, s.stepWeapon(p, in)...)
 			evs = append(evs, s.movePlayer(p, in)...)
+			p.prevButtons = in.Buttons
 			continue
 		}
 
@@ -711,9 +726,12 @@ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
 		}
 
 		if locked || defusing {
+			p.prevButtons = in.Buttons
 			continue
 		}
+		evs = append(evs, s.stepWeapon(p, in)...)
 		evs = append(evs, s.movePlayer(p, in)...)
+		p.prevButtons = in.Buttons
 	}
 
 	// Planted Charge countdown and explosion.
@@ -737,19 +755,29 @@ func (s *Sim) stepLive(inputs map[PlayerID]Input) []Event {
 }
 
 func (s *Sim) weaponMaxSpeed(p *Player) float64 {
+	var def *WeaponDef
 	switch p.ActiveSlot {
 	case SlotPrimary:
-		if w, ok := s.data.Weapons[p.Loadout.Primary]; ok {
-			return w.MaxSpeed
+		if d, ok := s.data.Weapons[p.Loadout.Primary]; ok {
+			def = &d
 		}
 	case SlotSecondary:
-		if w, ok := s.data.Weapons[p.Loadout.Secondary]; ok {
-			return w.MaxSpeed
+		if d, ok := s.data.Weapons[p.Loadout.Secondary]; ok {
+			def = &d
 		}
 	case SlotBlade:
-		return s.data.Weapons["blade"].MaxSpeed
+		if d, ok := s.data.Weapons["blade"]; ok {
+			def = &d
+		}
 	}
-	return RunSpeed
+	if def == nil {
+		return RunSpeed
+	}
+	speed := def.MaxSpeed
+	if w := s.ActiveWeapon(p); w != nil && w.Scoped {
+		speed *= ScopedSpeedFactor
+	}
+	return speed
 }
 
 func (s *Sim) movePlayer(p *Player, in Input) []Event {
@@ -826,6 +854,7 @@ func (s *Sim) ApplyDamage(target *Player, healthDmg, armorDmg int, attacker Play
 		Type: EvKill, Actor: attacker, Target: target.ID, Pos: target.Move.Pos,
 		Weapon: weapon, Value: int32(reward), Flags: flags,
 	})
+	evs = append(evs, s.dropPrimaryOnDeath(target)...)
 	evs = append(evs, s.checkElimination()...)
 	return evs
 }

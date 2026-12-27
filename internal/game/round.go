@@ -10,6 +10,7 @@ func (s *Sim) startMatch() []Event {
 	s.bombPlanted = false
 	s.exploding = false
 	s.Bomb = BombInfo{}
+	s.Drops = nil
 	for _, id := range s.sortedIDs() {
 		p := s.players[id]
 		s.resetPlayerFull(p)
@@ -75,28 +76,36 @@ func (s *Sim) startNextRound() []Event {
 }
 
 // resetRound respawns everyone at their team spawn. Survivors keep their
-// weapons, remaining armor, grenades, kit and Charge; dead players fall back
-// to the default pistol and blade. Ammo refill belongs to Task 8.
+// weapons, remaining armor, grenades, kit and Charge with full magazines and
+// reserve; dead players fall back to the default pistol and blade. Ammo refill
+// rebuilds every kept weapon runtime full.
 func (s *Sim) resetRound() {
 	s.Bomb = BombInfo{}
 	s.bombPlanted = false
 	s.roundWinner = 0
 	s.exploding = false
+	s.Drops = nil
 	for _, id := range s.sortedIDs() {
 		p := s.players[id]
 		if !p.Alive {
-			s.giveDefaultLoadout(p)
+			s.giveDefaultLoadout(p) // rebuilds fresh default weapons
 			p.Armor = 0
 			p.Helmet = false
+		} else {
+			s.rebuildWeapons(p) // survivors keep loadout, full mag/reserve
 		}
 		p.Alive = true
 		p.Health = 100
 		s.placeAtSpawn(p)
 		p.Pitch = 0
-		if p.Loadout.Primary != "" {
+		p.prevButtons = 0
+		switch {
+		case p.Loadout.Primary != "":
 			p.ActiveSlot = SlotPrimary
-		} else {
+		case p.Loadout.Secondary != "":
 			p.ActiveSlot = SlotSecondary
+		default:
+			p.ActiveSlot = SlotBlade
 		}
 	}
 	s.assignCharge()
@@ -151,6 +160,7 @@ func (s *Sim) halftimeReset() {
 	s.bombPlanted = false
 	s.roundWinner = 0
 	s.exploding = false
+	s.Drops = nil
 	for _, id := range s.sortedIDs() {
 		s.resetPlayerFull(s.players[id])
 	}
@@ -170,6 +180,7 @@ func (s *Sim) returnToLobby() {
 	s.exploding = false
 	s.Bomb = BombInfo{}
 	s.bombPlanted = false
+	s.Drops = nil
 	s.reindexTeams()
 	for _, id := range s.sortedIDs() {
 		p := s.players[id]

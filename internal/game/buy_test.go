@@ -322,6 +322,20 @@ func TestLoadoutPersistenceWithinHalf(t *testing.T) {
 	}
 
 	advanceTo(t, s, PhaseLive, 100000)
+	// Fire a few rounds so the round reset must refill magazines.
+	shootUp := func(p *Player, ticks int) {
+		for i := 0; i < ticks; i++ {
+			s.Step(map[PlayerID]Input{p.ID: {Yaw: float32(p.Yaw), Pitch: 89, Buttons: BtnFire}})
+		}
+	}
+	shootUp(raiderA, 15) // marauder cycle 0.1 s: shots at 0, 7, 14 ticks -> 3 shots
+	shootUp(wardenB, 8)  // sentinel cycle 0.09 s: shots at 0, 6 ticks -> 2 shots
+	if am := s.ActiveWeapon(raiderA); am == nil || am.ID != "marauder" || am.Ammo != 27 {
+		t.Fatalf("raiderA marauder after firing = %+v, want 27 ammo", am)
+	}
+	if am := s.ActiveWeapon(wardenB); am == nil || am.ID != "sentinel" || am.Ammo != 28 {
+		t.Fatalf("wardenB sentinel after firing = %+v, want 28 ammo", am)
+	}
 	// raiderB and wardenA (no purchases) die.
 	killPlayer(t, s, r[1], w[1])
 	killPlayer(t, s, w[0], r[0])
@@ -394,5 +408,30 @@ func TestLoadoutPersistenceWithinHalf(t *testing.T) {
 	if wardenA.Money != 800+3250 {
 		t.Errorf("dead wardenA money = %d, want %d", wardenA.Money, 800+3250)
 	}
-	// shortcut: full-ammo-refill assertion lands in Task 8 with WeaponInstance.
+	// Survivors get full magazines/reserve for their kept weapons at round reset.
+	if am := s.ActiveWeapon(raiderA); am == nil || am.ID != "marauder" || am.Ammo != 30 || am.Reserve != 90 {
+		t.Errorf("raiderA ammo not refilled: %+v, want marauder 30/90", am)
+	}
+	if am := s.ActiveWeapon(wardenB); am == nil || am.ID != "sentinel" || am.Ammo != 30 || am.Reserve != 90 {
+		t.Errorf("wardenB ammo not refilled: %+v, want sentinel 30/90", am)
+	}
+	// Dead players lose all weapons except a fresh default pistol and blade.
+	for _, tc := range []struct {
+		p      *Player
+		pistol string
+	}{
+		{raiderB, "sparrow"},
+		{wardenA, "hush"},
+	} {
+		pd := s.Data().Weapons[tc.pistol]
+		if len(tc.p.Weapons) != 2 {
+			t.Errorf("dead player %d weapons = %d entries, want pistol+blade only", tc.p.ID, len(tc.p.Weapons))
+		}
+		if _, ok := tc.p.Weapons["blade"]; !ok {
+			t.Errorf("dead player %d missing blade", tc.p.ID)
+		}
+		if am := s.ActiveWeapon(tc.p); am == nil || am.ID != tc.pistol || am.Ammo != pd.MagSize || am.Reserve != pd.ReserveMax {
+			t.Errorf("dead player %d weapon = %+v, want fresh %s %d/%d", tc.p.ID, am, tc.pistol, pd.MagSize, pd.ReserveMax)
+		}
+	}
 }

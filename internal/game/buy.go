@@ -140,9 +140,14 @@ func (s *Sim) Buy(id PlayerID, item string) error {
 		case "primary":
 			p.Loadout.Primary = item
 			p.ActiveSlot = SlotPrimary
+			s.installWeapon(p, item, SlotPrimary)
 		case "secondary":
+			if old := p.Loadout.Secondary; old != "" && old != item {
+				delete(p.Weapons, old)
+			}
 			p.Loadout.Secondary = item
 			p.ActiveSlot = SlotSecondary
+			s.installWeapon(p, item, SlotSecondary)
 		}
 	case kindGear:
 		switch item {
@@ -184,11 +189,17 @@ func (s *Sim) Sell(id PlayerID, item string) error {
 		switch {
 		case it.slot == "primary" && p.Loadout.Primary == item:
 			p.Loadout.Primary = ""
+			delete(p.Weapons, item)
 			if p.ActiveSlot == SlotPrimary {
 				p.ActiveSlot = SlotSecondary
 			}
+			if p.Loadout.Secondary != "" {
+				s.ensureWeapon(p, p.Loadout.Secondary, SlotSecondary)
+			}
 		case it.slot == "secondary" && p.Loadout.Secondary == item && item != defaultPistol(p.Team):
+			delete(p.Weapons, item)
 			p.Loadout.Secondary = defaultPistol(p.Team)
+			s.installWeapon(p, p.Loadout.Secondary, SlotSecondary)
 		default:
 			return ErrNotOwned
 		}
