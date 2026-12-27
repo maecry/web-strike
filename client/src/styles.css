@@ -907,6 +907,19 @@ kbd {
   opacity: 0;
 }
 
+/* Local player inside a smoke cloud: dense gray DOM fog above canvas, below HUD. */
+.smoke-fog {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, rgba(212, 212, 208, 0.8) 0%, rgba(192, 192, 188, 0.88) 55%, rgba(160, 160, 156, 0.95) 100%);
+}
+
+.smoke-fog[hidden] {
+  display: none;
+}
+
 /* ---- crosshair + scope ---- */
 
 .crosshair {

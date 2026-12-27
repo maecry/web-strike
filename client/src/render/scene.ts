@@ -37,6 +37,8 @@ export interface WeaponData {
   cycleTime?: number;
   model?: { view?: string; world?: string; icon?: string };
   zoom?: WeaponZoom[];
+  silencer?: boolean;
+  sounds?: Record<string, string>;
 }
 
 export interface ItemData {
@@ -179,9 +181,19 @@ export class SceneView {
     this.remote.setNames(names);
   }
 
-  syncPlayers(snapshot: Snapshot, localId: number, nowMs: number): void {
+  syncPlayers(snapshot: Snapshot, localId: number, nowMs: number, hidden?: (p: PlayerState) => boolean): void {
     if (this.disposed) return;
-    this.remote.sync(snapshot, localId, nowMs);
+    this.remote.sync(snapshot, localId, nowMs, hidden);
+  }
+
+  /** Underlying Three.js scene (Effects attaches pooled visuals to it). */
+  get renderScene(): THREE.Scene {
+    return this.scene;
+  }
+
+  /** Active render camera (Effects reads its position for smoke fog and banking). */
+  get viewCamera(): THREE.PerspectiveCamera {
+    return this.camera;
   }
 
   remotePlayerCount(): number {
@@ -242,9 +254,19 @@ export class SceneView {
   }
 
   /** Renders one frame; localPos is the camera eye position (feet + eyeHeight). */
-  renderFrame(localPos: Vec3, yawDeg: number, pitchDeg: number, zoomFov: number | null): void {
+  renderFrame(
+    localPos: Vec3,
+    yawDeg: number,
+    pitchDeg: number,
+    zoomFov: number | null,
+    viewOffset?: { x: number; y: number; z: number } | null,
+  ): void {
     if (this.disposed || document.hidden) return;
-    this.camera.position.set(localPos.x, localPos.y, localPos.z);
+    this.camera.position.set(
+      localPos.x + (viewOffset?.x ?? 0),
+      localPos.y + (viewOffset?.y ?? 0),
+      localPos.z + (viewOffset?.z ?? 0),
+    );
     this.camera.rotation.set(pitchDeg * DEG, yawDeg * DEG, 0);
     const fov = zoomFov !== null && zoomFov > 0 ? zoomFov : verticalFovFor(this.camera.aspect);
     if (fov !== this.lastFov) {

@@ -239,7 +239,23 @@ func TestWallPenetration(t *testing.T) {
 		if ev, _ := findEvent(evs, EvShot); ev.Target != 0 {
 			t.Errorf("EvShot target = %d, want 0", ev.Target)
 		}
+		if ev, ok := findEvent(evs, EvImpact); !ok || ev.Flags != 1 {
+			t.Errorf("EvImpact = %+v (ok=%v), want metal surface flag 1", ev, ok)
+		}
 	})
+}
+
+func TestImpactSurfaceFlags(t *testing.T) {
+	cases := map[string]uint8{
+		"metal": 1, "shutter": 1,
+		"wood_door": 2, "wood_crate": 2, "awning": 2,
+		"concrete": 0, "plaster_wall": 0, "": 0,
+	}
+	for mat, want := range cases {
+		if got := impactSurface(mat); got != want {
+			t.Errorf("impactSurface(%q) = %d, want %d", mat, got, want)
+		}
+	}
 }
 
 func TestWeaponSwitchDropPickup(t *testing.T) {

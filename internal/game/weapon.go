@@ -552,7 +552,7 @@ func (s *Sim) fireShot(p *Player, in Input, def *WeaponDef, w *WeaponInstance) [
 	res := s.traceHitscan(p, def, origin, dir, maxDist, in.Tick, hasView)
 
 	for _, im := range res.Impacts {
-		evs = append(evs, Event{Type: EvImpact, Actor: p.ID, Pos: im.Point, Pos2: im.Normal, Weapon: w.ID})
+		evs = append(evs, Event{Type: EvImpact, Actor: p.ID, Pos: im.Point, Pos2: im.Normal, Weapon: w.ID, Flags: im.Surface})
 	}
 
 	var flags uint8

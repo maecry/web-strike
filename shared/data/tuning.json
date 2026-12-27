@@ -392,5 +392,23 @@
     "shutter": "materials/metal/hr_metal/hr_metal_shutters_02.vmt",
     "dark_stone": "materials/cobblestone/hr_c/inferno/cobblestone_b.vmt",
     "awning": "materials/models/props/de_dust/hr_dust/dust_awnings/dust_awning_fabric_01.vmt"
+  },
+  "sfx": {
+    "impact_concrete": "sound/physics/concrete/concrete_impact_bullet1.wav",
+    "impact_metal": "sound/physics/metal/bullet_metal_solid_01.wav",
+    "impact_wood": "sound/physics/wood/wood_solid_impact_bullet1.wav",
+    "impact_flesh": "sound/physics/body/body_medium_impact_hard1.wav",
+    "footstep": "sound/player/footsteps/sand1.wav",
+    "charge_beep": "sound/weapons/c4/c4_beep1.wav",
+    "bounce": "sound/weapons/hegrenade/he_bounce-1.wav",
+    "explosion": "sound/weapons/c4/c4_explode1.wav",
+    "flash_pop": "sound/weapons/flashbang/flashbang_explode1.wav",
+    "fire_loop": "sound/weapons/molotov/fire_loop_1.wav",
+    "round_start": "sound/ui/panorama/game_ready_01.wav",
+    "round_win": "sound/ui/panorama/round_report_round_won_01.wav",
+    "round_lose": "sound/ui/panorama/round_report_round_lost_01.wav",
+    "buy": "sound/ui/panorama/radial_menu_buy_01.wav",
+    "click": "sound/ui/buttonclick.wav",
+    "empty": "sound/weapons/clipempty_pistol.wav"
   }
 }

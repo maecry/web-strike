@@ -21,6 +21,27 @@ export const PARTICLE_KEYS = ['smoke', 'muzzle', 'flash', 'fire', 'spark', 'expl
 
 export type ParticleKey = (typeof PARTICLE_KEYS)[number];
 
+export const SFX_KEYS = [
+  'impact_concrete',
+  'impact_metal',
+  'impact_wood',
+  'impact_flesh',
+  'footstep',
+  'charge_beep',
+  'bounce',
+  'explosion',
+  'flash_pop',
+  'fire_loop',
+  'round_start',
+  'round_win',
+  'round_lose',
+  'buy',
+  'click',
+  'empty',
+] as const;
+
+export type SfxKey = (typeof SFX_KEYS)[number];
+
 export interface FileRecord {
   /** Public URL path under `/assets/` (e.g. `/assets/local/icons/marauder.webp`). */
   path: string;
@@ -34,6 +55,7 @@ export interface Manifest {
   /** Operator model base URLs; filled by the model stage (Task 6). */
   operators: { raiders: string; wardens: string };
   particles: Record<ParticleKey, string>;
+  sfx: Record<SfxKey, string>;
   radar: { iconUrl: string };
   files: FileRecord[];
 }

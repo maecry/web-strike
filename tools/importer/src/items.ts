@@ -72,6 +72,8 @@ export interface Tuning {
   grenades: Record<string, GrenadeTuning>;
   /** Map material key -> reference VMT path (consumed by the Task 5 media stage). */
   mapMaterials?: Record<string, string>;
+  /** SFX key -> reference WAV path in the VPK (consumed by the Task 16 media stage). */
+  sfx?: Record<string, string>;
 }
 
 export interface Inaccuracy {

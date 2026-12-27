@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { loadSourceModel } from '../modelLoader';
-import { PLAYER_FLAG_ALIVE, type Snapshot, type Team } from '../net/protocol';
+import { PLAYER_FLAG_ALIVE, type PlayerState, type Snapshot, type Team } from '../net/protocol';
 import type { Manifest } from './mapMesh';
 
 const MAX_SAMPLES = 12;
@@ -126,9 +126,10 @@ export class RemotePlayers {
     };
   }
 
-  sync(snapshot: Snapshot, localId: number, nowMs: number): void {
+  sync(snapshot: Snapshot, localId: number, nowMs: number, hidden?: (p: PlayerState) => boolean): void {
     const local = snapshot.players.find((p) => p.id === localId);
     if (local) this.localTeam = local.team;
+    const localTeam = local?.team ?? this.localTeam;
     const seen = new Set<number>();
     for (const p of snapshot.players) {
       if (p.id === localId) continue;
@@ -139,8 +140,9 @@ export class RemotePlayers {
       this.ensureLabel(tr);
       this.pushSample(tr, nowMs, p.pos.x, p.pos.y, p.pos.z, p.yaw, p.pitch);
       const alive = (p.flags & PLAYER_FLAG_ALIVE) !== 0;
-      // Task 16: also hide enemies when the local eye -> enemy chest segment is blocked by active smoke.
-      tr.root.visible = alive;
+      // Enemies hidden when the local eye -> enemy chest segment is blocked by smoke.
+      const smokeHidden = hidden !== undefined && p.team !== localTeam && hidden(p);
+      tr.root.visible = alive && !smokeHidden;
     }
     for (const [id, tr] of this.tracked) {
       if (seen.has(id)) continue;

@@ -401,11 +401,14 @@ export class ViewModel {
   }
 
   private viewUrl(id: string): string {
+    // Weapons (including selected knife models) first; grenades only have
+    // world models (w_eq_*), which the importer does not extract as
+    // viewmodels; return '' so selecting a grenade detaches cleanly instead
+    // of requesting missing assets.
     const knife = this.weapons.knives?.find((k) => k.id === id);
     const view =
       this.weapons.weapons?.[id]?.model?.view ??
       knife?.model?.view ??
-      this.weapons.grenades?.[id]?.model ??
       '';
     return typeof view === 'string' ? view : '';
   }

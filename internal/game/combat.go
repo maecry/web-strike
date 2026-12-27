@@ -69,8 +69,22 @@ func scaleDamageForLayers(healthDmg, armorDmg, layers int) (int, int) {
 }
 
 type impactInfo struct {
-	Point  Vec3
-	Normal Vec3
+	Point   Vec3
+	Normal  Vec3
+	Surface uint8 // Event flag surface class: 0 concrete/other, 1 metal, 2 wood
+}
+
+// Impact surface classes carried in EvImpact flags bits 0-1 (client mirrors
+// these in render/effects.ts and audio/audio.ts headers).
+func impactSurface(material string) uint8 {
+	switch material {
+	case "metal", "shutter":
+		return 1
+	case "wood_door", "wood_crate", "awning":
+		return 2
+	default:
+		return 0
+	}
 }
 
 type shotResult struct {
@@ -136,7 +150,7 @@ func (s *Sim) traceHitscan(shooter *Player, def *WeaponDef, origin, dir Vec3, ma
 			if found && targetT <= hitDist+1e-6 {
 				break // the enemy hull is in front of this wall
 			}
-			res.Impacts = append(res.Impacts, impactInfo{Point: hit.Point, Normal: hit.Normal})
+			res.Impacts = append(res.Impacts, impactInfo{Point: hit.Point, Normal: hit.Normal, Surface: impactSurface(hit.Material)})
 			if !hit.Penetrable || layers >= maxLayers {
 				blocked = true
 				blockedPoint = hit.Point

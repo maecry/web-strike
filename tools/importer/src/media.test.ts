@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -12,7 +12,7 @@ import {
   runImport,
   type ImportResult,
 } from './media';
-import { MAP_MATERIAL_KEYS, PARTICLE_KEYS } from './manifest';
+import { MAP_MATERIAL_KEYS, PARTICLE_KEYS, SFX_KEYS } from './manifest';
 import { ROSTER, WEAPON_IDS } from './roster';
 import { loadTuning } from './items';
 import { openVPK, type VPK } from './vpk';
@@ -139,11 +139,12 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
   it('writes a manifest with the exact required shape and verifiable file hashes', () => {
     const manifest = result.manifest;
     expect(Object.keys(manifest).sort()).toEqual(
-      ['version', 'materials', 'operators', 'particles', 'radar', 'files'].sort(),
+      ['version', 'materials', 'operators', 'particles', 'sfx', 'radar', 'files'].sort(),
     );
     expect(manifest.version).toBe(1);
     expect(Object.keys(manifest.materials).sort()).toEqual([...MAP_MATERIAL_KEYS].sort());
     expect(Object.keys(manifest.particles).sort()).toEqual([...PARTICLE_KEYS].sort());
+    expect(Object.keys(manifest.sfx).sort()).toEqual([...SFX_KEYS].sort());
     expect(Object.keys(manifest.operators).sort()).toEqual(['raiders', 'wardens']);
     expect(typeof manifest.radar.iconUrl).toBe('string');
     expect(manifest.files.length).toBeGreaterThan(80);
@@ -277,6 +278,39 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
     expect(radar.width ?? 0).toBeLessThanOrEqual(256);
     expect(radar.height ?? 0).toBeLessThanOrEqual(256);
     expect(radar.hasAlpha).toBe(true);
+  });
+
+  it('extracts all 16 reference SFX WAVs as non-empty files linked in manifest.sfx and manifest.files', () => {
+    const manifest = result.manifest;
+    expect(Object.keys(manifest.sfx).sort()).toEqual([...SFX_KEYS].sort());
+    const filePaths = new Set(manifest.files.map((f) => f.path));
+    for (const key of SFX_KEYS) {
+      const url = manifest.sfx[key];
+      expect(url, key).toBe(`/assets/local/sfx/${key}.wav`);
+      expect(filePaths.has(url), `${key} in manifest.files`).toBe(true);
+      const abs = urlToGenerated(repoRoot, url);
+      expect(existsSync(abs), abs).toBe(true);
+      const data = readFileSync(abs);
+      expect(data.length, `${key} non-empty`).toBeGreaterThan(1024);
+      expect(data.toString('latin1', 0, 4), key).toBe('RIFF');
+      expect(data.toString('latin1', 8, 12), key).toBe('WAVE');
+    }
+  });
+
+  it('fails runImport naming the key when a required SFX entry is missing from tuning.sfx', async () => {
+    const badRoot = mkdtempSync(join(tmpdir(), 'webstrike-badsfx-'));
+    try {
+      mkdirSync(join(badRoot, 'shared', 'data'), { recursive: true });
+      for (const key of ['impact_wood', 'charge_beep'] as const) {
+        const badTuning = JSON.parse(readFileSync(TUNING_PATH, 'utf8'));
+        if (key === 'impact_wood') delete badTuning.sfx.impact_wood;
+        else badTuning.sfx.charge_beep = '   ';
+        writeFileSync(join(badRoot, 'shared', 'data', 'tuning.json'), JSON.stringify(badTuning));
+        await expect(runImport(sourceDir ?? '', badRoot)).rejects.toThrow(new RegExp(`sfx.*${key}`));
+      }
+    } finally {
+      rmSync(badRoot, { recursive: true, force: true });
+    }
   });
 
   it('is deterministic: a second run produces identical manifest and file hashes', async () => {
