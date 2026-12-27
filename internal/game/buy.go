@@ -38,11 +38,11 @@ func (s *Sim) lookupItem(id string) (itemDef, bool) {
 	return itemDef{}, false
 }
 
-// buyOpen reports whether the buy window is open: all of freeze/halftime and
-// the first BuyWindow seconds of the live round.
+// buyOpen reports whether the buy window is open: all of freeze and the
+// first BuyWindow seconds of the live round.
 func (s *Sim) buyOpen() bool {
 	switch s.phase {
-	case PhaseFreeze, PhaseHalftime:
+	case PhaseFreeze:
 		return true
 	case PhaseLive:
 		return s.phaseTicks < ticksFor(s.cfg.BuyWindow)
@@ -120,9 +120,6 @@ func (s *Sim) Buy(id PlayerID, item string) error {
 			return ErrNotAllowed
 		}
 	case kindGrenade:
-		if p.Loadout.Grenades == nil {
-			p.Loadout.Grenades = map[string]int{}
-		}
 		if item == "flashbang" && p.Loadout.Grenades["flashbang"] >= maxFlashbangs {
 			return ErrGrenadeLimit
 		}
@@ -134,6 +131,9 @@ func (s *Sim) Buy(id PlayerID, item string) error {
 		return ErrNotEnoughMoney
 	}
 	p.Money -= it.price
+	if it.kind == kindGrenade && p.Loadout.Grenades == nil {
+		p.Loadout.Grenades = map[string]int{}
+	}
 	switch it.kind {
 	case kindWeapon:
 		switch it.slot {
