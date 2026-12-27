@@ -509,6 +509,23 @@ func (s *Sim) AddPlayer(name string, team Team) PlayerID {
 	return id
 }
 
+// teamsPopulated reports whether both sides have at least one connected player.
+func (s *Sim) teamsPopulated() bool {
+	var raiders, wardens bool
+	for _, p := range s.players {
+		if !p.Connected {
+			continue
+		}
+		switch p.Team {
+		case TeamRaiders:
+			raiders = true
+		case TeamWardens:
+			wardens = true
+		}
+	}
+	return raiders && wardens
+}
+
 func (s *Sim) passHost(except PlayerID) {
 	for _, id := range s.sortedIDs() {
 		if id != except && s.players[id].Connected {
@@ -654,6 +671,12 @@ func (s *Sim) Step(inputs map[PlayerID]Input) []Event {
 			evs = append(evs, s.startMatch()...)
 		}
 	case PhaseFreeze:
+		// A team that emptied out pauses the match in freeze until both sides
+		// have at least one connected player again (design waiting-for-players).
+		if !s.teamsPopulated() {
+			s.phaseTicks = 0
+			break
+		}
 		s.phaseTicks++
 		if s.phaseTicks >= ticksFor(s.cfg.Freeze) {
 			s.phase = PhaseLive

@@ -128,7 +128,11 @@ func (s *Sim) AddJoiningPlayer(name string) PlayerID {
 	if id == 0 {
 		return 0
 	}
-	if s.phase != PhaseLobby {
+	if s.phase == PhaseFreeze {
+		// Joining during freeze spawns for the upcoming round; if this refills
+		// an empty Raider side it also picks up the Charge assignment.
+		s.assignCharge()
+	} else if s.phase != PhaseLobby {
 		p := s.players[id]
 		p.Alive = false
 		p.Health = 0
