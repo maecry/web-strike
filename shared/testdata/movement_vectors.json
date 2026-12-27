@@ -226,6 +226,59 @@
    }
   },
   {
+   "name": "walk_from_run",
+   "spawn": {
+    "x": 0,
+    "y": 0,
+    "z": 1000
+   },
+   "onGround": true,
+   "duckFrac": 0,
+   "yaw": 270,
+   "weaponSpeed": 260,
+   "ticks": 200,
+   "inputs": [
+    {
+     "from": 0,
+     "to": 64,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 0
+    },
+    {
+     "from": 64,
+     "to": 200,
+     "forward": 1,
+     "side": 0,
+     "yaw": 270,
+     "pitch": 0,
+     "buttons": 4
+    }
+   ],
+   "expect": {
+    "pos": {
+     "x": 513.0615585701976,
+     "y": 0,
+     "z": 1000
+    },
+    "vel": {
+     "x": 135.20000000000002,
+     "y": 0,
+     "z": 2.4835837086708284e-14
+    },
+    "onGround": true,
+    "duckFrac": 0,
+    "stamina": 0,
+    "events": {
+     "footstep": 2,
+     "jumped": 0,
+     "landed": 0
+    }
+   }
+  },
+  {
    "name": "crouch",
    "spawn": {
     "x": 0,
@@ -830,9 +883,9 @@
    ],
    "expect": {
     "pos": {
-     "x": 249.66713008543724,
+     "x": 249.72093088227257,
      "y": 0,
-     "z": 895.4605101196536
+     "z": 895.4530523618049
     },
     "vel": {
      "x": 0,

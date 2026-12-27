@@ -74,6 +74,18 @@ func TestRunWalkCrouchWeaponSpeeds(t *testing.T) {
 			}
 		})
 	}
+	t.Run("run_then_walk", func(t *testing.T) {
+		// 1 s run at 260, then 2.5 s holding BtnWalk must decelerate to 135.2.
+		st := MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
+		runTicks(w, &st, 260, 64, func(i int) Input { return testInput(i, yawEast, 1, 0, 0) })
+		if got := st.Vel.Len2D(); math.Abs(got-260) > 1 {
+			t.Fatalf("run speed = %.3f, want 260", got)
+		}
+		runTicks(w, &st, 260, 160, func(i int) Input { return testInput(i+64, yawEast, 1, 0, BtnWalk) })
+		if got := st.Vel.Len2D(); math.Abs(got-135.2) > 1 {
+			t.Errorf("speed after 2.5 s of walk from run = %.3f, want 135.2 +/- 1", got)
+		}
+	})
 }
 
 func TestCounterStrafeStopsFast(t *testing.T) {
@@ -211,6 +223,59 @@ func TestJumpApexAndAirStrafe(t *testing.T) {
 	}
 	if maxAirStrafe < 280 {
 		t.Errorf("air-strafe max speed = %.2f, want > 280 (speed gain over 260 run)", maxAirStrafe)
+	}
+}
+
+func TestPreventBunnyJumpingAndDuckJump(t *testing.T) {
+	_, w := flatCourse()
+	// PreventBunnyJumping: jumping above 1.1x run speed crops to 286 (Source
+	// BUNNYJUMP_MAX_SPEED_FACTOR * player->m_flMaxspeed), not 1.0x run speed.
+	capSpeed := RunSpeed * BunnyJumpMaxSpeedFactor
+	st := MoveState{Pos: Vec3{0, 0, 1000}, Vel: Vec3{capSpeed + 40, 0, 0}, OnGround: true}
+	StepMovement(w, &st, testInput(0, yawEast, 0, 0, BtnJump), 260, 0, TickDT)
+	got := st.Vel.Len2D()
+	// StartGravity has already subtracted 0.5*g*dt from vel.Y, and Source crops
+	// the full 3D velocity length, so horizontal speed lands a hair under 286.
+	if math.Abs(got-capSpeed) > 0.2 {
+		t.Errorf("bunny-jump crop = %.3f, want ~%.1f (1.1x run speed)", got, capSpeed)
+	}
+	if math.Abs(got-RunSpeed) < 10 {
+		t.Errorf("bunny-jump crop = %.3f looks like 1.0x run speed (%.0f), want 1.1x", got, RunSpeed)
+	}
+	if got > MaxSpeed {
+		t.Errorf("bunny-jump crop = %.3f exceeds MaxSpeed %.0f", got, MaxSpeed)
+	}
+	// Below the cap the crop must not change (boost) speed.
+	st = MoveState{Pos: Vec3{0, 0, 1000}, Vel: Vec3{RunSpeed + 10, 0, 0}, OnGround: true}
+	StepMovement(w, &st, testInput(0, yawEast, 0, 0, BtnJump), 260, 0, TickDT)
+	if got := st.Vel.Len2D(); math.Abs(got-(RunSpeed+10)) > 0.05 {
+		t.Errorf("jump below bunny cap changed speed to %.3f, want %.1f", got, RunSpeed+10)
+	}
+
+	// Duck-jump: Source allows jumping while in the unduck transition
+	// (CheckJumpButton has no duck-transition block).
+	st = MoveState{Pos: Vec3{0, 0, 1000}, OnGround: true}
+	tick := 0
+	for ; tick < 30; tick++ {
+		StepMovement(w, &st, testInput(tick, yawEast, 0, 0, BtnDuck), 260, uint32(tick), TickDT)
+	}
+	if st.DuckFrac != 1 {
+		t.Fatalf("setup: DuckFrac = %.3f, want 1", st.DuckFrac)
+	}
+	StepMovement(w, &st, testInput(tick, yawEast, 0, 0, 0), 260, uint32(tick), TickDT)
+	tick++
+	if st.DuckFrac <= 0.75 {
+		t.Fatalf("setup: expected to still be in early unduck, DuckFrac = %.3f", st.DuckFrac)
+	}
+	ev := StepMovement(w, &st, testInput(tick, yawEast, 0, 0, BtnJump), 260, uint32(tick), TickDT)
+	jumped := false
+	for _, e := range ev {
+		if e.Type == MoveJumped {
+			jumped = true
+		}
+	}
+	if !jumped || st.OnGround || st.Vel.Y <= 0 {
+		t.Errorf("jump during unduck transition was refused (jumped=%v onGround=%v vy=%.2f)", jumped, st.OnGround, st.Vel.Y)
 	}
 }
 
@@ -499,8 +564,14 @@ func TestMovementVectors(t *testing.T) {
 			t.Errorf("%s: stamina = %v, want %v", c.Name, got.Stamina, exp.Stamina)
 		}
 		for _, ev := range []string{"footstep", "landed", "jumped"} {
-			if got.Events[ev] != exp.Events[ev] {
-				t.Errorf("%s: %s events = %d, want %d", c.Name, ev, got.Events[ev], exp.Events[ev])
+			gotCount, okGot := got.Events[ev]
+			wantCount, okWant := exp.Events[ev]
+			if !okGot || !okWant {
+				t.Errorf("%s: event key %q missing from fixture (got present=%v, want present=%v)", c.Name, ev, okGot, okWant)
+				continue
+			}
+			if gotCount != wantCount {
+				t.Errorf("%s: %s events = %d, want %d", c.Name, ev, gotCount, wantCount)
 			}
 		}
 	}
@@ -578,6 +649,11 @@ func vectorCases() []vectorCase {
 			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, 0)}},
 		{Name: "walk", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 150,
 			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, BtnWalk)}},
+		{Name: "walk_from_run", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 200,
+			Inputs: []vectorSpan{
+				sp(0, 64, 1, 0, east, 0),
+				sp(64, 200, 1, 0, east, BtnWalk),
+			}},
 		{Name: "crouch", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 260, Ticks: 150,
 			Inputs: []vectorSpan{sp(0, 150, 1, 0, east, BtnDuck)}},
 		{Name: "weapon_215", Spawn: Vec3{0, 0, 1000}, OnGround: true, Yaw: east, WeaponSpeed: 215, Ticks: 150,

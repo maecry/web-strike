@@ -5,27 +5,28 @@ import "math"
 // Movement and simulation constants (Source/Hammer units, 64 Hz).
 // Values follow cs_gamemovement.cpp, cs_shareddefs.cpp and movevars_shared.cpp.
 const (
-	TickRate           = 64
-	TickDT             = 1.0 / 64.0
-	RunSpeed           = 260.0
-	WalkModifier       = 0.52
-	CrouchModifier     = 0.34
-	Accel              = 5.5
-	AirAccel           = 12.0
-	Friction           = 5.2
-	StopSpeed          = 80.0
-	MaxSpeed           = 320.0
-	Gravity            = 800.0
-	JumpImpulse        = 301.993377
-	AirMaxWishSpeed    = 30.0
-	MaxVelocity        = 3500.0
-	StepHeight         = 18.0
-	PlayerHalfWidth    = 16.0
-	StandHeight        = 72.0
-	CrouchHeight       = 54.0
-	StandEye           = 64.0
-	CrouchEye          = 46.0
-	AccelerateMinScale = 250.0 // CS:GO Accelerate override: flMaxSpeed = 250
+	TickRate                = 64
+	TickDT                  = 1.0 / 64.0
+	RunSpeed                = 260.0
+	WalkModifier            = 0.52
+	CrouchModifier          = 0.34
+	Accel                   = 5.5
+	AirAccel                = 12.0
+	Friction                = 5.2
+	StopSpeed               = 80.0
+	MaxSpeed                = 320.0
+	Gravity                 = 800.0
+	JumpImpulse             = 301.993377
+	AirMaxWishSpeed         = 30.0
+	MaxVelocity             = 3500.0
+	StepHeight              = 18.0
+	PlayerHalfWidth         = 16.0
+	StandHeight             = 72.0
+	CrouchHeight            = 54.0
+	StandEye                = 64.0
+	CrouchEye               = 46.0
+	AccelerateMinScale      = 250.0 // CS:GO Accelerate override: flMaxSpeed = 250
+	BunnyJumpMaxSpeedFactor = 1.1   // BUNNYJUMP_MAX_SPEED_FACTOR
 
 	// Stamina (sv_staminamax / STAMINA_RANGE / sv_stamina*).
 	StaminaMax          = 80.0

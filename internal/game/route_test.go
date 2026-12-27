@@ -199,7 +199,7 @@ func TestRouteSegmentsClear(t *testing.T) {
 						t.Errorf("seg %d sample (%.1f,%.1f): no floor", i, x, z)
 						continue
 					}
-					if hit.Point.Y < -30 || hit.Point.Y > 40 || hit.Point.Y > 300 {
+					if hit.Point.Y < -30 || hit.Point.Y > 40 {
 						t.Errorf("seg %d sample (%.1f,%.1f): top surface y=%.1f is not a walkable floor (hit %s)", i, x, z, hit.Point.Y, hit.SolidID)
 						continue
 					}

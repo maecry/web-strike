@@ -63,9 +63,12 @@ func StepMovement(w *World, st *MoveState, in Input, weaponMaxSpeed float64, tic
 	clampVelocity(&st.Vel)
 
 	// ---- CheckParameters: duck button anti-spam (DuckingEnabled) ----
-	// A press inside sv_timebetweenducks (0.4 s) of the previous release is
-	// masked off until the window elapses while held. shortcut: a release on
-	// tick 0 cannot be told apart from "never released", so it is not delayed.
+	// shortcut: the 0.4 s sv_timebetweenducks window is anchored on the release
+	// tick (LastDuckReleaseTick) rather than FinishDuck's m_flLastDuckTime, and
+	// tick 0 doubles as the "never released" sentinel, so a release on tick 0
+	// is not delayed; tick differences assume no uint32 wrap. Upgrade if duck
+	// state must be rebuilt from a snapshot mid-session or a session can
+	// release on tick 0 / run past 2^32 ticks.
 	rawDuck := in.Buttons&BtnDuck != 0
 	if rawDuck {
 		if !st.DuckHeld {
@@ -82,16 +85,15 @@ func StepMovement(w *World, st *MoveState, in Input, weaponMaxSpeed float64, tic
 
 	// ---- CheckParameters: walk crop and stamina slow ----
 	ducking := st.DuckHeld || st.DuckFrac > 0
-	walkDown := in.Buttons&BtnWalk != 0 && !ducking
+	// bIsWalking is the raw walk button (cs_gamemovement.cpp:1272) and drives
+	// the Accelerate walking branch. CheckParameters only crops the max speed
+	// once near walking speed; above that friction/accelerate bring the player
+	// down naturally.
+	walkPressed := in.Buttons&BtnWalk != 0 && !ducking
 	maxSpeed := baseMax
-	walking := false
-	if walkDown {
-		// The walk key is only cropped once near walking speed; above that the
-		// player decelerates naturally.
-		if st.Vel.Len() < baseMax*WalkModifier+25.0 {
-			maxSpeed *= WalkModifier
-			walking = true
-		}
+	walking := walkPressed
+	if walkPressed && st.Vel.Len() < baseMax*WalkModifier+25.0 {
+		maxSpeed *= WalkModifier
 	}
 	if st.Stamina > 0 {
 		scale := clampF(1-st.Stamina/StaminaRange, 0, 1)
@@ -178,9 +180,12 @@ func StepMovement(w *World, st *MoveState, in Input, weaponMaxSpeed float64, tic
 	if in.Buttons&BtnJump != 0 {
 		if !st.OnGround {
 			st.JumpHeld = true // in air: no effect, don't pogo on landing
-		} else if !st.JumpHeld && !(!st.DuckHeld && st.DuckFrac > 0.75) {
-			// PreventBunnyJumping: crop velocity to 1.0x player max speed.
-			maxScaled := math.Min(RunSpeed, baseMax)
+		} else if !st.JumpHeld {
+			// PreventBunnyJumping (cs_gamemovement.cpp:603): crop to
+			// BUNNYJUMP_MAX_SPEED_FACTOR * player->m_flMaxspeed. CCSPlayer pins
+			// m_flMaxspeed at CS_PLAYER_SPEED_RUN (cs_player.cpp:1490), so the
+			// Source cap is 1.1 * 260 = 286 u/s.
+			maxScaled := math.Min(RunSpeed*BunnyJumpMaxSpeedFactor, MaxSpeed)
 			if maxScaled > 0 {
 				if spd := st.Vel.Len(); spd > maxScaled {
 					st.Vel = st.Vel.Mul(maxScaled / spd)
