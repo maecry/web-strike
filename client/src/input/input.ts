@@ -80,12 +80,21 @@ export class InputController {
   private tapBits = 0;
   private slotRequest = 0;
   private fullAuto = false;
+  private uiOpen = false;
   private sensitivity = DEFAULT_SENSITIVITY;
   private yawDeg: number;
   private pitchDeg = 0;
 
   private readonly onKeyDown = (ev: KeyboardEvent) => {
     if (isFormTarget(ev.target)) return;
+    if (this.uiOpen) {
+      // Menus disable game actions (slots/fire/use), but movement keys stay active.
+      if (ev.code === 'KeyW' || ev.code === 'KeyA' || ev.code === 'KeyS' || ev.code === 'KeyD') {
+        this.pressed.add(ev.code);
+        ev.preventDefault();
+      }
+      return;
+    }
     const slot = DIGIT_SLOTS[ev.code];
     if (slot !== undefined) {
       if (!ev.repeat) this.slotRequest = slot;
@@ -112,7 +121,7 @@ export class InputController {
 
   private readonly onMouseDown = (ev: MouseEvent) => {
     // Only the game canvas may fire; lobby buttons, HUD overlays and form controls never do.
-    if (ev.target !== this.canvas) return;
+    if (ev.target !== this.canvas || this.uiOpen) return;
     if (ev.button === 0) {
       this.mouseButtons |= BTN_FIRE;
       this.fireLatch = true;
@@ -132,6 +141,7 @@ export class InputController {
   };
 
   private readonly onCanvasClick = () => {
+    if (this.uiOpen) return;
     this.requestPointerLock();
   };
 
@@ -174,6 +184,19 @@ export class InputController {
   setSensitivity(v: number): void {
     if (!Number.isFinite(v) || v <= 0) return;
     this.sensitivity = clamp(v, 0.001, 5);
+  }
+
+  /** While an overlay menu is open, game actions are suppressed but WASD stays tracked. */
+  setUiOpen(open: boolean): void {
+    if (this.uiOpen === open) return;
+    this.uiOpen = open;
+    if (open) {
+      this.fireLatch = false;
+      this.altLatch = false;
+      this.tapBits = 0;
+      this.slotRequest = 0;
+      this.mouseButtons = 0;
+    }
   }
 
   /** Full-auto weapons fire while held; every other mode fires once per press. */

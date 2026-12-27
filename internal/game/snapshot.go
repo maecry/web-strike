@@ -25,7 +25,7 @@ const (
 var GrenadeOrder = [5]string{"frag", "flashbang", "smoke", "firebomb", "incendiary"}
 
 // PlayerState is the public per-player state in a snapshot (all players,
-// living and dead). Kills/Deaths/Assists are added by Task 15.
+// living and dead), including match scoreboard counters.
 type PlayerState struct {
 	ID         PlayerID
 	Team       Team
@@ -45,6 +45,9 @@ type PlayerState struct {
 	Ammo       uint16
 	Reserve    uint16
 	ZoomLevel  uint8
+	Kills      uint16
+	Deaths     uint16
+	Assists    uint16
 }
 
 // PlayerPrivate is the per-recipient private state of Snapshot.You.
@@ -169,6 +172,9 @@ func playerStateOf(s *Sim, p *Player) PlayerState {
 		Armor:      clampU16(p.Armor),
 		Helmet:     p.Helmet,
 		ActiveSlot: p.ActiveSlot,
+		Kills:      p.Kills,
+		Deaths:     p.Deaths,
+		Assists:    p.Assists,
 	}
 	if p.Alive {
 		ps.Flags |= PlayerFlagAlive

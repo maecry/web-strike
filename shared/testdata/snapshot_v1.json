@@ -50,7 +50,10 @@
       "weaponId": "marauder",
       "ammo": 27,
       "reserve": 90,
-      "zoomLevel": 0
+      "zoomLevel": 0,
+      "kills": 2,
+      "deaths": 1,
+      "assists": 1
     },
     {
       "id": 2,
@@ -78,7 +81,10 @@
       "weaponId": "kestrel",
       "ammo": 5,
       "reserve": 30,
-      "zoomLevel": 1
+      "zoomLevel": 1,
+      "kills": 1,
+      "deaths": 2,
+      "assists": 0
     }
   ],
   "projectiles": [

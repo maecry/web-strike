@@ -124,6 +124,14 @@ type Player struct {
 	PrevSlot      uint8
 	Weapons       map[string]*WeaponInstance
 	prevButtons   uint32
+	Kills         uint16
+	Deaths        uint16
+	Assists       uint16
+}
+
+type damageRecord struct {
+	attacker PlayerID
+	tick     uint32
 }
 
 type EventType uint8
@@ -277,6 +285,7 @@ type Sim struct {
 	nextSmokeID      uint32
 	nextFireID       uint32
 	spottedUntil     map[PlayerID]map[Team]uint32
+	lastDamage       map[PlayerID]damageRecord
 }
 
 func NewSim(w *World, data *GameData, cfg MatchConfig) *Sim {
@@ -297,11 +306,12 @@ func NewSim(w *World, data *GameData, cfg MatchConfig) *Sim {
 		}
 	}
 	return &Sim{
-		world:   w,
-		data:    data,
-		cfg:     cfg,
-		phase:   PhaseLobby,
-		players: map[PlayerID]*Player{},
+		world:      w,
+		data:       data,
+		cfg:        cfg,
+		phase:      PhaseLobby,
+		players:    map[PlayerID]*Player{},
+		lastDamage: map[PlayerID]damageRecord{},
 	}
 }
 
@@ -876,17 +886,30 @@ func (s *Sim) ApplyDamage(target *Player, healthDmg, armorDmg int, attacker Play
 		Weapon: weapon, Value: int32(healthDmg), Flags: flags,
 	})
 	if target.Health > 0 {
+		if attacker != 0 && attacker != target.ID {
+			s.lastDamage[target.ID] = damageRecord{attacker: attacker, tick: s.tick}
+		}
 		return evs
 	}
 	target.Health = 0
 	target.Alive = false
+	target.Deaths++
 	reward := 0
 	if attacker != 0 && attacker != target.ID {
 		if killer, ok := s.players[attacker]; ok {
+			killer.Kills++
 			reward = s.killReward(weapon)
 			s.addMoney(killer, reward)
+			// An assist goes to a different last damager within the previous 640 ticks (10 s).
+			if rec, ok := s.lastDamage[target.ID]; ok && rec.attacker != 0 && rec.attacker != target.ID &&
+				rec.attacker != attacker && s.tick-rec.tick <= 640 {
+				if asst, ok := s.players[rec.attacker]; ok && asst.Team != target.Team {
+					asst.Assists++
+				}
+			}
 		}
 	}
+	delete(s.lastDamage, target.ID)
 	if s.Bomb.Phase == BombCarried && s.Bomb.Carrier == target.ID {
 		target.Loadout.HasBomb = false
 		evs = append(evs, s.dropBombAt(target.Move.Pos, target.ID))

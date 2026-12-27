@@ -22,10 +22,25 @@ export interface Spawn {
   yaw: number;
 }
 
+export interface MapRect {
+  minx: number;
+  maxx: number;
+  minz: number;
+  maxz: number;
+}
+
+export interface MapCallout {
+  name: string;
+  rect: MapRect;
+}
+
 export interface MapData {
   name?: string;
   solids: Solid[];
   spawns?: Record<string, Spawn[]>;
+  buyzones?: Record<string, MapRect>;
+  bombsites?: Record<string, MapRect>;
+  callouts?: MapCallout[];
 }
 
 export interface RayHit {

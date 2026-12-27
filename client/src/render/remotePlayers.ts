@@ -19,6 +19,7 @@ interface Sample {
   y: number;
   z: number;
   yaw: number;
+  pitch: number;
 }
 
 interface TeamModel {
@@ -37,6 +38,8 @@ interface Tracked {
   samples: Sample[];
   head: number;
   count: number;
+  curYaw: number;
+  curPitch: number;
 }
 
 function rotateBoneWorld(bone: THREE.Bone, axis: THREE.Vector3, angle: number): void {
@@ -110,6 +113,19 @@ export class RemotePlayers {
     return this.tracked.size;
   }
 
+  /** Interpolated view of a tracked player for the spectator camera. */
+  viewOf(id: number): { x: number; y: number; z: number; yawDeg: number; pitchDeg: number } | null {
+    const tr = this.tracked.get(id);
+    if (!tr || tr.count === 0) return null;
+    return {
+      x: tr.root.position.x,
+      y: tr.root.position.y,
+      z: tr.root.position.z,
+      yawDeg: tr.curYaw,
+      pitchDeg: tr.curPitch,
+    };
+  }
+
   sync(snapshot: Snapshot, localId: number, nowMs: number): void {
     const local = snapshot.players.find((p) => p.id === localId);
     if (local) this.localTeam = local.team;
@@ -121,7 +137,7 @@ export class RemotePlayers {
       if (!tr) tr = this.createTracked(p.id, p.team);
       if (tr.team !== p.team) this.changeTeam(tr, p.team);
       this.ensureLabel(tr);
-      this.pushSample(tr, nowMs, p.pos.x, p.pos.y, p.pos.z, p.yaw);
+      this.pushSample(tr, nowMs, p.pos.x, p.pos.y, p.pos.z, p.yaw, p.pitch);
       const alive = (p.flags & PLAYER_FLAG_ALIVE) !== 0;
       // Task 16: also hide enemies when the local eye -> enemy chest segment is blocked by active smoke.
       tr.root.visible = alive;
@@ -190,7 +206,7 @@ export class RemotePlayers {
     root.add(marker);
     this.scene.add(root);
     const samples: Sample[] = [];
-    for (let i = 0; i < MAX_SAMPLES; i++) samples.push({ t: -Infinity, x: 0, y: 0, z: 0, yaw: 0 });
+    for (let i = 0; i < MAX_SAMPLES; i++) samples.push({ t: -Infinity, x: 0, y: 0, z: 0, yaw: 0, pitch: 0 });
     const tr: Tracked = {
       id,
       team,
@@ -203,6 +219,8 @@ export class RemotePlayers {
       samples,
       head: 0,
       count: 0,
+      curYaw: 0,
+      curPitch: 0,
     };
     this.tracked.set(id, tr);
     this.ensureModel(team);
@@ -304,13 +322,14 @@ export class RemotePlayers {
     tr.marker.visible = false;
   }
 
-  private pushSample(tr: Tracked, t: number, x: number, y: number, z: number, yaw: number): void {
+  private pushSample(tr: Tracked, t: number, x: number, y: number, z: number, yaw: number, pitch: number): void {
     const slot = tr.samples[tr.head];
     slot.t = t;
     slot.x = x;
     slot.y = y;
     slot.z = z;
     slot.yaw = yaw;
+    slot.pitch = pitch;
     tr.head = (tr.head + 1) % MAX_SAMPLES;
     if (tr.count < MAX_SAMPLES) tr.count++;
   }
@@ -324,11 +343,13 @@ export class RemotePlayers {
     let y = newest.y;
     let z = newest.z;
     let yaw = newest.yaw;
+    let pitch = newest.pitch;
     if (tr.count > 1 && renderT <= oldest.t) {
       x = oldest.x;
       y = oldest.y;
       z = oldest.z;
       yaw = oldest.yaw;
+      pitch = oldest.pitch;
     } else if (tr.count > 1 && renderT >= newest.t) {
       // Extrapolate from the last two samples, clamped to 100 ms past the newest.
       const prev = sampleAt(tr, tr.count - 2);
@@ -340,6 +361,7 @@ export class RemotePlayers {
         y = newest.y + (newest.y - prev.y) * f;
         z = newest.z + (newest.z - prev.z) * f;
         yaw = newest.yaw + shortestDelta(prev.yaw, newest.yaw) * f;
+        pitch = newest.pitch + (newest.pitch - prev.pitch) * f;
       }
     } else if (tr.count > 1) {
       let a = oldest;
@@ -359,8 +381,11 @@ export class RemotePlayers {
       y = a.y + (b.y - a.y) * alpha;
       z = a.z + (b.z - a.z) * alpha;
       yaw = a.yaw + shortestDelta(a.yaw, b.yaw) * alpha;
+      pitch = a.pitch + (b.pitch - a.pitch) * alpha;
     }
     tr.root.position.set(x, y, z);
+    tr.curYaw = yaw;
+    tr.curPitch = pitch;
     // Models face Three.js +Z after the Z-up rotation; +PI makes yaw 0 face -Z.
     tr.root.rotation.y = THREE.MathUtils.degToRad(yaw) + Math.PI;
   }

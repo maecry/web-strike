@@ -66,7 +66,7 @@ describe('decodeSnapshot', () => {
   it('decodes shared/testdata/snapshot_v1.bin to the exact JSON fixture shape', async () => {
     const bin = await readFixture('snapshot_v1.bin');
     const json = await readFixture('snapshot_v1.json');
-    expect(bin.byteLength).toBe(680);
+    expect(bin.byteLength).toBe(692);
 
     const decoded = decodeSnapshot(toArrayBuffer(bin));
     const expected: unknown = JSON.parse(new TextDecoder().decode(json));

@@ -1,6 +1,6 @@
 // CSS/DOM crosshair and sniper scope overlay, plus persisted player settings.
 
-export type CrosshairMode = 'cross' | 'dot' | 'hidden';
+export type CrosshairMode = 'cross' | 'dot' | 'static' | 'dynamic' | 'hidden';
 
 export interface CrosshairOptions {
   mode: CrosshairMode;
@@ -14,25 +14,43 @@ export interface CrosshairSettings {
   crosshairColor: string;
   crosshairMode: CrosshairMode;
   crosshairGap: number;
-  sensitivity: number;
   resolutionScale: number;
+  /** Mouse sensitivity multiplier, 0.5..5.0 (default 1.0 = 0.08 deg/px). */
+  sensitivity: number;
+  masterVolume: number;
+  sfxVolume: number;
+  uiVolume: number;
+  muted: boolean;
 }
 
+/** Degrees of view rotation per mouse pixel at sensitivity 1.0. */
+export const SENSITIVITY_BASE = 0.08;
+
 const STORAGE_KEYS = {
-  crosshairColor: 'crosshairColor',
-  crosshairMode: 'crosshairMode',
-  crosshairGap: 'crosshairGap',
-  sensitivity: 'sensitivity',
-  resolutionScale: 'resolutionScale',
+  crosshairColor: 'ws.crosshairColor',
+  crosshairMode: 'ws.crosshairMode',
+  crosshairGap: 'ws.crosshairGap',
+  sensitivity: 'ws.sensitivity',
+  resolutionScale: 'ws.resolutionScale',
+  masterVolume: 'ws.masterVolume',
+  sfxVolume: 'ws.sfxVolume',
+  uiVolume: 'ws.uiVolume',
+  muted: 'ws.muted',
 } as const;
 
 export const CROSSHAIR_DEFAULTS: CrosshairSettings = {
-  crosshairColor: '#3df5a5',
+  crosshairColor: '#00ff00',
   crosshairMode: 'cross',
   crosshairGap: 5,
-  sensitivity: 0.08,
   resolutionScale: 1,
+  sensitivity: 1,
+  masterVolume: 80,
+  sfxVolume: 80,
+  uiVolume: 80,
+  muted: false,
 };
+
+export const RESOLUTION_SCALES = [0.75, 1, 1.5] as const;
 
 function readItem(key: string): string | null {
   try {
@@ -51,7 +69,9 @@ function writeItem(key: string, value: string): void {
 }
 
 function parseMode(value: string | null): CrosshairMode {
-  return value === 'cross' || value === 'dot' || value === 'hidden' ? value : CROSSHAIR_DEFAULTS.crosshairMode;
+  return value === 'cross' || value === 'dot' || value === 'static' || value === 'dynamic' || value === 'hidden'
+    ? value
+    : CROSSHAIR_DEFAULTS.crosshairMode;
 }
 
 function parseNumber(value: string | null, fallback: number, lo: number, hi: number): number {
@@ -61,14 +81,24 @@ function parseNumber(value: string | null, fallback: number, lo: number, hi: num
   return Math.min(hi, Math.max(lo, n));
 }
 
+function parseVolume(value: string | null): number {
+  return Math.round(parseNumber(value, CROSSHAIR_DEFAULTS.masterVolume, 0, 100));
+}
+
 export function loadCrosshairSettings(): CrosshairSettings {
   const color = readItem(STORAGE_KEYS.crosshairColor);
+  const scale = parseNumber(readItem(STORAGE_KEYS.resolutionScale), CROSSHAIR_DEFAULTS.resolutionScale, 0.5, 1.5);
+  const mutedRaw = readItem(STORAGE_KEYS.muted);
   return {
-    crosshairColor: color && /^#[0-9a-fA-F]{3,8}$/.test(color) ? color : CROSSHAIR_DEFAULTS.crosshairColor,
+    crosshairColor: color && /^#[0-9a-fA-F]{6}$/.test(color) ? color.toLowerCase() : CROSSHAIR_DEFAULTS.crosshairColor,
     crosshairMode: parseMode(readItem(STORAGE_KEYS.crosshairMode)),
     crosshairGap: parseNumber(readItem(STORAGE_KEYS.crosshairGap), CROSSHAIR_DEFAULTS.crosshairGap, 0, 24),
-    sensitivity: parseNumber(readItem(STORAGE_KEYS.sensitivity), CROSSHAIR_DEFAULTS.sensitivity, 0.001, 5),
-    resolutionScale: parseNumber(readItem(STORAGE_KEYS.resolutionScale), CROSSHAIR_DEFAULTS.resolutionScale, 0.5, 1.5),
+    resolutionScale: RESOLUTION_SCALES.reduce((best, v) => (Math.abs(v - scale) < Math.abs(best - scale) ? v : best), 1),
+    sensitivity: parseNumber(readItem(STORAGE_KEYS.sensitivity), CROSSHAIR_DEFAULTS.sensitivity, 0.5, 5),
+    masterVolume: parseVolume(readItem(STORAGE_KEYS.masterVolume)),
+    sfxVolume: parseNumber(readItem(STORAGE_KEYS.sfxVolume), CROSSHAIR_DEFAULTS.sfxVolume, 0, 100),
+    uiVolume: parseNumber(readItem(STORAGE_KEYS.uiVolume), CROSSHAIR_DEFAULTS.uiVolume, 0, 100),
+    muted: mutedRaw === 'true' ? true : mutedRaw === 'false' ? false : CROSSHAIR_DEFAULTS.muted,
   };
 }
 
@@ -124,6 +154,7 @@ export class Crosshair {
   }
 
   update(opts: CrosshairOptions): void {
+    // shortcut: static/dynamic modes share the fixed gap until dynamic spread is wired to movement.
     const scoped = opts.scoped || opts.zoomLevel > 0;
     const gap = Math.max(0, opts.gap);
     const key = `${opts.mode}|${gap}|${opts.color}|${scoped}`;

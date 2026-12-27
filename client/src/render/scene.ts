@@ -17,7 +17,10 @@ export interface WeaponZoom {
 export interface WeaponData {
   id?: string;
   name?: string;
+  category?: string;
   slot?: string;
+  team?: string;
+  price?: number;
   maxSpeed?: number;
   fireModes?: string[];
   magSize?: number;
@@ -34,6 +37,8 @@ export interface ItemData {
   name?: string;
   icon?: string;
   model?: string;
+  team?: string;
+  price?: number;
 }
 
 export interface GameData {
@@ -171,6 +176,11 @@ export class SceneView {
 
   remotePlayerCount(): number {
     return this.remote.count();
+  }
+
+  /** Interpolated teammate view for the spectator camera, or null if untracked. */
+  spectateView(id: number): { x: number; y: number; z: number; yawDeg: number; pitchDeg: number } | null {
+    return this.remote.viewOf(id);
   }
 
   viewmodelId(weaponId: string): string {

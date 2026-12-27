@@ -353,6 +353,9 @@ func (r *bufReader) player() game.PlayerState {
 	p.Ammo = r.u16()
 	p.Reserve = r.u16()
 	p.ZoomLevel = r.u8()
+	p.Kills = r.u16()
+	p.Deaths = r.u16()
+	p.Assists = r.u16()
 	return p
 }
 
@@ -403,6 +406,9 @@ func EncodeSnapshot(s game.Snapshot) []byte {
 		w.u16(p.Ammo)
 		w.u16(p.Reserve)
 		w.u8(p.ZoomLevel)
+		w.u16(p.Kills)
+		w.u16(p.Deaths)
+		w.u16(p.Assists)
 	}
 
 	// Projectiles

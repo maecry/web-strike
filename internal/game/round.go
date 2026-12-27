@@ -12,10 +12,12 @@ func (s *Sim) startMatch() []Event {
 	s.Bomb = BombInfo{}
 	s.Drops = nil
 	s.clearUtility()
+	s.lastDamage = map[PlayerID]damageRecord{}
 	for _, id := range s.sortedIDs() {
 		p := s.players[id]
 		s.resetPlayerFull(p)
 		p.Ready = false
+		p.Kills, p.Deaths, p.Assists = 0, 0, 0
 	}
 	s.assignCharge()
 	s.phase = PhaseFreeze
@@ -87,6 +89,7 @@ func (s *Sim) resetRound() {
 	s.exploding = false
 	s.Drops = nil
 	s.clearUtility()
+	s.lastDamage = map[PlayerID]damageRecord{}
 	for _, id := range s.sortedIDs() {
 		p := s.players[id]
 		if !p.Alive {

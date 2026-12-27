@@ -1,11 +1,13 @@
 import './styles.css';
 import { startModelViewer } from './debug/modelViewer';
-import { Crosshair, loadCrosshairSettings, type CrosshairSettings } from './hud/crosshair';
+import { Crosshair, loadCrosshairSettings, SENSITIVITY_BASE, type CrosshairSettings } from './hud/crosshair';
 import { Hud } from './hud/hud';
 import { buildHudModel, type HudModel } from './hud/hudModel';
 import { InputController, type InputDebugState } from './input/input';
 import { Connection, defaultWsUrl } from './net/connection';
 import {
+  BTN_FIRE,
+  BTN_JUMP,
   PLAYER_FLAG_ALIVE,
   type InputFrame,
   type LobbyState,
@@ -20,7 +22,11 @@ import { SceneView, type GameData, type WeaponData } from './render/scene';
 import { RUN_SPEED, TICK_DT } from './sim/constants';
 import { eyeHeight } from './sim/movement';
 import { ClientWorld } from './sim/world';
+import { BuyMenu, liveElapsedSec } from './ui/buyMenu';
 import { LobbyView } from './ui/lobby';
+import { PauseMenu } from './ui/pauseMenu';
+import { Radar } from './ui/radar';
+import { Scoreboard } from './ui/scoreboard';
 
 export interface DebugApi {
   localPos: () => { x: number; y: number; z: number };
@@ -33,6 +39,11 @@ export interface DebugApi {
   input: () => InputDebugState;
   buy: (id: string) => void;
   sell: (id: string) => void;
+  buyOpen: () => boolean;
+  pauseOpen: () => boolean;
+  spectating: () => boolean;
+  spectateTarget: () => number | null;
+  liveElapsed: () => number;
 }
 
 declare global {
@@ -68,6 +79,16 @@ interface MatchRuntime {
   viewmodelWeaponId: string | null;
   lastYaw: number;
   lastPitch: number;
+  buyMenu: BuyMenu;
+  scoreboard: Scoreboard;
+  radar: Radar;
+  pauseMenu: PauseMenu;
+  spectateIndex: number;
+  spectateTarget: number | null;
+  prevCycleButtons: number;
+  lastRadarAt: number;
+  onKeyDown: (ev: KeyboardEvent) => void;
+  onKeyUp: (ev: KeyboardEvent) => void;
 }
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -154,9 +175,16 @@ function startApp(root: HTMLElement): void {
     m.running = false;
     cancelAnimationFrame(m.raf);
     window.clearTimeout(m.pumpTimer);
+    window.removeEventListener('keydown', m.onKeyDown);
+    window.removeEventListener('keyup', m.onKeyUp);
+    if (document.pointerLockElement) document.exitPointerLock();
     m.input.dispose();
     m.hud.dispose();
     m.crosshair.dispose();
+    m.buyMenu.dispose();
+    m.scoreboard.dispose();
+    m.radar.dispose();
+    m.pauseMenu.dispose();
     m.scene.dispose();
     m.canvas.remove();
     root.querySelector('#match-placeholder')?.classList.remove('is-live');
@@ -164,22 +192,71 @@ function startApp(root: HTMLElement): void {
     window.__debug = undefined;
   }
 
+  function livingTeammates(snap: Snapshot | null, local: PlayerState | null, localId: number): PlayerState[] {
+    if (!snap || !local) return [];
+    return snap.players
+      .filter((p) => p.id !== localId && p.team === local.team && (p.flags & PLAYER_FLAG_ALIVE) !== 0)
+      .sort((a, b) => a.id - b.id);
+  }
+
+  function updateSpectate(m: MatchRuntime, snap: Snapshot | null): void {
+    if (!m.local || (m.local.flags & PLAYER_FLAG_ALIVE) !== 0) {
+      m.spectateIndex = 0;
+      m.spectateTarget = null;
+      m.hudModel.spectateName = '';
+      return;
+    }
+    const list = livingTeammates(snap ?? m.lastSnapshot, m.local, m.localId);
+    if (list.length === 0) {
+      m.spectateIndex = 0;
+      m.spectateTarget = null;
+      m.hudModel.spectateName = '';
+      return;
+    }
+    let idx = list.findIndex((p) => p.id === m.spectateTarget);
+    if (idx < 0) idx = ((m.spectateIndex % list.length) + list.length) % list.length;
+    m.spectateIndex = idx;
+    const target = list[idx];
+    m.spectateTarget = target.id;
+    m.hudModel.spectateName = playerNames.get(target.id) ?? `Player ${target.id}`;
+  }
+
+  function cycleSpectate(m: MatchRuntime): void {
+    const list = livingTeammates(m.lastSnapshot, m.local, m.localId);
+    if (list.length === 0) return;
+    const cur = list.findIndex((p) => p.id === m.spectateTarget);
+    const next = (cur + 1 + list.length) % list.length;
+    m.spectateIndex = next;
+    m.spectateTarget = list[next].id;
+    m.hudModel.spectateName = playerNames.get(list[next].id) ?? `Player ${list[next].id}`;
+  }
+
+  function isSpectating(m: MatchRuntime): boolean {
+    return m.local === null || (m.local.flags & PLAYER_FLAG_ALIVE) === 0;
+  }
+
   function stepInput(m: MatchRuntime): void {
     const c = m.input.consume();
     const snap = m.lastSnapshot;
     const local = m.local;
-    const live = snap !== null && snap.phase === 'live' && local !== null && (local.flags & PLAYER_FLAG_ALIVE) !== 0;
+    const alive = local !== null && (local.flags & PLAYER_FLAG_ALIVE) !== 0;
+    const live = snap !== null && snap.phase === 'live' && alive;
+    const spectating = isSpectating(m);
+    // LMB / Space cycle the spectated teammate; only a fresh press counts.
+    const cycleBits = spectating ? c.buttons & (BTN_FIRE | BTN_JUMP) : 0;
+    if ((cycleBits & ~m.prevCycleButtons) !== 0) cycleSpectate(m);
+    m.prevCycleButtons = cycleBits;
     const f = m.frame;
     f.seq = ++inputSeq;
     f.tick = snap ? snap.tick : 0;
-    // Freeze/lobby: prediction is paused and only the current view is sent.
+    // Freeze/lobby/dead: prediction is paused and only the current view is sent.
     f.buttons = live ? c.buttons : 0;
     f.yaw = c.yawDeg;
     f.pitch = c.pitchDeg;
     f.forward = live ? c.forward : 0;
     f.side = live ? c.side : 0;
-    f.slot = c.slot;
-    m.predictor.predict(f, m.localWeapon?.maxSpeed || RUN_SPEED);
+    f.slot = spectating ? 0 : c.slot;
+    if (!spectating) m.predictor.predict(f, m.localWeapon?.maxSpeed || RUN_SPEED);
     m.input.markSent();
     // Queue instead of sending a burst at once: the server keeps only one
     // pending input per tick, so a slow render frame must not collapse 4 into 1.
@@ -193,7 +270,11 @@ function startApp(root: HTMLElement): void {
       m.outbox.unshift({ ...f });
     } else {
       m.outbox.push({ ...f });
-      if (m.outbox.length > 512) m.outbox.shift();
+      if (m.outbox.length > 512) {
+        // Never drop a pending one-shot action frame when trimming the backlog.
+        const zero = m.outbox.findIndex((queued) => queued.buttons === 0 && queued.slot === 0);
+        m.outbox.splice(zero >= 0 ? zero : 0, 1);
+      }
     }
   }
 
@@ -205,21 +286,24 @@ function startApp(root: HTMLElement): void {
       const now = performance.now();
       if (m.outbox.length === 0) {
         next = now + period;
-        m.pumpTimer = window.setTimeout(pump, period);
+        // Keep polling at 4 ms: setTimeout(15.625 ms) on Windows can slip to the
+        // next OS timer tick (~31 ms), stalling input and filling the outbox.
+        m.pumpTimer = window.setTimeout(pump, 4);
         return;
       }
-      // Drain up to four queued frames per wake; the server keeps only the
-      // latest pending input per tick, and one-shot latches stay set until acked.
-      // One frame per wake: frames are never coalesced into a single server tick,
-      // and local prediction stays ahead while the server acknowledges in order.
+      // Poll faster than the tick period: Windows setTimeout(15.625 ms) can miss
+      // the OS timer tick and fire at ~31 ms, halving the send rate and filling
+      // the outbox. Waking every 4 ms lands on the first timer tick instead.
       if (now >= next - 1) {
+        // One frame per wake: the server keeps only one pending input per tick,
+        // so never burst catch-up frames (they would coalesce into one tick).
         const frame = m.outbox.shift();
         if (frame) m.conn.sendInput(frame);
         next = now + period;
       }
-      m.pumpTimer = window.setTimeout(pump, Math.max(1, next - performance.now()));
+      m.pumpTimer = window.setTimeout(pump, 4);
     };
-    m.pumpTimer = window.setTimeout(pump, 8);
+    m.pumpTimer = window.setTimeout(pump, 4);
   }
 
   function syncLocalWeapon(m: MatchRuntime): void {
@@ -240,6 +324,16 @@ function startApp(root: HTMLElement): void {
       m.scene.onViewModelEvent(e);
     }
     syncLocalWeapon(m);
+    updateSpectate(m, snap);
+    m.buyMenu.update(snap, m.localId, m.hudModel.notice);
+    m.scoreboard.render(snap, m.localId, playerNames);
+    // Radar is a 20 Hz redraw (cheap on its own, but keeps SwiftShader pages responsive).
+    const now = performance.now();
+    if (now - m.lastRadarAt >= 50) {
+      m.lastRadarAt = now;
+      m.radar.render(snap, m.localId);
+    }
+    m.pauseMenu.setNotice(m.hudModel.notice);
   }
 
   function renderMatch(m: MatchRuntime, dt: number): void {
@@ -260,18 +354,39 @@ function startApp(root: HTMLElement): void {
     const dy = c.pitchDeg - m.lastPitch;
     m.lastYaw = c.yawDeg;
     m.lastPitch = c.pitchDeg;
-    if (local) {
-      const speed = Math.hypot(st.vel.x, st.vel.z);
-      m.scene.updateViewModel(dt, local, { dx, dy }, speed, st.onGround);
+
+    const spectating = isSpectating(m);
+    if (spectating) {
+      const target = m.spectateTarget !== null && m.lastSnapshot
+        ? m.lastSnapshot.players.find((p) => p.id === m.spectateTarget) ?? null
+        : null;
+      if (target) {
+        const view = m.scene.spectateView(target.id);
+        const px = view ? view.x : target.pos.x;
+        const py = view ? view.y : target.pos.y;
+        const pz = view ? view.z : target.pos.z;
+        m.eye.x = px;
+        m.eye.y = py + eyeHeight(target.duckFrac);
+        m.eye.z = pz;
+        if (local) m.scene.updateViewModel(dt, local, { dx: 0, dy: 0 }, 0, true);
+        m.scene.renderFrame(m.eye, view ? view.yawDeg : target.yaw, view ? view.pitchDeg : target.pitch, null);
+      } else {
+        m.scene.renderFrame(m.eye, c.yawDeg, c.pitchDeg, null);
+      }
+    } else {
+      if (local) {
+        const speed = Math.hypot(st.vel.x, st.vel.z);
+        m.scene.updateViewModel(dt, local, { dx, dy }, speed, st.onGround);
+      }
+      m.scene.renderFrame(m.eye, c.yawDeg, c.pitchDeg, zoomFov);
     }
-    m.scene.renderFrame(m.eye, c.yawDeg, c.pitchDeg, zoomFov);
     m.hud.render(m.hudModel);
     m.crosshair.update({
-      mode: m.settings.crosshairMode,
+      mode: spectating ? 'hidden' : m.settings.crosshairMode,
       gap: m.settings.crosshairGap,
       color: m.settings.crosshairColor,
-      scoped: m.hudModel.scope,
-      zoomLevel: local?.zoomLevel ?? 0,
+      scoped: spectating ? false : m.hudModel.scope,
+      zoomLevel: spectating ? 0 : local?.zoomLevel ?? 0,
     });
   }
 
@@ -323,6 +438,14 @@ function startApp(root: HTMLElement): void {
         let input: InputController | null = null;
         let hud: Hud | null = null;
         let crosshair: Crosshair | null = null;
+        let buyMenu: BuyMenu | null = null;
+        let scoreboard: Scoreboard | null = null;
+        let radar: Radar | null = null;
+        let pauseMenu: PauseMenu | null = null;
+        let listeners: {
+          down: (ev: KeyboardEvent) => void;
+          up: (ev: KeyboardEvent) => void;
+        } | null = null;
         try {
           const activeConn = conn;
           if (!activeConn) throw new Error('connection closed before match start');
@@ -331,7 +454,7 @@ function startApp(root: HTMLElement): void {
           const local0 = snap?.players.find((p) => p.id === localId) ?? null;
           const settings = loadCrosshairSettings();
           input = new InputController(canvas, local0?.yaw ?? 0);
-          input.setSensitivity(settings.sensitivity);
+          input.setSensitivity(SENSITIVITY_BASE * settings.sensitivity);
           if (local0) input.setView(local0.yaw, local0.pitch);
           scene = new SceneView(canvas, boot.map, boot.manifest, boot.weapons);
           const world = new ClientWorld(boot.map);
@@ -344,6 +467,52 @@ function startApp(root: HTMLElement): void {
           hudModel.setNames(playerNames);
           hud = new Hud(hudRoot, boot.weapons);
           crosshair = new Crosshair(hudRoot);
+          const scoreboardUi = new Scoreboard(hudRoot);
+          scoreboard = scoreboardUi;
+          // Attached to body (not the match root) so the match canvas stays the only canvas in #match-placeholder.
+          const radarUi = new Radar(document.body, boot.map);
+          radar = radarUi;
+
+          let pauseRef: PauseMenu | null = null;
+          let buyRef: BuyMenu | null = null;
+          const syncUi = (): void => {
+            const open = Boolean(buyRef?.isOpen || pauseRef?.isOpen);
+            input?.setUiOpen(open);
+            if (open) scoreboardUi.show(false);
+          };
+          const pauseUi = new PauseMenu(hudRoot, settings, {
+            onChange(updated) {
+              const cur = match;
+              if (!cur) return;
+              cur.settings = updated;
+              cur.input.setSensitivity(SENSITIVITY_BASE * updated.sensitivity);
+              cur.scene.resize();
+            },
+            onResume() {
+              pauseRef?.close();
+              syncUi();
+              input?.requestPointerLock();
+            },
+            onOpenChange() {
+              syncUi();
+            },
+          });
+          pauseRef = pauseUi;
+          pauseMenu = pauseUi;
+          const buyUi = new BuyMenu(hudRoot, boot.weapons, boot.map, {
+            sendBuy(id) {
+              activeConn.sendBuy(id);
+            },
+            sendSell(id) {
+              activeConn.sendSell(id);
+            },
+            onOpenChange() {
+              syncUi();
+            },
+          });
+          buyRef = buyUi;
+          buyMenu = buyUi;
+
           const m: MatchRuntime = {
             localId,
             map: boot.map,
@@ -371,8 +540,61 @@ function startApp(root: HTMLElement): void {
             viewmodelWeaponId: null,
             lastYaw: local0?.yaw ?? 0,
             lastPitch: local0?.pitch ?? 0,
+            buyMenu: buyUi,
+            scoreboard: scoreboardUi,
+            radar: radarUi,
+            pauseMenu: pauseUi,
+            spectateIndex: 0,
+            spectateTarget: null,
+            prevCycleButtons: 0,
+            lastRadarAt: 0,
+            onKeyDown: () => {},
+            onKeyUp: () => {},
           };
           match = m;
+          const onKeyDown = (ev: KeyboardEvent): void => {
+            if (!m.running) return;
+            if (m.buyMenu.isOpen && m.buyMenu.handleKey(ev)) return;
+            const t = ev.target as HTMLElement | null;
+            const tag = t && typeof t.tagName === 'string' ? t.tagName.toUpperCase() : '';
+            const form = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || Boolean(t?.isContentEditable);
+            if (ev.code === 'Escape') {
+              if (ev.repeat) return;
+              ev.preventDefault();
+              if (m.buyMenu.isOpen) m.buyMenu.close();
+              else if (m.pauseMenu.isOpen) m.pauseMenu.close();
+              else m.pauseMenu.open();
+              return;
+            }
+            if (ev.code === 'KeyB' && !ev.repeat && !form && !m.pauseMenu.isOpen) {
+              ev.preventDefault();
+              if (m.buyMenu.isOpen) m.buyMenu.close();
+              else m.buyMenu.open();
+              return;
+            }
+            if (ev.code === 'KeyM' && !ev.repeat) {
+              ev.preventDefault();
+              m.pauseMenu.toggleMute();
+              return;
+            }
+            if (ev.code === 'Tab') {
+              ev.preventDefault();
+              if (ev.repeat) return;
+              if (!m.buyMenu.isOpen && !m.pauseMenu.isOpen) m.scoreboard.show(true);
+              else m.scoreboard.show(false);
+            }
+          };
+          const onKeyUp = (ev: KeyboardEvent): void => {
+            if (ev.code === 'Tab') {
+              ev.preventDefault();
+              m.scoreboard.show(false);
+            }
+          };
+          m.onKeyDown = onKeyDown;
+          m.onKeyUp = onKeyUp;
+          window.addEventListener('keydown', onKeyDown);
+          window.addEventListener('keyup', onKeyUp);
+          listeners = { down: onKeyDown, up: onKeyUp };
           placeholder?.classList.add('is-live');
           window.__debug = {
             localPos: () => ({ x: predictor.state.pos.x, y: predictor.state.pos.y, z: predictor.state.pos.z }),
@@ -389,6 +611,11 @@ function startApp(root: HTMLElement): void {
             sell: (id: string) => {
               conn?.sendSell(id);
             },
+            buyOpen: () => m.buyMenu.isOpen,
+            pauseOpen: () => m.pauseMenu.isOpen,
+            spectating: () => isSpectating(m),
+            spectateTarget: () => m.spectateTarget,
+            liveElapsed: () => (m.lastSnapshot ? liveElapsedSec(m.lastSnapshot) : 0),
           };
           if (snap) applySnapshotToUi(m, snap);
           else syncLocalWeapon(m);
@@ -396,9 +623,17 @@ function startApp(root: HTMLElement): void {
           startPump(m);
           setState('match');
         } catch (err) {
+          if (listeners) {
+            window.removeEventListener('keydown', listeners.down);
+            window.removeEventListener('keyup', listeners.up);
+          }
           input?.dispose();
           hud?.dispose();
           crosshair?.dispose();
+          buyMenu?.dispose();
+          scoreboard?.dispose();
+          radar?.dispose();
+          pauseMenu?.dispose();
           scene?.dispose();
           canvas.remove();
           placeholder?.classList.remove('is-live');
@@ -477,8 +712,14 @@ function startApp(root: HTMLElement): void {
     };
     c.onSnapshot = (snap: Snapshot) => onSnapshot(snap);
     c.onNotice = (notice: Notice) => {
-      if (match) match.hudModel.applyNotice(notice.message || notice.code);
-      else view.showNotice(notice);
+      const text = notice.message || notice.code;
+      if (match) {
+        match.hudModel.applyNotice(text);
+        match.pauseMenu.setNotice(text);
+        if (match.buyMenu.isOpen && match.lastSnapshot) match.buyMenu.update(match.lastSnapshot, match.localId, text);
+      } else {
+        view.showNotice(notice);
+      }
     };
     c.onClose = (reason: string) => onClosed(reason);
     c.connect(name);

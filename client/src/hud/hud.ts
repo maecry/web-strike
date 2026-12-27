@@ -43,6 +43,15 @@ export class Hud {
   private readonly flashEl: HTMLElement;
   private readonly bannerEl: HTMLElement;
   private readonly noticeEl: HTMLElement;
+  private readonly freezeEl: HTMLElement;
+  private readonly bombTimerEl: HTMLElement;
+  private readonly plantBarEl: HTMLElement;
+  private readonly plantFillEl: HTMLElement;
+  private readonly defuseBarEl: HTMLElement;
+  private readonly defuseFillEl: HTMLElement;
+  private readonly deathCardEl: HTMLElement;
+  private readonly deathKillerEl: HTMLElement;
+  private readonly deathSpectateEl: HTMLElement;
 
   private readonly textCache = new Map<HTMLElement, string>();
   private lastWeaponId: string | null = null;
@@ -53,6 +62,14 @@ export class Hud {
   private lastHitOn: boolean | null = null;
   private lastDamageOn: boolean | null = null;
   private lastFlashOpacity = -1;
+  private lastPlantPct = -1;
+  private lastDefusePct = -1;
+  private lastKillLine = '';
+  private lastSpectateLine = '';
+  private lastFreezeOn: boolean | null = null;
+  private lastBombOn: boolean | null = null;
+  private lastBombUrgent: boolean | null = null;
+  private lastDeathOn: boolean | null = null;
 
   constructor(root: HTMLElement, weapons?: GameData) {
     this.weapons = weapons;
@@ -110,6 +127,28 @@ export class Hud {
 
     this.noticeEl = el('div', 'hud-notice', 'hud-notice', this.container);
     this.bannerEl = el('div', 'round-banner', 'round-banner', this.container);
+    this.freezeEl = el('div', 'freeze-prompt', 'freeze-prompt', this.container);
+    this.freezeEl.textContent = 'Freeze time — buy with B';
+    this.bombTimerEl = el('div', 'bomb-timer', 'bomb-timer', this.container);
+    const plant = el('div', 'plant-progress', 'progress-bar plant-progress', this.container);
+    const plantLabel = document.createElement('span');
+    plantLabel.className = 'progress-label';
+    plantLabel.textContent = 'Planting Charge';
+    this.plantFillEl = document.createElement('span');
+    this.plantFillEl.className = 'progress-fill';
+    plant.append(plantLabel, this.plantFillEl);
+    this.plantBarEl = plant;
+    const defuse = el('div', 'defuse-progress', 'progress-bar defuse-progress', this.container);
+    const defuseLabel = document.createElement('span');
+    defuseLabel.className = 'progress-label';
+    defuseLabel.textContent = 'Defusing Charge';
+    this.defuseFillEl = document.createElement('span');
+    this.defuseFillEl.className = 'progress-fill';
+    defuse.append(defuseLabel, this.defuseFillEl);
+    this.defuseBarEl = defuse;
+    this.deathCardEl = el('div', 'death-card', 'death-card', this.container);
+    this.deathKillerEl = el('div', 'death-killer', 'death-killer', this.deathCardEl);
+    this.deathSpectateEl = el('div', 'death-spectate', 'death-spectate', this.deathCardEl);
     this.hitMarkerEl = el('div', 'hit-marker', 'hit-marker', this.container);
     this.damageEl = el('div', 'damage-vignette', 'damage-vignette', this.container);
     this.flashEl = el('div', 'flash-overlay', 'flash-overlay', this.container);
@@ -150,6 +189,65 @@ export class Hud {
       this.noticeEl.textContent = notice;
     }
     this.noticeEl.classList.toggle('is-on', notice.length > 0);
+
+    const freezeOn = model.phase === 'freeze';
+    if (freezeOn !== this.lastFreezeOn) {
+      this.lastFreezeOn = freezeOn;
+      this.freezeEl.classList.toggle('is-on', freezeOn);
+    }
+
+    const bombOn = model.bombPlanted;
+    if (bombOn !== this.lastBombOn) {
+      this.lastBombOn = bombOn;
+      this.bombTimerEl.classList.toggle('is-on', bombOn);
+    }
+    if (bombOn) {
+      this.setText(this.bombTimerEl, formatRoundTime(model.bombTimeMs));
+      const urgent = model.bombTimeMs <= 10_000;
+      if (urgent !== this.lastBombUrgent) {
+        this.lastBombUrgent = urgent;
+        this.bombTimerEl.classList.toggle('is-urgent', urgent);
+      }
+    }
+
+    const plantPct = Math.round(Math.min(1, Math.max(0, model.plantProgress)) * 100);
+    if (plantPct !== this.lastPlantPct) {
+      this.lastPlantPct = plantPct;
+      this.plantFillEl.style.width = `${plantPct}%`;
+      this.plantBarEl.classList.toggle('is-on', plantPct > 0);
+    }
+    const defusePct = Math.round(Math.min(1, Math.max(0, model.defuseProgress)) * 100);
+    if (defusePct !== this.lastDefusePct) {
+      this.lastDefusePct = defusePct;
+      this.defuseFillEl.style.width = `${defusePct}%`;
+      this.defuseBarEl.classList.toggle('is-on', defusePct > 0);
+    }
+
+    const deathOn = model.spectating;
+    if (deathOn !== this.lastDeathOn) {
+      this.lastDeathOn = deathOn;
+      this.deathCardEl.classList.toggle('is-on', deathOn);
+    }
+    if (deathOn) {
+      let killLine = '';
+      if (model.deathKiller > 0) {
+        killLine = `Killed by ${this.nameOf(model, model.deathKiller)} · ${model.deathWeapon || 'unknown'}`;
+      } else if (model.deathWeapon) {
+        killLine = `Killed by ${model.deathWeapon}`;
+      }
+      if (killLine !== this.lastKillLine) {
+        this.lastKillLine = killLine;
+        this.deathKillerEl.textContent = killLine;
+        this.deathKillerEl.style.display = killLine ? 'block' : 'none';
+      }
+      const spectateLine = model.spectateName
+        ? `Spectating ${model.spectateName} — LMB to switch`
+        : 'No living teammates to spectate';
+      if (spectateLine !== this.lastSpectateLine) {
+        this.lastSpectateLine = spectateLine;
+        this.deathSpectateEl.textContent = spectateLine;
+      }
+    }
 
     const hitOn = model.hitMarkerAt > 0 && now - model.hitMarkerAt < HIT_MARKER_MS;
     if (hitOn !== this.lastHitOn) {

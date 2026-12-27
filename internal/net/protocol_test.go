@@ -116,6 +116,7 @@ func fixtureSnapshot() game.Snapshot {
 				Flags:  game.PlayerFlagAlive | game.PlayerFlagOnGround,
 				Health: 86, Armor: 92, Helmet: true, ActiveSlot: game.SlotPrimary,
 				WeaponID: "marauder", Ammo: 27, Reserve: 90, ZoomLevel: 0,
+				Kills: 2, Deaths: 1, Assists: 1,
 			},
 			{
 				ID: 2, Team: game.TeamWardens,
@@ -124,6 +125,7 @@ func fixtureSnapshot() game.Snapshot {
 				Flags:  flags,
 				Health: 74, Armor: 88, Helmet: false, ActiveSlot: game.SlotPrimary,
 				WeaponID: "kestrel", Ammo: 5, Reserve: 30, ZoomLevel: 1,
+				Kills: 1, Deaths: 2, Assists: 0,
 			},
 		},
 		Projectiles: []game.ProjectileState{{
@@ -210,6 +212,9 @@ type jsonPlayer struct {
 	Ammo       uint16  `json:"ammo"`
 	Reserve    uint16  `json:"reserve"`
 	ZoomLevel  uint8   `json:"zoomLevel"`
+	Kills      uint16  `json:"kills"`
+	Deaths     uint16  `json:"deaths"`
+	Assists    uint16  `json:"assists"`
 }
 
 type jsonProjectile struct {
@@ -349,6 +354,7 @@ func snapshotJSONView(s game.Snapshot) jsonSnapshot {
 			Yaw: float64(p.Yaw), Pitch: float64(p.Pitch), Flags: p.Flags, Health: p.Health,
 			Armor: p.Armor, Helmet: p.Helmet, ActiveSlot: p.ActiveSlot, WeaponID: p.WeaponID,
 			Ammo: p.Ammo, Reserve: p.Reserve, ZoomLevel: p.ZoomLevel,
+			Kills: p.Kills, Deaths: p.Deaths, Assists: p.Assists,
 		})
 	}
 	for _, p := range s.Projectiles {

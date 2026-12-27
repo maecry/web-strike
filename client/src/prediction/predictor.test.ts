@@ -44,6 +44,9 @@ function player(over: Partial<PlayerState> = {}): PlayerState {
     ammo: 20,
     reserve: 120,
     zoomLevel: 0,
+    kills: 0,
+    deaths: 0,
+    assists: 0,
     ...over,
   };
 }

@@ -9,11 +9,13 @@ import {
 const TICK_RATE = 64;
 const KILL_FEED_MAX = 5;
 const BANNER_MS = 4500;
+const LIVE_BANNER_MS = 1800;
 const NOTICE_MS = 2500;
 const SERVER_NOTICE_MS = 4000;
 const GRENADE_IDS = ['frag', 'flashbang', 'smoke', 'firebomb', 'incendiary'] as const;
 const SCOPED_WEAPONS = new Set(['titan', 'kestrel']);
 const LOW_AMMO_THRESHOLD = 5;
+const TIME_EXPIRED_WINDOW_MS = 700;
 
 export interface KillFeedEntry {
   actor: number;
@@ -48,6 +50,13 @@ export interface HudModel {
   notice: string;
   locationCallout: string;
   lowAmmo: boolean;
+  plantProgress: number;
+  defuseProgress: number;
+  bombPlanted: boolean;
+  bombTimeMs: number;
+  deathKiller: number;
+  deathWeapon: string;
+  spectateName: string;
   names: Map<number, string>;
   applySnapshot(s: Snapshot, localId: number, now?: number): void;
   applyEvent(e: Event, now?: number): void;
@@ -101,6 +110,13 @@ export function buildHudModel(): HudModel {
     notice: '',
     locationCallout: '',
     lowAmmo: false,
+    plantProgress: 0,
+    defuseProgress: 0,
+    bombPlanted: false,
+    bombTimeMs: 0,
+    deathKiller: 0,
+    deathWeapon: '',
+    spectateName: '',
     names: new Map(),
     applySnapshot,
     applyEvent,
@@ -111,16 +127,35 @@ export function buildHudModel(): HudModel {
   let localId = 0;
   let bannerUntil = 0;
   let noticeUntil = 0;
+  let prevPhase: Phase = 'lobby';
+  let prevRemainingMs = 0;
+  let plantedThisRound = false;
+  let defusedThisRound = false;
+  let explodedThisRound = false;
 
   function setNames(names: Map<number, string>): void {
     model.names.clear();
     for (const [id, name] of names) model.names.set(id, name);
   }
 
+  function roundReason(): string {
+    if (defusedThisRound) return 'bomb defused';
+    if (explodedThisRound) return 'bomb detonated';
+    if (!plantedThisRound && prevRemainingMs <= TIME_EXPIRED_WINDOW_MS) return 'time expired';
+    return 'elimination';
+  }
+
   function applySnapshot(s: Snapshot, local: number, now: number = defaultNow()): void {
     localId = local;
     const self = s.players.find((p) => p.id === local);
     const alive = self !== undefined && (self.flags & PLAYER_FLAG_ALIVE) !== 0;
+
+    const oldPhase = prevPhase;
+    const oldScoreR = model.scoreRaiders;
+    const oldScoreW = model.scoreWardens;
+    // Remember the last live-round remaining time so EvRoundEnd (processed right
+    // after this snapshot) can tell a time-expiry from an elimination.
+    if (model.phase === 'live') prevRemainingMs = model.roundTimeMs;
 
     model.money = s.you.money;
     model.armor = self ? self.armor : 0;
@@ -141,6 +176,38 @@ export function buildHudModel(): HudModel {
     model.scope = self ? SCOPED_WEAPONS.has(self.weaponId) && self.zoomLevel > 0 : false;
     model.spectating = !alive;
     model.lowAmmo = self !== undefined && self.ammo > 0 && self.ammo <= LOW_AMMO_THRESHOLD;
+    model.plantProgress = s.bomb.planted ? 0 : Math.min(1, Math.max(0, s.bomb.plantProgress));
+    model.defuseProgress = s.bomb.planted ? Math.min(1, Math.max(0, s.bomb.defuseProgress)) : 0;
+    model.bombPlanted = s.bomb.planted;
+    model.bombTimeMs = s.bomb.planted ? Math.max(0, Math.round((s.bomb.explodeTick - s.tick) * 1000 / TICK_RATE)) : 0;
+    if (alive) {
+      model.deathKiller = 0;
+      model.deathWeapon = '';
+    }
+
+    if (s.phase !== oldPhase) {
+      if (s.phase === 'live' && oldPhase === 'freeze') {
+        model.banner = `ROUND ${s.round} — LIVE`;
+        bannerUntil = now + LIVE_BANNER_MS;
+      } else if ((s.phase === 'round-end' || s.phase === 'halftime') && oldPhase === 'live') {
+        // Fallback when the EvRoundEnd event was missed (e.g. late snapshot).
+        let winner = '';
+        if (s.scoreRaiders > oldScoreR) winner = 'RAIDERS';
+        else if (s.scoreWardens > oldScoreW) winner = 'WARDENS';
+        if (winner) {
+          model.banner = `${winner} WIN — round over`;
+          bannerUntil = now + BANNER_MS;
+        }
+      }
+      if (s.phase === 'freeze' || s.phase === 'live') {
+        if (s.phase === 'freeze') {
+          plantedThisRound = false;
+          defusedThisRound = false;
+          explodedThisRound = false;
+        }
+      }
+      prevPhase = s.phase;
+    }
 
     if (model.banner && now >= bannerUntil) model.banner = '';
     if (model.notice && now >= noticeUntil) model.notice = '';
@@ -168,6 +235,10 @@ export function buildHudModel(): HudModel {
           },
           ...model.killFeed,
         ].slice(0, KILL_FEED_MAX);
+        if (e.target === localId) {
+          model.deathKiller = e.actor;
+          model.deathWeapon = e.weapon;
+        }
         break;
       case 'buy':
         if (e.actor === localId) {
@@ -181,23 +252,37 @@ export function buildHudModel(): HudModel {
           noticeUntil = now + NOTICE_MS;
         }
         break;
+      case 'explosion':
+        if (e.actor === 0) explodedThisRound = true;
+        break;
       case 'round-start':
         model.banner = '';
         bannerUntil = 0;
+        plantedThisRound = false;
+        defusedThisRound = false;
+        explodedThisRound = false;
+        model.plantProgress = 0;
+        model.defuseProgress = 0;
         break;
-      case 'round-end':
-        model.banner = `${e.value === 2 ? 'Wardens' : 'Raiders'} win the round`;
+      case 'round-end': {
+        const winner = e.value === 2 ? 'WARDENS' : 'RAIDERS';
+        model.banner = `${winner} WIN — ${roundReason()}`;
         bannerUntil = now + BANNER_MS;
         break;
+      }
       case 'match-end':
-        model.banner = `${e.value === 2 ? 'Wardens' : 'Raiders'} win the match`;
+        model.banner = `${e.value === 2 ? 'WARDENS' : 'RAIDERS'} WIN THE MATCH`;
         bannerUntil = now + BANNER_MS;
         break;
       case 'planted':
-        model.banner = `Charge planted${e.weapon ? ` at ${e.weapon}` : ''}`;
+        plantedThisRound = true;
+        defusedThisRound = false;
+        explodedThisRound = false;
+        model.banner = `Charge planted${e.weapon ? ` at ${e.weapon.toUpperCase()}` : ''}`;
         bannerUntil = now + BANNER_MS;
         break;
       case 'defused':
+        defusedThisRound = true;
         model.banner = 'Charge defused';
         bannerUntil = now + BANNER_MS;
         break;

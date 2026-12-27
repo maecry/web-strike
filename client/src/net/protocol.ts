@@ -87,6 +87,9 @@ export interface PlayerState {
   ammo: number;
   reserve: number;
   zoomLevel: number;
+  kills: number;
+  deaths: number;
+  assists: number;
 }
 
 export interface ProjectileState {
@@ -414,6 +417,9 @@ function readPlayer(r: Reader): PlayerState {
     ammo: r.u16('player.ammo'),
     reserve: r.u16('player.reserve'),
     zoomLevel: r.u8('player.zoomLevel'),
+    kills: r.u16('player.kills'),
+    deaths: r.u16('player.deaths'),
+    assists: r.u16('player.assists'),
   };
 }
 

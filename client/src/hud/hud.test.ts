@@ -23,6 +23,9 @@ function player(over: Partial<PlayerState> = {}): PlayerState {
     ammo: 20,
     reserve: 120,
     zoomLevel: 0,
+    kills: 0,
+    deaths: 0,
+    assists: 0,
     ...over,
   };
 }
@@ -237,5 +240,100 @@ describe('HUD event reducer', () => {
     expect(m.notice).toBe('');
     m.applyNotice('Not enough money', 6000);
     expect(m.notice).toBe('Not enough money');
+  });
+
+  it('names the round-end reason: elimination, bomb detonated, bomb defused, time expired', () => {
+    const elimination = buildHudModel();
+    elimination.applySnapshot(snapshot({ tick: 1000 }), 1);
+    elimination.applySnapshot(snapshot({ tick: 1010, phase: 'round-end', phaseEndsAt: 1010 / 64 + 5, scoreRaiders: 4 }), 1);
+    elimination.applyEvent(event({ type: 'round-end', value: 1 }), 1000);
+    expect(elimination.banner).toBe('RAIDERS WIN — elimination');
+
+    const detonated = buildHudModel();
+    detonated.applySnapshot(snapshot({ tick: 1000 }), 1);
+    detonated.applyEvent(event({ type: 'planted', actor: 1, weapon: 'a' }), 1000);
+    detonated.applyEvent(event({ type: 'explosion', actor: 0, weapon: '', value: 1 }), 1100);
+    detonated.applyEvent(event({ type: 'round-end', value: 1 }), 1100);
+    expect(detonated.banner).toBe('RAIDERS WIN — bomb detonated');
+
+    const defused = buildHudModel();
+    defused.applySnapshot(snapshot({ tick: 1000 }), 1);
+    defused.applyEvent(event({ type: 'planted', actor: 1, weapon: 'b' }), 1000);
+    defused.applyEvent(event({ type: 'defused', actor: 2 }), 1200);
+    defused.applyEvent(event({ type: 'round-end', value: 2 }), 1200);
+    expect(defused.banner).toBe('WARDENS WIN — bomb defused');
+
+    const expired = buildHudModel();
+    expired.applySnapshot(snapshot({ tick: 1000, phaseEndsAt: 1000 / 64 + 0.2 }), 1);
+    expired.applySnapshot(snapshot({ tick: 1012, phase: 'round-end', phaseEndsAt: 1012 / 64 + 5 }), 1);
+    expired.applyEvent(event({ type: 'round-end', value: 2 }), 1000);
+    expect(expired.banner).toBe('WARDENS WIN — time expired');
+  });
+
+  it('tracks plant/defuse progress, planted timer, freeze prompt phase and death card info', () => {
+    const m = buildHudModel();
+    m.applySnapshot(
+      snapshot({
+        tick: 640,
+        bomb: {
+          carrier: 1,
+          planted: false,
+          pos: { x: 1, y: 0, z: 2 },
+          plantTick: 0,
+          explodeTick: 0,
+          defuser: 0,
+          defuseEndTick: 0,
+          plantProgress: 0.5,
+          defuseProgress: 0,
+        },
+      }),
+      1,
+    );
+    expect(m.plantProgress).toBe(0.5);
+    expect(m.defuseProgress).toBe(0);
+    expect(m.bombPlanted).toBe(false);
+
+    m.applySnapshot(
+      snapshot({
+        tick: 1000,
+        bomb: {
+          carrier: 0,
+          planted: true,
+          pos: { x: 1, y: 0, z: 2 },
+          plantTick: 900,
+          explodeTick: 1000 + 40 * 64,
+          defuser: 2,
+          defuseEndTick: 1100,
+          plantProgress: 0,
+          defuseProgress: 0.25,
+        },
+      }),
+      1,
+    );
+    expect(m.plantProgress).toBe(0);
+    expect(m.defuseProgress).toBe(0.25);
+    expect(m.bombPlanted).toBe(true);
+    expect(m.bombTimeMs).toBeCloseTo(40_000, -2);
+
+    m.applySnapshot(snapshot({ phase: 'freeze', tick: 10, phaseEndsAt: 5 }), 1);
+    expect(m.phase).toBe('freeze');
+
+    m.applyEvent(event({ type: 'kill', actor: 2, target: 1, weapon: 'hush' }), 2000);
+    expect(m.deathKiller).toBe(2);
+    expect(m.deathWeapon).toBe('hush');
+    m.applySnapshot(snapshot({}, { flags: 0, health: 0 }), 1);
+    expect(m.spectating).toBe(true);
+    m.applySnapshot(snapshot(), 1);
+    expect(m.spectating).toBe(false);
+    expect(m.deathKiller).toBe(0);
+    expect(m.deathWeapon).toBe('');
+  });
+
+  it('shows a live-round banner when the freeze phase transitions to live', () => {
+    const m = buildHudModel();
+    m.applySnapshot(snapshot({ phase: 'freeze', tick: 10, phaseEndsAt: 5 }), 1);
+    m.applySnapshot(snapshot({ phase: 'live', tick: 330, phaseEndsAt: 10 }), 1);
+    expect(m.banner).toMatch(/ROUND 1/i);
+    expect(m.banner).toMatch(/LIVE/i);
   });
 });
