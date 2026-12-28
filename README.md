@@ -452,7 +452,9 @@ blockout solids. The server and client prefer `generated\data\maps\<id>.json` (o
 `/api/map?map=<id>`) and fall back to `shared\map\<id>.json` when it is absent. Collision is the
 same triangle soup on both sides (`internal/game/brush.go`, `client/src/sim/brushWorld.ts`):
 double-sided Möller–Trumbore raycasts with a 13-axis AABB/triangle SAT broadphase grid, footprint
-floor/ceiling probes and `internal/game/step` movement.
+floor/ceiling probes and `internal/game/step` movement; a hull that ends up overlapping geometry
+(such as after landing inside a low wall from a jump) is nudged to the nearest free spot instead
+of freezing every later move.
 
 The original JSON blockout in `shared\map\siesta.json` remains the public fallback and test
 fixture: Raider spawn on a high southern terrace (+64), Warden spawn on a northern plateau (+48),
@@ -546,8 +548,8 @@ software WebGL unless noted). Re-measure with `scripts\sizes.mjs` and the tests 
 | `generated\webroot` (3 files incl. built HTML/JS/CSS) | 0.8 MB | 0.2 MB |
 | `generated\assets` (384 files: compressed model textures, BSP map materials, icons, `.ani` clips) | 49.8 MB | 34.9 MB |
 | `generated\data` (3 files incl. `weapons.json` and the 21.7 MB BSP `siesta` map JSON) | 20.7 MB | 2.2 MB |
-| **Served total** (390 files) | **71.3 MB** (74,738,649 bytes) | **37.3 MB** (39,138,200 bytes) |
-| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 78.2 MB (81,969,152 bytes) | - |
+| **Served total** (390 files) | **71.3 MB** (74,738,937 bytes) | **37.3 MB** (39,138,322 bytes) |
+| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 78.2 MB (81,970,688 bytes) | - |
 
 Model textures are converted by the importer from the local reference VTFs to opaque WebP (max
 1024 px, quality 82) and the client's VMT loader remaps `.vtf` to `.webp`; geometry is
@@ -566,7 +568,7 @@ because it embeds the raw asset snapshot. Re-measure with `node scripts/asset-si
 |---|---:|---|
 | 10-client simulation tick (`TestTenClientTickBudget`, 1000 ticks of `stepOnce`) | mean 0.10–0.21 ms, p95 0.5–1.0 ms, max 1.6–2.5 ms per tick across runs (median below Windows timer resolution, reported as 0 s) | < 2 ms median; tick budget 15.6 ms at 64 Hz |
 | Server process working set during a live 2-player match (`webstrike.exe`, sampled over the final-smoke run) | max 41.9 MB RSS | < 150 MB |
-| Renderer draw calls per frame (final-smoke, last 5 s window) | 80 | ≤ 200 |
+| Renderer draw calls per frame (final-smoke, last 5 s window) | 80–81 | ≤ 200 |
 | Renderer triangles per frame | ~122.4k | ≤ 500,000 |
 | Active smoke/fire billboards | 8 average with one bloomed smoke | ≤ 64 |
 | Active transient sprites | 0 average (no firefight in the window) | ≤ 32 |

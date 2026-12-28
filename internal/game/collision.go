@@ -154,6 +154,25 @@ func (w *World) moveAxis(pos Vec3, axis int, delta, hw, h, step float64) (Vec3, 
 	return pos, false
 }
 
+// depenetrate moves a hull that overlaps geometry (for example after landing
+// from a jump into a low wall) out to the nearest unblocked spot at the same
+// feet height. Without it a single overlapping tick freezes every later move.
+func (w *World) depenetrate(pos Vec3, hw, h, step float64) Vec3 {
+	if !w.hullBlockedAt(pos, hw, h, step) {
+		return pos
+	}
+	for _, r := range [...]float64{1, 2, 3, 4, 6, 8, 12, 16, 24, 32} {
+		for k := 0; k < 16; k++ {
+			a := float64(k) * math.Pi / 8
+			cand := Vec3{X: pos.X + math.Cos(a)*r, Y: pos.Y, Z: pos.Z + math.Sin(a)*r}
+			if !w.hullBlockedAt(cand, hw, h, step) {
+				return cand
+			}
+		}
+	}
+	return pos
+}
+
 // moveHorizontal slides the hull by (dx, dz), resolving X then Z independently
 // so a blocked axis does not stop the other (wall sliding).
 func (w *World) moveHorizontal(pos Vec3, dx, dz, hw, h, step float64) (Vec3, bool, bool) {

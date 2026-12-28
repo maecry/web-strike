@@ -249,6 +249,7 @@ export function stepMovement(
     }
   }
   h = hullHeight(st.duckFrac);
+  st.pos = world.depenetrate(st.pos, hw, h, st.onGround ? STEP_HEIGHT : 0);
 
   // ---- HandleDuckingSpeedCrop ----
   ducking = st.duckHeld || st.duckFrac > 0;

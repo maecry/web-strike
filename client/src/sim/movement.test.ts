@@ -344,6 +344,21 @@ describe('BrushWorld low ceilings', () => {
     expect(st.onGround).toBe(true);
     expect(st.pos.y).toBeCloseTo(0, 6);
   });
+
+  it('nudges an embedded hull out of a wall instead of freezing it', () => {
+    const floor = [-200, 0, -200, 200, 0, -200, 200, 0, 200, -200, 0, -200, 200, 0, 200, -200, 0, 200];
+    const wall = [200, 0, -100, 200, 120, -100, 200, 120, 100, 200, 0, -100, 200, 120, 100, 200, 0, 100];
+    const w = new ClientWorld({ solids: [], brush: { tris: [...floor, ...wall], mats: [] } });
+    const st = freshState({ pos: vec(190, 0, 0), onGround: true });
+    for (let i = 0; i < 16; i++) {
+      const tick = i + 1;
+      stepMovement(w, st, input({ seq: tick, tick, forward: 1, yaw: -90 }), 250, tick, TICK_DT);
+    }
+    expect(w.overlapHull(st.pos, 16, 72)).toBe(false);
+    expect(st.pos.x).toBeLessThan(185);
+    expect(st.onGround).toBe(true);
+    expect(st.pos.y).toBeCloseTo(0, 6);
+  });
 });
 
 describe('ClientWorld on siesta.json', () => {

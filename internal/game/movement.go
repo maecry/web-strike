@@ -150,6 +150,11 @@ func StepMovement(w *World, st *MoveState, in Input, weaponMaxSpeed float64, tic
 		}
 	}
 	h = HullHeight(st.DuckFrac)
+	if st.OnGround {
+		st.Pos = w.depenetrate(st.Pos, hw, h, StepHeight)
+	} else {
+		st.Pos = w.depenetrate(st.Pos, hw, h, 0)
+	}
 
 	// ---- HandleDuckingSpeedCrop ----
 	ducking = st.DuckHeld || st.DuckFrac > 0

@@ -84,6 +84,28 @@ func TestBrushLowCeilingJumpStaysOnFloor(t *testing.T) {
 	}
 }
 
+func TestBrushEmbeddedHullEscapes(t *testing.T) {
+	w, err := buildWorld(triMeshMap())
+	if err != nil {
+		t.Fatalf("buildWorld: %v", err)
+	}
+	// Start with the hull 6 u inside the wall at x=200 and push toward it;
+	// the nudge must free the hull instead of freezing every later move.
+	st := MoveState{Pos: Vec3{190, 0, 0}, OnGround: true}
+	for tick := 1; tick <= 16; tick++ {
+		StepMovement(w, &st, Input{Seq: uint32(tick), Tick: uint32(tick), Forward: 1, Yaw: -90}, 250, uint32(tick), TickDT)
+	}
+	if w.hullBlockedAt(st.Pos, 16, 72, StepHeight) {
+		t.Fatalf("hull still overlaps the wall at %+v", st.Pos)
+	}
+	if st.Pos.X > 185 {
+		t.Fatalf("embedded hull did not escape: x=%.2f", st.Pos.X)
+	}
+	if !st.OnGround || math.Abs(st.Pos.Y) > 0.01 {
+		t.Errorf("escaped hull left the floor: pos=%+v onGround=%v", st.Pos, st.OnGround)
+	}
+}
+
 func TestGeneratedSiestaBrushMap(t *testing.T) {
 	raw, err := os.ReadFile("../../generated/data/maps/siesta.json")
 	if err != nil {

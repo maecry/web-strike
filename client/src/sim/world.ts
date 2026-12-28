@@ -247,6 +247,20 @@ export class ClientWorld {
     return false;
   }
 
+  // Moves a hull that overlaps geometry (e.g. after landing from a jump into a
+  // low wall) out to the nearest unblocked spot at the same feet height.
+  depenetrate(pos: Vec3, hw: number, h: number, step: number): Vec3 {
+    if (!this.hullBlockedAt(pos, hw, h, step)) return pos;
+    for (const r of [1, 2, 3, 4, 6, 8, 12, 16, 24, 32]) {
+      for (let k = 0; k < 16; k++) {
+        const a = (k * Math.PI) / 8;
+        const cand = { x: pos.x + Math.cos(a) * r, y: pos.y, z: pos.z + Math.sin(a) * r };
+        if (!this.hullBlockedAt(cand, hw, h, step)) return cand;
+      }
+    }
+    return pos;
+  }
+
   // Whether the hull collides with a solid that is not climbable. Boxes whose
   // top is at most pos.y + step do not block; ramps always use STEP_HEIGHT.
   hullBlockedAt(pos: Vec3, hw: number, h: number, step: number): boolean {
