@@ -782,7 +782,7 @@ function startApp(root: HTMLElement): void {
           window.__debug = {
             localPos: () => ({ x: predictor.state.pos.x, y: predictor.state.pos.y, z: predictor.state.pos.z }),
             phase: () => lastSnapshot?.phase ?? 'lobby',
-            mapSolidCount: () => m.map.solids.length,
+            mapSolidCount: () => m.map.solids.length + (m.map.brush ? Math.floor(m.map.brush.tris.length / 9) : 0),
             viewmodelId: () => m.scene.viewmodelCurrentId(),
             viewmodelTriangles: () => m.scene.viewmodelTriangles(),
             viewmodelReady: () => m.scene.viewmodelReady(),

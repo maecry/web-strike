@@ -1,11 +1,11 @@
-// Sums raw and gzip sizes of the served files (generated/webroot + generated/assets).
+// Sums raw and gzip sizes of the served files (generated/webroot + generated/assets + generated/data).
 // Usage: node scripts/sizes.mjs [repoRoot]
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 const root = resolve(process.argv[2] ?? '.');
-const dirs = ['generated/webroot', 'generated/assets'];
+const dirs = ['generated/webroot', 'generated/assets', 'generated/data'];
 const mb = (n) => (n / (1024 * 1024)).toFixed(1);
 
 function walk(dir, onFile) {

@@ -3,7 +3,7 @@
 // (base gradient, covered cooling, zone tint, per-solid jitter); decorative
 // props are built as real meshes by mapProps.ts. No shadow maps are used.
 import * as THREE from 'three';
-import type { MapData, Solid } from '../sim/world';
+import type { BrushRenderGroup, MapData, Solid } from '../sim/world';
 import { addProp, type PropDef } from './mapProps';
 import {
   LOCAL_UV,
@@ -89,6 +89,111 @@ function addRamp(buckets: MeshBuckets, s: Solid, tile: number, color: ColorFn): 
   buckets.quad(mat, b00, b01, b11, b10, P(0, -1, 0), uv, color);
 }
 
+/** Adds BSP world render groups (one merged mesh per material/texture). */
+function addBrushMeshes(group: THREE.Group, render: BrushRenderGroup[], loader: THREE.TextureLoader): void {
+  const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  white.needsUpdate = true;
+  const configure = (texture: THREE.Texture, srgb: boolean): void => {
+    texture.flipY = false;
+    texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+  };
+  render.forEach((bucket, i) => {
+    if (bucket.pos.length === 0) return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(bucket.pos, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(bucket.nor, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(bucket.uv, 2));
+    const blended = Boolean(bucket.tex2);
+    if (blended) {
+      const alpha = bucket.alpha && bucket.alpha.length === bucket.pos.length / 3 ? bucket.alpha : new Array(bucket.pos.length / 3).fill(0);
+      geometry.setAttribute('aBlend', new THREE.Float32BufferAttribute(alpha, 1));
+    }
+    geometry.computeBoundingSphere();
+    const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const texture = loader.load(
+      bucket.tex,
+      (loaded) => {
+        configure(loaded, true);
+        loaded.needsUpdate = true;
+      },
+      undefined,
+      () => {
+        if (material.map !== texture) return;
+        material.map = null;
+        material.color.setHex(SAND_FALLBACK);
+        material.needsUpdate = true;
+        console.warn(`mapMesh: failed to load brush texture "${bucket.tex}", using sand fallback`);
+      },
+    );
+    configure(texture, true);
+    material.map = texture;
+    if (blended) {
+      const tex2 = loader.load(
+        bucket.tex2!,
+        (loaded) => {
+          configure(loaded, true);
+          loaded.needsUpdate = true;
+        },
+        undefined,
+        () => {
+          uniforms.uMap2.value = white;
+        },
+      );
+      configure(tex2, true);
+      const blend = bucket.blend
+        ? loader.load(
+            bucket.blend,
+            (loaded) => {
+              configure(loaded, false);
+              loaded.needsUpdate = true;
+            },
+            undefined,
+            () => {
+              uniforms.uHasBlendMod.value = 0;
+            },
+          )
+        : white;
+      if (blend !== white) configure(blend, false);
+      const uniforms: { uMap2: { value: THREE.Texture }; uBlendMod: { value: THREE.Texture }; uHasBlendMod: { value: number } } = {
+        uMap2: { value: tex2 },
+        uBlendMod: { value: blend },
+        uHasBlendMod: { value: bucket.blend ? 1 : 0 },
+      };
+      material.onBeforeCompile = (shader) => {
+        shader.uniforms.uMap2 = uniforms.uMap2;
+        shader.uniforms.uBlendMod = uniforms.uBlendMod;
+        shader.uniforms.uHasBlendMod = uniforms.uHasBlendMod;
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute float aBlend;\nvarying float vBlend;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlend = aBlend;');
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            '#include <common>\nuniform sampler2D uMap2;\nuniform sampler2D uBlendMod;\nuniform float uHasBlendMod;\nvarying float vBlend;',
+          )
+          .replace(
+            '#include <map_fragment>',
+            `#ifdef USE_MAP
+	vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+	vec4 layer2 = texture2D( uMap2, vMapUv );
+	float blendMod = mix( 1.0, texture2D( uBlendMod, vMapUv ).r, uHasBlendMod );
+	sampledDiffuseColor.rgb = mix( sampledDiffuseColor.rgb, layer2.rgb, clamp( vBlend * blendMod, 0.0, 1.0 ) );
+	diffuseColor *= sampledDiffuseColor;
+#endif`,
+          );
+      };
+      material.customProgramCacheKey = () => 'brush-wvt';
+    }
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = blended ? `brush-wvt-${i}` : `brush-${i}`;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    group.add(mesh);
+  });
+}
+
 /**
  * Builds the textured siesta map group: one Lambert mesh per material key,
  * merged from all solid boxes/ramps and decorative prop meshes of that key,
@@ -97,6 +202,7 @@ function addRamp(buckets: MeshBuckets, s: Solid, tile: number, color: ColorFn): 
 export function buildMapMesh(map: MapData, manifest: Manifest, loader: THREE.TextureLoader): THREE.Group {
   const group = new THREE.Group();
   group.name = 'siesta-map';
+  if (map.brush?.render?.length) addBrushMeshes(group, map.brush.render, loader);
   const buckets = new MeshBuckets();
   const warned = new Set<string>();
   const renderMap = map as RenderMapData;

@@ -1,5 +1,6 @@
 // Immutable collision view of a validated siesta MapData. Mirrors
 // internal/game/world.go, collision.go and Math.go's Rect.
+import { BrushWorld } from './brushWorld';
 import { STEP_HEIGHT } from './constants';
 import { add, dot, len, mul, normalize, type Vec3 } from './vec3';
 
@@ -34,6 +35,22 @@ export interface MapCallout {
   rect: MapRect;
 }
 
+export interface BrushRenderGroup {
+  tex: string;
+  tex2?: string;
+  blend?: string;
+  pos: number[];
+  nor: number[];
+  uv: number[];
+  alpha?: number[];
+}
+
+export interface BrushData {
+  tris: number[];
+  mats: string[];
+  render?: BrushRenderGroup[];
+}
+
 export interface MapData {
   name?: string;
   solids: Solid[];
@@ -41,6 +58,7 @@ export interface MapData {
   buyzones?: Record<string, MapRect>;
   bombsites?: Record<string, MapRect>;
   callouts?: MapCallout[];
+  brush?: BrushData;
 }
 
 export interface RayHit {
@@ -168,9 +186,11 @@ function rayRamp(o: Vec3, d: Vec3, s: Solid, maxT: number): { t: number; n: Vec3
 
 export class ClientWorld {
   private readonly solids: Solid[];
+  private readonly brush: BrushWorld | null;
 
   constructor(map: MapData) {
-    this.solids = map.solids;
+    this.solids = map.solids ?? [];
+    this.brush = map.brush && (map.brush.tris?.length ?? 0) >= 27 ? new BrushWorld(map.brush) : null;
   }
 
   // Nearest positive hit along a normalized ray, or null. Brute force over the
@@ -178,6 +198,7 @@ export class ClientWorld {
   // only an acceleration structure).
   raycast(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null {
     if (maxDist <= 0 || len(dir) === 0) return null;
+    if (this.brush) return this.brush.raycast(origin, dir, maxDist);
     const d = normalize(dir);
     let bestT = Infinity;
     let best: RayHit | null = null;
@@ -203,6 +224,7 @@ export class ClientWorld {
   // not count; ramps are terrain, not walls.
   overlapHull(pos: Vec3, halfWidth: number, height: number): boolean {
     if (halfWidth <= 0 || height <= 0) return false;
+    if (this.brush) return this.brush.hullBlocked(pos, halfWidth, height, STEP_HEIGHT);
     const minX = pos.x - halfWidth;
     const maxX = pos.x + halfWidth;
     const minZ = pos.z - halfWidth;
@@ -228,6 +250,7 @@ export class ClientWorld {
   // Whether the hull collides with a solid that is not climbable. Boxes whose
   // top is at most pos.y + step do not block; ramps always use STEP_HEIGHT.
   hullBlockedAt(pos: Vec3, hw: number, h: number, step: number): boolean {
+    if (this.brush) return this.brush.hullBlocked(pos, hw, h, step);
     const minX = pos.x - hw;
     const maxX = pos.x + hw;
     const minZ = pos.z - hw;
@@ -252,6 +275,7 @@ export class ClientWorld {
 
   // Highest support surface at or below maxY under the hull footprint, or null.
   groundHeight(pos: Vec3, maxY: number, hw: number): number | null {
+    if (this.brush) return this.brush.groundHeight(pos, maxY, hw);
     const minX = pos.x - hw;
     const maxX = pos.x + hw;
     const minZ = pos.z - hw;
@@ -276,6 +300,7 @@ export class ClientWorld {
   // Lowest box underside strictly above minY over the hull footprint, or null.
   // Ramps are terrain, never ceilings.
   ceilingHeight(pos: Vec3, hw: number, minY: number): number | null {
+    if (this.brush) return this.brush.ceilingHeight(pos, hw, minY);
     const minX = pos.x - hw;
     const maxX = pos.x + hw;
     const minZ = pos.z - hw;

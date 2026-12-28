@@ -34,6 +34,8 @@ type World struct {
 	originZ    float64
 	cols, rows int
 	cells      [][]int
+	tris       []Tri
+	triCells   [][]int
 }
 
 func NewWorld(m *MapData) (*World, error) {
@@ -54,21 +56,31 @@ func NewWorld(m *MapData) (*World, error) {
 }
 
 func buildWorld(m *MapData) (*World, error) {
+	tris, err := buildTris(m)
+	if err != nil {
+		return nil, err
+	}
 	minX, minZ := math.Inf(1), math.Inf(1)
 	maxX, maxZ := math.Inf(-1), math.Inf(-1)
 	for _, s := range m.Solids {
 		minX, maxX = math.Min(minX, s.Min.X), math.Max(maxX, s.Max.X)
 		minZ, maxZ = math.Min(minZ, s.Min.Z), math.Max(maxZ, s.Max.Z)
 	}
+	for i := range tris {
+		t := &tris[i]
+		minX, maxX = math.Min(minX, t.Min.X), math.Max(maxX, t.Max.X)
+		minZ, maxZ = math.Min(minZ, t.Min.Z), math.Max(maxZ, t.Max.Z)
+	}
 	if math.IsInf(minX, 0) {
 		return nil, fmt.Errorf("map has no solids")
 	}
-	w := &World{m: m}
+	w := &World{m: m, tris: tris}
 	w.originX = math.Floor(minX/broadphaseCell) * broadphaseCell
 	w.originZ = math.Floor(minZ/broadphaseCell) * broadphaseCell
 	w.cols = int(math.Ceil((maxX-w.originX)/broadphaseCell)) + 1
 	w.rows = int(math.Ceil((maxZ-w.originZ)/broadphaseCell)) + 1
 	w.cells = make([][]int, w.cols*w.rows)
+	w.triCells = make([][]int, w.cols*w.rows)
 	for i, s := range m.Solids {
 		ix0 := int(math.Floor((s.Min.X-w.originX)/broadphaseCell)) - 1
 		ix1 := int(math.Floor((s.Max.X-w.originX)/broadphaseCell)) + 1
@@ -80,6 +92,19 @@ func buildWorld(m *MapData) (*World, error) {
 			for ix := ix0; ix <= ix1; ix++ {
 				k := iz*w.cols + ix
 				w.cells[k] = append(w.cells[k], i)
+			}
+		}
+	}
+	for i := range tris {
+		t := &tris[i]
+		ix0 := max(0, int(math.Floor((t.Min.X-w.originX)/broadphaseCell)))
+		ix1 := min(w.cols-1, int(math.Floor((t.Max.X-w.originX)/broadphaseCell)))
+		iz0 := max(0, int(math.Floor((t.Min.Z-w.originZ)/broadphaseCell)))
+		iz1 := min(w.rows-1, int(math.Floor((t.Max.Z-w.originZ)/broadphaseCell)))
+		for iz := iz0; iz <= iz1; iz++ {
+			for ix := ix0; ix <= ix1; ix++ {
+				k := iz*w.cols + ix
+				w.triCells[k] = append(w.triCells[k], i)
 			}
 		}
 	}
@@ -123,6 +148,9 @@ func rampHeight(s *Solid, x, z float64) float64 {
 func (w *World) Raycast(origin, dir Vec3, maxDist float64) (RayHit, bool) {
 	if maxDist <= 0 || dir.Len() == 0 {
 		return RayHit{}, false
+	}
+	if len(w.tris) > 0 {
+		return w.raycastTris(origin, dir, maxDist)
 	}
 	dir = dir.Normalize()
 	best := RayHit{T: math.Inf(1)}
@@ -343,6 +371,9 @@ func rayRamp(o, d Vec3, s *Solid, maxT float64) (float64, Vec3, bool) {
 func (w *World) OverlapHull(pos Vec3, halfWidth, height float64) bool {
 	if halfWidth <= 0 || height <= 0 {
 		return false
+	}
+	if len(w.tris) > 0 {
+		return w.hullBlockedTris(pos, halfWidth, height, stepUp)
 	}
 	minX, maxX := pos.X-halfWidth, pos.X+halfWidth
 	minZ, maxZ := pos.Z-halfWidth, pos.Z+halfWidth

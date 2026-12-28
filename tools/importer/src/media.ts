@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import sharp from 'sharp';
+import { buildSiestaBrush } from './bsp';
 import { buildGameData, loadTuning, type GameData, type Tuning } from './items';
 import {
   fileRecord,
@@ -337,6 +338,23 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
   categoryTotals.models.count = modelStage.files.length;
   categoryTotals.models.bytes = modelStage.files.reduce((sum, file) => sum + file.size, 0);
 
+  // BSP world geometry for siesta (real reference map brush/displacement mesh,
+  // collision triangles, spawns/zones and converted map materials) stays in
+  // generated/ (gitignored) and is written to the private asset snapshot.
+  const bspStage = await buildSiestaBrush(sourceDir, vpk);
+  for (const texture of bspStage.textures) {
+    const absPath = join(assetsRoot, ...texture.urlPath.slice('/assets/'.length).split('/'));
+    mkdirSync(dirname(absPath), { recursive: true });
+    writeFileSync(absPath, texture.data);
+    categoryTotals.materials.count += 1;
+    categoryTotals.materials.bytes += texture.data.length;
+    files.push(fileRecord(texture.urlPath, texture.data));
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const mapsDir = join(dataDir, 'maps');
+  mkdirSync(mapsDir, { recursive: true });
+  writeFileSync(join(mapsDir, 'siesta.json'), JSON.stringify(bspStage.map));
+
   const manifest: Manifest = {
     version: 1,
     materials,
@@ -351,7 +369,7 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
   if (pruned.length > 0) console.log(`Pruned ${pruned.length} stale asset file(s): ${pruned.join(', ')}`);
 
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-  const warnings: string[] = [];
+  const warnings: string[] = [...bspStage.warnings];
   const report: ImportReport = {
     stage: 'full',
     sourceDir,

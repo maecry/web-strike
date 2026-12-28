@@ -32,6 +32,14 @@ type Callout struct {
 	Rect Rect   `json:"rect"`
 }
 
+// Brush is an optional triangle-mesh world (BSP brush faces + displacements).
+// Tris is a flat [ax,ay,az,bx,by,bz,cx,cy,cz,...] list in map space with one
+// material key per triangle in Mats.
+type Brush struct {
+	Tris []float64 `json:"tris"`
+	Mats []string  `json:"mats"`
+}
+
 type MapData struct {
 	Version   int                `json:"version"`
 	Name      string             `json:"name"`
@@ -41,6 +49,7 @@ type MapData struct {
 	Bombsites map[string]Rect    `json:"bombsites"`
 	Buyzones  map[string]Rect    `json:"buyzones"`
 	Callouts  []Callout          `json:"callouts"`
+	Brush     *Brush             `json:"brush,omitempty"`
 }
 
 // RequiredCallouts are the HUD callout names the original siesta map defines.
@@ -116,8 +125,12 @@ func (m *MapData) validateStatic() error {
 			return fmt.Errorf("missing callout %q", name)
 		}
 	}
-	if len(m.Solids) == 0 {
+	hasBrush := m.Brush != nil && len(m.Brush.Tris) > 0
+	if len(m.Solids) == 0 && !hasBrush {
 		return fmt.Errorf("map has no solids")
+	}
+	if _, err := buildTris(m); err != nil {
+		return err
 	}
 	ids := map[string]bool{}
 	hasRamp := false
@@ -158,7 +171,7 @@ func (m *MapData) validateStatic() error {
 			return fmt.Errorf("solid %q has invalid kind %q", s.ID, s.Kind)
 		}
 	}
-	if !hasRamp {
+	if !hasRamp && !hasBrush {
 		return fmt.Errorf("map has no ramps for elevated floors")
 	}
 	return nil

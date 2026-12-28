@@ -229,6 +229,30 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
     expect(report.totalBytes).toBe(result.totalBytes);
   });
 
+  it('writes the BSP-derived siesta world map with collision triangles, render groups and real spawns', () => {
+    const map = JSON.parse(readFileSync(join(repoRoot, 'generated', 'data', 'maps', 'siesta.json'), 'utf8'));
+    expect(map.name).toBe('siesta');
+    expect(map.solids).toEqual([]);
+    expect(map.brush.tris.length / 9).toBeGreaterThan(10_000);
+    expect(map.brush.mats.length).toBe(map.brush.tris.length / 9);
+    expect(map.brush.render.length).toBeGreaterThan(20);
+    expect(map.brush.render[0].tex).toMatch(/^\/assets\/local\/maps\/materials\/.+\.webp$/);
+    // WorldVertexTransition groups carry both layers, the blend-mod texture and per-vertex alpha.
+    const blended = map.brush.render.filter((g: { tex2?: string; blend?: string; alpha?: number[]; pos: number[] }) => g.tex2);
+    expect(blended.length).toBeGreaterThan(10);
+    expect(blended[0].blend).toMatch(/^\/assets\/local\/maps\/materials\/.+\.webp$/);
+    expect(blended[0].alpha.length).toBe(blended[0].pos.length / 3);
+    for (const team of ['raiders', 'wardens']) {
+      expect(map.spawns[team]).toHaveLength(5);
+      expect(map.buyzones[team]).toBeTruthy();
+    }
+    expect(map.bombsites.a).toBeTruthy();
+    expect(map.bombsites.b).toBeTruthy();
+    for (const file of result.manifest.files.filter((f) => f.path.startsWith('/assets/local/maps/materials/'))) {
+      expect(existsSync(urlToGenerated(repoRoot, file.path)), file.path).toBe(true);
+    }
+  });
+
   it('resolves every weapon icon, model and item icon to files in generated/', async () => {
     const manifest = result.manifest;
     const vpk = openVPK(join(sourceDir ?? '', 'pak01_dir.vpk'));

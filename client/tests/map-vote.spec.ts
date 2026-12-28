@@ -145,9 +145,9 @@ test('map-vote: match-end vote overlay rotates siesta -> medina and the next mat
       const res = await fetch(`${baseURL}/api/map?map=${id}`);
       expect(res.status).toBe(200);
       expect(res.headers.get('content-type')).toContain('application/json');
-      const map = (await res.json()) as { name: string; solids: unknown[] };
+      const map = (await res.json()) as { name: string; solids: unknown[]; brush?: { tris: number[] } };
       expect(map.name).toBe(id);
-      return map.solids.length;
+      return map.solids.length + (map.brush ? Math.floor(map.brush.tris.length / 9) : 0);
     };
     const siestaSolids = await solidsOf('siesta');
     const medinaSolids = await solidsOf('medina');

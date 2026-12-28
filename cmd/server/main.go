@@ -57,7 +57,10 @@ func run(addr string, seed int64) error {
 
 	maps := make([]lobby.MapSource, 0, len(webstrike.MapIDs))
 	for _, id := range webstrike.MapIDs {
-		raw, err := fs.ReadFile(webstrike.MapsFS, "shared/map/"+id+".json")
+		raw, err := fs.ReadFile(webstrike.Generated, "generated/data/maps/"+id+".json")
+		if err != nil {
+			raw, err = fs.ReadFile(webstrike.MapsFS, "shared/map/"+id+".json")
+		}
 		if err != nil {
 			return fmt.Errorf("embedded map %s: %w", id, err)
 		}

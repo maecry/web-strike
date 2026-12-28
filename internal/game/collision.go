@@ -34,6 +34,9 @@ func (w *World) eachNear(minX, maxX, minZ, maxZ float64, fn func(s *Solid)) {
 // tolerance so walking and jumping along a slope is not treated as a wall,
 // while a ramp's tall end still blocks a hull at grade.
 func (w *World) hullBlockedAt(pos Vec3, hw, h, step float64) bool {
+	if len(w.tris) > 0 {
+		return w.hullBlockedTris(pos, hw, h, step)
+	}
 	minX, maxX := pos.X-hw, pos.X+hw
 	minZ, maxZ := pos.Z-hw, pos.Z+hw
 	blocked := false
@@ -66,6 +69,9 @@ func (w *World) hullBlockedAt(pos Vec3, hw, h, step float64) bool {
 // groundHeight returns the highest support surface at or below maxY under the
 // hull footprint (boxes' tops and ramp surfaces).
 func (w *World) groundHeight(pos Vec3, maxY, hw float64) (float64, bool) {
+	if len(w.tris) > 0 {
+		return w.groundHeightTris(pos, maxY, hw)
+	}
 	minX, maxX := pos.X-hw, pos.X+hw
 	minZ, maxZ := pos.Z-hw, pos.Z+hw
 	best, found := math.Inf(-1), false
@@ -89,6 +95,9 @@ func (w *World) groundHeight(pos Vec3, maxY, hw float64) (float64, bool) {
 // ceilingHeight returns the lowest box underside strictly above minY over the
 // hull footprint. Ramps are terrain, never ceilings.
 func (w *World) ceilingHeight(pos Vec3, hw, minY float64) (float64, bool) {
+	if len(w.tris) > 0 {
+		return w.ceilingHeightTris(pos, hw, minY)
+	}
 	minX, maxX := pos.X-hw, pos.X+hw
 	minZ, maxZ := pos.Z-hw, pos.Z+hw
 	best, found := math.Inf(1), false
