@@ -55,7 +55,11 @@ export const RECOIL_RECOVER_S = 0.15;
 export const DRAW_RISE_S = 0.45;
 const MAX_DELTA_S = 0.1;
 const MUZZLE_FLASH_S = 0.05;
-const VIEW_FOV = 54;
+// client.dll "Desktop" viewmodel preset (IDA sub_1038E820): viewmodel_fov 60, offsets 1/1/-1.
+const VIEW_FOV = 60;
+const GLOVE_MODEL_URL = '/assets/local/models/weapons/v_glove_hardknuckle_black';
+// Shrink the reference viewmodels to the CS:GO on-screen framing.
+const VIEWMODEL_SCALE = 0.85;
 
 const DEFAULT_POSE: ViewModelPose = { x: 8.4, y: -7.2, z: -15.5, rx: 0.04, ry: Math.PI + 0.12, rz: -0.06, scale: 1 };
 const P = Math.PI;
@@ -180,7 +184,7 @@ export function viewmodelTransform(
     rx: pose.rx + anim.swayX * 0.02 - anim.kick * 0.08 - reload * 0.55 - anim.rise * 0.35 + inspect.rx,
     ry: pose.ry + anim.swayY * 0.02 + reload * 0.25 + inspect.ry,
     rz: pose.rz + reload * 0.45 + anim.swayY * 0.015 + inspect.rz,
-    scale: pose.scale,
+    scale: pose.scale * VIEWMODEL_SCALE,
   };
 }
 
@@ -324,11 +328,17 @@ export class ViewModel {
   private readonly models = new Map<string, { group: THREE.Group; stats: SourceModelStats }>();
   private readonly loading = new Map<string, Promise<void>>();
   private readonly failed = new Set<string>();
-  private readonly armModels = new Map<Team, { group: THREE.Group; bones: THREE.Bone[]; rest: Map<THREE.Bone, THREE.Matrix4>; triangles: number }>();
+  private readonly armModels = new Map<
+    Team,
+    {
+      parts: { group: THREE.Group; bones: THREE.Bone[]; rest: Map<THREE.Bone, THREE.Matrix4>; triangles: number }[];
+      triangles: number;
+    }
+  >();
   private readonly armLoading = new Map<Team, Promise<void>>();
   private readonly armFailed = new Set<Team>();
   private armTeam: Team | null = null;
-  private currentArms: THREE.Group | null = null;
+  private currentArms: THREE.Group[] = [];
   /** True while a horizontal knife waits for the default blade skeleton to pose its arms. */
   private armsPending = false;
   private readonly anim = freshViewModelAnim();
@@ -438,18 +448,26 @@ export class ViewModel {
     if (existing) return existing;
     const url = this.armUrl(team);
     if (!url || this.armModels.has(team) || this.armFailed.has(team)) return Promise.resolve();
-    const task = loadSourceModel(url)
-      .then((loaded) => {
+    const task = Promise.all([loadSourceModel(url), loadSourceModel(GLOVE_MODEL_URL).catch(() => null)])
+      .then(([loaded, glove]) => {
         this.armLoading.delete(team);
         if (this.disposed) {
           disposeObject(loaded.group);
+          if (glove) disposeObject(glove.group);
           return;
         }
-        prepareSourceGroup(loaded.group);
-        loaded.group.updateMatrixWorld(true);
-        const rest = new Map<THREE.Bone, THREE.Matrix4>();
-        for (const bone of loaded.bones) rest.set(bone, bone.matrix.clone());
-        this.armModels.set(team, { group: loaded.group, bones: loaded.bones, rest, triangles: countTriangles(loaded.group) });
+        const sources = glove ? [loaded, glove] : [loaded];
+        const parts: { group: THREE.Group; bones: THREE.Bone[]; rest: Map<THREE.Bone, THREE.Matrix4>; triangles: number }[] = [];
+        let triangles = 0;
+        for (const source of sources) {
+          prepareSourceGroup(source.group);
+          source.group.updateMatrixWorld(true);
+          const rest = new Map<THREE.Bone, THREE.Matrix4>();
+          for (const bone of source.bones) rest.set(bone, bone.matrix.clone());
+          parts.push({ group: source.group, bones: source.bones, rest, triangles: countTriangles(source.group) });
+          triangles += countTriangles(source.group);
+        }
+        this.armModels.set(team, { parts, triangles });
         if (this.armTeam === team && this.currentModel) this.syncArms(this.currentModel);
       })
       .catch(() => {
@@ -462,10 +480,8 @@ export class ViewModel {
 
   /** Detaches the previous arms and attaches the current team's arms posed onto the weapon skeleton. */
   private syncArms(weaponGroup: THREE.Group): void {
-    if (this.currentArms) {
-      this.currentArms.removeFromParent();
-      this.currentArms = null;
-    }
+    for (const part of this.currentArms) part.removeFromParent();
+    this.currentArms = [];
     const team = this.armTeam;
     if (!team) return;
     const entry = this._currentId ? this.models.get(this._currentId) : undefined;
@@ -495,12 +511,14 @@ export class ViewModel {
       poseGroup = blade.group;
     }
     this.armsPending = false;
-    applyArmPose(poseGroup, arms.bones, arms.rest);
-    arms.group.rotation.x = -Math.PI / 2;
     const [ax, ay, az] = armsOffset(this._currentId);
-    arms.group.position.set(ax, az, -ay); // Source (x,y,z) -> root-local Three (x, z, -y)
-    this.root.add(arms.group);
-    this.currentArms = arms.group;
+    for (const part of arms.parts) {
+      applyArmPose(poseGroup, part.bones, part.rest);
+      part.group.rotation.x = -Math.PI / 2;
+      part.group.position.set(ax, az, -ay); // Source (x,y,z) -> root-local Three (x, z, -y)
+      this.root.add(part.group);
+      this.currentArms.push(part.group);
+    }
     this.currentTriangles += arms.triangles;
   }
 
@@ -578,9 +596,9 @@ export class ViewModel {
 
   private detach(): void {
     if (this.currentModel) this.currentModel.removeFromParent();
-    if (this.currentArms) this.currentArms.removeFromParent();
+    for (const part of this.currentArms) part.removeFromParent();
     this.currentModel = null;
-    this.currentArms = null;
+    this.currentArms = [];
     this.currentTriangles = 0;
     this.armsPending = false;
   }
@@ -712,12 +730,12 @@ export class ViewModel {
     this.disposed = true;
     this.detach();
     for (const entry of this.models.values()) disposeObject(entry.group);
-    for (const entry of this.armModels.values()) disposeObject(entry.group);
+    for (const entry of this.armModels.values()) for (const part of entry.parts) disposeObject(part.group);
     this.models.clear();
     this.loading.clear();
     this.armModels.clear();
     this.armLoading.clear();
-    this.currentArms = null;
+    this.currentArms = [];
     this.root.removeFromParent();
     this.muzzle.removeFromParent();
     (this.muzzle.material as THREE.SpriteMaterial).dispose();

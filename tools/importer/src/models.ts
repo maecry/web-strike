@@ -14,6 +14,9 @@ export const OPERATOR_MODELS = {
 
 const MODEL_URL_PREFIX = '/assets/local/models/';
 const MODEL_ASSETS_PREFIX = '/assets/';
+/** Default first-person gloves (the default glove model name in client.dll). */
+const GLOVE_MODEL_URL = '/assets/local/models/weapons/v_glove_hardknuckle_black';
+const GLOVE_MODEL_VPK_BASE = 'models/weapons/v_models/arms/glove_hardknuckle/v_glove_hardknuckle_black';
 const MODEL_TEXTURE_MAX_SIZE = 1024;
 const MDL_VERSION = 49;
 
@@ -220,6 +223,31 @@ export async function runModelStage(
     await extractModelBundle(vpk, outDir, entry.model.view, manifestFiles, entry.referenceModelBase);
     added.push(...manifestFiles.slice(before));
     arms[entry.team] = entry.model.view;
+  }
+  // Default first-person glove model (client.dll default glove; overlays the bare hands).
+  {
+    const before = manifestFiles.length;
+    await extractModelBundle(vpk, outDir, GLOVE_MODEL_URL, manifestFiles, GLOVE_MODEL_VPK_BASE);
+    // The glove MDL searches its material under the bare-hands cdtexture, so mirror it there.
+    const gloveMaterial = 'materials/models/weapons/v_models/arms/glove_hardknuckle/glove_hardknuckle_black';
+    const vmtEntry = vpk.find(`${gloveMaterial}.vmt`);
+    const vtfEntry = vpk.find(`${gloveMaterial}.vtf`);
+    if (vmtEntry && vtfEntry) {
+      const alias = '/assets/local/materials/models/weapons/v_models/arms/bare/glove_hardknuckle_black';
+      const pending = [
+        { urlPath: `${alias}.vmt`, data: vpk.read(vmtEntry) },
+        { urlPath: `${alias}.webp`, data: (await encodeVtfWebp(vpk.read(vtfEntry), MODEL_TEXTURE_MAX_SIZE, { opaque: true })).data },
+      ];
+      const listed = new Set(manifestFiles.map((file) => file.path));
+      for (const asset of pending) {
+        writeAsset(outDir, asset.urlPath, asset.data);
+        if (!listed.has(asset.urlPath)) {
+          manifestFiles.push(fileRecord(asset.urlPath, asset.data));
+          listed.add(asset.urlPath);
+        }
+      }
+    }
+    added.push(...manifestFiles.slice(before));
   }
   return { operators, arms, files: added };
 }

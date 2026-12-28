@@ -79,15 +79,6 @@ export class Hud {
     this.container.setAttribute('aria-hidden', 'true');
     root.appendChild(this.container);
 
-    const tl = document.createElement('div');
-    tl.className = 'hud-corner hud-tl';
-    const moneyLabel = document.createElement('div');
-    moneyLabel.className = 'hud-label';
-    moneyLabel.textContent = 'Cash';
-    tl.appendChild(moneyLabel);
-    this.moneyEl = el('div', 'hud-money', 'hud-money', tl);
-    this.container.appendChild(tl);
-
     const top = document.createElement('div');
     top.className = 'hud-top';
     this.scoreRaidersEl = el('span', 'hud-score-raiders', 'hud-score hud-score-raiders', top);
@@ -99,22 +90,24 @@ export class Hud {
 
     const bl = document.createElement('div');
     bl.className = 'hud-corner hud-bl';
+    this.moneyEl = el('div', 'hud-money', 'hud-money', bl);
+    const stats = document.createElement('div');
+    stats.className = 'hud-stats';
+    bl.appendChild(stats);
     const hp = document.createElement('div');
-    hp.className = 'hud-stat';
-    const hpLabel = document.createElement('span');
-    hpLabel.className = 'hud-label';
-    hpLabel.textContent = 'HP';
-    hp.appendChild(hpLabel);
+    hp.className = 'hud-stat hud-stat-hp';
+    const hpIcon = document.createElement('span');
+    hpIcon.className = 'hud-ico hud-ico-hp';
+    hp.appendChild(hpIcon);
     this.healthEl = el('span', 'hud-health', 'hud-health', hp);
-    bl.appendChild(hp);
+    stats.appendChild(hp);
     const ar = document.createElement('div');
-    ar.className = 'hud-stat';
-    const arLabel = document.createElement('span');
-    arLabel.className = 'hud-label';
-    arLabel.textContent = 'Armor';
-    ar.appendChild(arLabel);
+    ar.className = 'hud-stat hud-stat-armor';
+    const arIcon = document.createElement('span');
+    arIcon.className = 'hud-ico hud-ico-armor';
+    ar.appendChild(arIcon);
     this.armorEl = el('span', 'hud-armor', 'hud-armor', ar);
-    bl.appendChild(ar);
+    stats.appendChild(ar);
     this.container.appendChild(bl);
 
     const br = document.createElement('div');
