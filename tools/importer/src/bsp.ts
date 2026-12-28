@@ -542,6 +542,7 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
   // World faces collide; placed brush-entity models (func_brush roofs, beams,
   // door trims) are decorative (Solidity 0) and only render at their entity
   // origin. The CT spawn canopy is such a model (*22).
+  const wallFaces: { poly: P3[]; normal: P3; tv: { u: number[]; v: number[] }; info: MatInfo }[] = [];
   const faceJobs: { f: number; origin: P3; world: boolean }[] = [];
   for (let f = model0Faces; f < model0Faces + model0FaceCount; f++) faceJobs.push({ f, origin: [0, 0, 0], world: true });
   const originByModel = new Map<number, P3>();
@@ -581,6 +582,9 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
     if (!info.usage.render && !info.usage.collide) continue;
     const tv = texVecs(f);
     const want = faceNormal(f);
+    if (job.world && info.usage.render && !info.cutout && Math.abs(want[1]) <= 0.35) {
+      wallFaces.push({ poly: fv.map((v) => v.m), normal: want, tv, info });
+    }
     const disp = faces.readInt16LE(fo + 12);
     if (disp < 0) {
       const uv = fv.map((v) => uvFor([v.s[0] + origin[0], v.s[1] + origin[1], v.s[2] + origin[2]], tv));
@@ -695,6 +699,460 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
       addTri(info, pts[a]!.p, pts[b]!.p, pts[c]!.p, want, smooth[a]!, smooth[b]!, smooth[c]!, pts[a]!.uv, pts[b]!.uv, pts[c]!.uv, pts[a]!.alpha, pts[b]!.alpha, pts[c]!.alpha);
     }
   }
+
+  // Seal see-through openings and seams between wall planes (props/arches in the
+  // reference map hide them, but the importer only renders BSP brush faces).
+  // Filled panels are render-only so collision and navigation stay unchanged.
+  const sealWallGaps = (): void => {
+    const STEP = 4;
+    const collideRay = (ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxD: number): number => {
+      let best = maxD;
+      for (let i = 0; i < collisionTris.length; i += 9) {
+        const ax = collisionTris[i]!, ay = collisionTris[i + 1]!, az = collisionTris[i + 2]!;
+        const e1x = collisionTris[i + 3]! - ax, e1y = collisionTris[i + 4]! - ay, e1z = collisionTris[i + 5]! - az;
+        const e2x = collisionTris[i + 6]! - ax, e2y = collisionTris[i + 7]! - ay, e2z = collisionTris[i + 8]! - az;
+        const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x;
+        const det = e1x * px + e1y * py + e1z * pz;
+        if (Math.abs(det) < 1e-9) continue;
+        const inv = 1 / det;
+        const tx = ox - ax, ty = oy - ay, tz = oz - az;
+        const u = (tx * px + ty * py + tz * pz) * inv;
+        if (u < 0 || u > 1) continue;
+        const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x;
+        const v = (dx * qx + dy * qy + dz * qz) * inv;
+        if (v < 0 || u + v > 1) continue;
+        const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
+        if (t > 0.1 && t < best) best = t;
+      }
+      return best;
+    };
+    const insidePoly = (px: number, py: number, poly: [number, number][]): boolean => {
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i]![0], yi = poly[i]![1], xj = poly[j]![0], yj = poly[j]![1];
+        if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
+      }
+      return inside;
+    };
+    type WallRec = (typeof wallFaces)[number];
+    interface WallItem {
+      wf: WallRec;
+      poly: P3[];
+      uv2: [number, number][];
+      off: number;
+      umin: number;
+      umax: number;
+      vmin: number;
+      vmax: number;
+      normal: P3;
+      tv: { u: number[]; v: number[] };
+      info: MatInfo;
+    }
+    interface Cluster {
+      nx: number;
+      nz: number;
+      items: WallItem[];
+    }
+    const groups = new Map<string, { nx: number; nz: number; items: WallItem[] }>();
+    for (const wf of wallFaces) {
+      const hl = Math.hypot(wf.normal[0], wf.normal[2]);
+      if (hl < 1e-4) continue;
+      const hnx = wf.normal[0] / hl, hnz = wf.normal[2] / hl;
+      const kx = Math.round(hnx * 4) / 4, kz = Math.round(hnz * 4) / 4;
+      const key = `${kx},${kz}`;
+      let g = groups.get(key);
+      if (!g) {
+        const kl = Math.hypot(kx, kz) || 1;
+        g = { nx: kx / kl, nz: kz / kl, items: [] };
+        groups.set(key, g);
+      }
+      const u: P3 = [-g.nz, 0, g.nx];
+      const uv2 = wf.poly.map((p) => [p[0] * u[0] + p[2] * u[2], p[1]] as [number, number]);
+      let off = 0;
+      for (const p of wf.poly) off += p[0] * g.nx + p[2] * g.nz;
+      off /= wf.poly.length;
+      const us = uv2.map((p) => p[0]), vs = uv2.map((p) => p[1]);
+      g.items.push({
+        wf,
+        poly: wf.poly,
+        uv2,
+        off,
+        umin: Math.min(...us),
+        umax: Math.max(...us),
+        vmin: Math.min(...vs),
+        vmax: Math.max(...vs),
+        normal: wf.normal,
+        tv: wf.tv,
+        info: wf.info,
+      });
+    }
+    // Coarse 3D occupancy of all wall faces so edge extensions do not grow in
+    // front of unrelated walls.
+    const OCC_CELL = 32;
+    const occ = new Map<string, { wf: WallRec; minx: number; maxx: number; miny: number; maxy: number; minz: number; maxz: number }[]>();
+    const wfBox = new Map<WallRec, { minx: number; maxx: number; miny: number; maxy: number; minz: number; maxz: number }>();
+    for (const wf of wallFaces) {
+      let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity, minz = Infinity, maxz = -Infinity;
+      for (const p of wf.poly) {
+        minx = Math.min(minx, p[0]); maxx = Math.max(maxx, p[0]);
+        miny = Math.min(miny, p[1]); maxy = Math.max(maxy, p[1]);
+        minz = Math.min(minz, p[2]); maxz = Math.max(maxz, p[2]);
+      }
+      const box = { minx: minx - 2, maxx: maxx + 2, miny: miny - 2, maxy: maxy + 2, minz: minz - 2, maxz: maxz + 2 };
+      wfBox.set(wf, box);
+      const rec = { wf, minx, maxx, miny, maxy, minz, maxz };
+      for (let cx = Math.floor(minx / OCC_CELL); cx <= Math.floor(maxx / OCC_CELL); cx++) {
+        for (let cy = Math.floor(miny / OCC_CELL); cy <= Math.floor(maxy / OCC_CELL); cy++) {
+          for (let cz = Math.floor(minz / OCC_CELL); cz <= Math.floor(maxz / OCC_CELL); cz++) {
+            const key = `${cx},${cy},${cz}`;
+            const arr = occ.get(key);
+            if (arr) arr.push(rec);
+            else occ.set(key, [rec]);
+          }
+        }
+      }
+    }
+    const occNear = (x: number, y: number, z: number, exclude: Set<WallRec>): boolean => {
+      const arr = occ.get(`${Math.floor(x / OCC_CELL)},${Math.floor(y / OCC_CELL)},${Math.floor(z / OCC_CELL)}`);
+      if (!arr) return false;
+      for (const r of arr) {
+        if (exclude.has(r.wf)) continue;
+        const b = wfBox.get(r.wf)!;
+        if (x >= b.minx && x <= b.maxx && y >= b.miny && y <= b.maxy && z >= b.minz && z <= b.maxz) return true;
+      }
+      return false;
+    };
+    let filledHoles = 0;
+    let filledSeams = 0;
+    for (const g of groups.values()) {
+      const n: P3 = [g.nx, 0, g.nz];
+      const eu: P3 = [-g.nz, 0, g.nx];
+      const items = g.items;
+      if (items.length < 2) continue;
+      const par = items.map((_, i) => i);
+      const find = (i: number): number => {
+        while (par[i] !== i) {
+          par[i] = par[par[i]!]!;
+          i = par[i]!;
+        }
+        return i;
+      };
+      const uni = (a: number, b: number): void => {
+        const ra = find(a), rb = find(b);
+        if (ra !== rb) par[rb] = ra;
+      };
+      for (let i = 0; i < items.length; i++) {
+        const a = items[i]!;
+        for (let j = i + 1; j < items.length; j++) {
+          const b = items[j]!;
+          if (Math.abs(a.off - b.off) > 24) continue;
+          if (a.umin > b.umax + 64 || b.umin > a.umax + 64) continue;
+          if (a.vmin > b.vmax + 64 || b.vmin > a.vmax + 64) continue;
+          uni(i, j);
+        }
+      }
+      const byRoot = new Map<number, WallItem[]>();
+      for (let i = 0; i < items.length; i++) {
+        const r = find(i);
+        const arr = byRoot.get(r);
+        if (arr) arr.push(items[i]!);
+        else byRoot.set(r, [items[i]!]);
+      }
+      for (const arr of byRoot.values()) {
+        if (arr.length < 2) continue;
+        const cl: Cluster = { nx: g.nx, nz: g.nz, items: arr };
+        let umin = Infinity, umax = -Infinity, vmin = Infinity, vmax = -Infinity;
+        let offAvg = 0;
+        for (const it of arr) {
+          umin = Math.min(umin, it.umin);
+          umax = Math.max(umax, it.umax);
+          vmin = Math.min(vmin, it.vmin);
+          vmax = Math.max(vmax, it.vmax);
+          offAvg += it.off;
+        }
+        offAvg /= arr.length;
+        const w = Math.ceil((umax - umin) / STEP), h = Math.ceil((vmax - vmin) / STEP);
+        if (w < 1 || h < 1 || w * h > 400000) continue;
+        const grid = new Uint8Array(w * h);
+        for (const it of arr) {
+          const su = Math.max(0, Math.floor((it.umin - umin) / STEP) - 1), euI = Math.min(w - 1, Math.ceil((it.umax - umin) / STEP) + 1);
+          const sv = Math.max(0, Math.floor((it.vmin - vmin) / STEP) - 1), evI = Math.min(h - 1, Math.ceil((it.vmax - vmin) / STEP) + 1);
+          for (let iv = sv; iv <= evI; iv++) {
+            for (let iu = su; iu <= euI; iu++) {
+              if (grid[iv * w + iu]) continue;
+              const px = umin + (iu + 0.5) * STEP, py = vmin + (iv + 0.5) * STEP;
+              if (insidePoly(px, py, it.uv2)) grid[iv * w + iu] = 1;
+            }
+          }
+        }
+        // Filled-cell presence in each direction on the same row/column.
+        const left = new Uint8Array(w * h), right = new Uint8Array(w * h), down = new Uint8Array(w * h), up = new Uint8Array(w * h);
+        for (let iv = 0; iv < h; iv++) {
+          let seen = 0;
+          for (let iu = 0; iu < w; iu++) { left[iv * w + iu] = seen; if (grid[iv * w + iu]) seen = 1; }
+          seen = 0;
+          for (let iu = w - 1; iu >= 0; iu--) { right[iv * w + iu] = seen; if (grid[iv * w + iu]) seen = 1; }
+        }
+        for (let iu = 0; iu < w; iu++) {
+          let seen = 0;
+          for (let iv = 0; iv < h; iv++) { down[iv * w + iu] = seen; if (grid[iv * w + iu]) seen = 1; }
+          seen = 0;
+          for (let iv = h - 1; iv >= 0; iv--) { up[iv * w + iu] = seen; if (grid[iv * w + iu]) seen = 1; }
+        }
+        const pickFace = (cands: WallItem[], uc: number, vc: number): WallItem => {
+          let best = cands[0]!;
+          let bestScore = Infinity;
+          let bestOff = -Infinity;
+          for (const it of cands) {
+            const du = uc < it.umin ? it.umin - uc : uc > it.umax ? uc - it.umax : 0;
+            const dv = vc < it.vmin ? it.vmin - vc : vc > it.vmax ? vc - it.vmax : 0;
+            const d = Math.hypot(du, dv);
+            if (d < bestScore - 1e-6 || (Math.abs(d - bestScore) <= 1e-6 && it.off > bestOff)) {
+              best = it;
+              bestScore = d;
+              bestOff = it.off;
+            }
+          }
+          return best;
+        };
+        const selectFace = (uc: number, vc: number): WallItem => {
+          const hit = arr.filter((it) => insidePoly(uc, vc, it.uv2));
+          if (hit.length) {
+            let best = hit[0]!;
+            for (const it of hit) if (it.off > best.off) best = it;
+            return best;
+          }
+          return pickFace(arr, uc, vc);
+        };
+        const pAt = (meta: WallItem, uu: number, vv: number): P3 => [
+          r2(uu * eu[0] + meta.off * n[0]),
+          r2(vv),
+          r2(uu * eu[2] + meta.off * n[2]),
+        ];
+        const emitRect = (meta: WallItem, u0: number, u1: number, v0: number, v1: number): void => {
+          const A = pAt(meta, u0, v0), B = pAt(meta, u1, v0), C = pAt(meta, u1, v1), D = pAt(meta, u0, v1);
+          const uvOf = (p: P3): [number, number] => uvFor([p[0], -p[2], p[1]], meta.tv);
+          const want = meta.normal;
+          addTri(meta.info, A, B, C, want, want, want, want, uvOf(A), uvOf(B), uvOf(C), 0, 0, 0, false, true);
+          addTri(meta.info, A, C, D, want, want, want, want, uvOf(A), uvOf(C), uvOf(D), 0, 0, 0, false, true);
+        };
+        const isPassable = (cx: number, cy: number, cz: number, bottom: number, width: number): boolean => {
+          if (width <= 36) return false;
+          const ax = cl.nx, az = cl.nz;
+          const depth = collideRay(cx + ax * 8, cy, cz + az * 8, -ax, 0, -az, 120);
+          if (depth < 60) return false;
+          const f1 = rayDownFloor(collisionTris, cx - ax * 48, cz - az * 48, bottom + 80);
+          const f2 = rayDownFloor(collisionTris, cx - ax * 112, cz - az * 112, bottom + 80);
+          return f1 !== null && Math.abs(f1 - bottom) <= 28 && f2 !== null && Math.abs(f2 - bottom) <= 36;
+        };
+        interface Run {
+          s: number;
+          e: number;
+          v0: number;
+          v1: number;
+          meta: WallItem;
+        }
+        const emitRuns = (runs: Run[]): void => {
+          for (const r of runs) {
+            emitRect(r.meta, umin + r.s * STEP, umin + (r.e + 1) * STEP, vmin + r.v0 * STEP, vmin + (r.v1 + 1) * STEP);
+          }
+        };
+        // Pass 1: enclosed openings (windows, arches, niches, wall holes).
+        const seen = new Uint8Array(w * h);
+        for (let start = 0; start < w * h; start++) {
+          if (grid[start] || seen[start]) continue;
+          const stack = [start];
+          seen[start] = 1;
+          const cells: number[] = [];
+          let iu0 = w, iu1 = -1, iv0 = h, iv1 = -1;
+          let bl = 0, br = 0, bb = 0, bt = 0;
+          while (stack.length) {
+            const c = stack.pop()!;
+            cells.push(c);
+            const iu = c % w, iv = (c / w) | 0;
+            if (iu < iu0) iu0 = iu;
+            if (iu > iu1) iu1 = iu;
+            if (iv < iv0) iv0 = iv;
+            if (iv > iv1) iv1 = iv;
+            bl += left[c]!;
+            br += right[c]!;
+            bb += down[c]!;
+            bt += up[c]!;
+            for (const [du, dv] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+              const nu = iu + du, nv = iv + dv;
+              if (nu < 0 || nu >= w || nv < 0 || nv >= h) continue;
+              const ni = nv * w + nu;
+              if (seen[ni] || grid[ni]) continue;
+              seen[ni] = 1;
+              stack.push(ni);
+            }
+          }
+          const cnt = cells.length;
+          const fl = bl / cnt, fr = br / cnt, fb = bb / cnt, ft = bt / cnt;
+          const ww = (iu1 - iu0 + 1) * STEP, hh = (iv1 - iv0 + 1) * STEP;
+          const area = cnt * STEP * STEP;
+          const ok =
+            (fl > 0.75 && fr > 0.75 && ft > 0.75) ||
+            (fl > 0.75 && fr > 0.75 && ww <= 48 && hh <= 320) ||
+            (fb > 0.75 && ft > 0.75 && hh <= 48 && ww <= 320);
+          if (!ok || area < 16 || ww > 320 || hh > 420) continue;
+          const uc = umin + ((iu0 + iu1 + 1) / 2) * STEP;
+          const vc = vmin + ((iv0 + iv1 + 1) / 2) * STEP;
+          const bottom = vmin + iv0 * STEP;
+          const wx = uc * eu[0] + offAvg * n[0], wz = uc * eu[2] + offAvg * n[2];
+          if (isPassable(wx, vc, wz, bottom, ww)) continue;
+          const contact = new Map<WallItem, number>();
+          for (const c of cells) {
+            const iu = c % w, iv = (c / w) | 0;
+            for (const [du, dv] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+              const nu = iu + du, nv = iv + dv;
+              if (nu < 0 || nu >= w || nv < 0 || nv >= h) continue;
+              const ni = nv * w + nu;
+              if (grid[ni] !== 1) continue;
+              const pu = umin + (nu + 0.5) * STEP, pv = vmin + (nv + 0.5) * STEP;
+              for (const it of arr) {
+                if (insidePoly(pu, pv, it.uv2)) contact.set(it, (contact.get(it) ?? 0) + 1);
+              }
+            }
+          }
+          let meta: WallItem;
+          if (contact.size) {
+            let bestC = -1;
+            meta = arr[0]!;
+            for (const [it, cnt] of contact) {
+              if (cnt > bestC || (cnt === bestC && it.off > meta.off)) {
+                bestC = cnt;
+                meta = it;
+              }
+            }
+          } else {
+            meta = selectFace(uc, vc);
+          }
+          const rows = new Map<number, number[]>();
+          for (const c of cells) {
+            const iu = c % w, iv = (c / w) | 0;
+            const row = rows.get(iv);
+            if (row) row.push(iu);
+            else rows.set(iv, [iu]);
+            grid[c] = 1;
+          }
+          let active: Run[] = [];
+          for (let iv = iv0; iv <= iv1; iv++) {
+            const ius = (rows.get(iv) ?? []).sort((a, b) => a - b);
+            const runs: { s: number; e: number }[] = [];
+            for (const iu of ius) {
+              const last = runs[runs.length - 1];
+              if (last && last.e === iu - 1) last.e = iu;
+              else runs.push({ s: iu, e: iu });
+            }
+            const next: Run[] = [];
+            for (const r of runs) {
+              const prev = active.find((a) => a.s === r.s && a.e === r.e);
+              if (prev) {
+                prev.v1 = iv;
+                next.push(prev);
+              } else {
+                next.push({ s: r.s, e: r.e, v0: iv, v1: iv, meta });
+              }
+            }
+            for (const a of active) if (!next.includes(a)) emitRuns([a]);
+            active = next;
+          }
+          emitRuns(active);
+          filledHoles++;
+        }
+        // Pass 1b: extend exposed vertical side edges of wall panels by 12u in-plane
+        // so small corner gaps between perpendicular walls stay sealed.
+        const arrWfs = new Set(arr.map((it) => it.wf));
+        for (const it of arr) {
+          if (it.umax - it.umin < 48) continue;
+          const poly = it.uv2;
+          let cu2 = 0;
+          for (const p of poly) cu2 += p[0]!;
+          cu2 /= poly.length;
+          const extMeta: WallItem = { ...it, off: it.off + 0.1 };
+          for (let i = 0; i < poly.length; i++) {
+            const j = (i + 1) % poly.length;
+            const u1 = poly[i]![0], v1 = poly[i]![1], u2 = poly[j]![0], v2 = poly[j]![1];
+            if (Math.abs(u1 - u2) >= 0.5) continue;
+            const vlo = Math.min(v1, v2), vhi = Math.max(v1, v2);
+            if (vhi - vlo < 4) continue;
+            const ue = (u1 + u2) / 2, midV = (vlo + vhi) / 2;
+            let dir = cu2 < ue ? 1 : -1;
+            if (insidePoly(ue + dir * 2, midV, poly)) dir = -dir;
+            let covered = false;
+            for (const other of arr) {
+              if (other === it) continue;
+              if (insidePoly(ue + dir * 3, midV, other.uv2)) { covered = true; break; }
+            }
+            if (covered) continue;
+            const EXT = 12;
+            const u0 = dir > 0 ? ue : ue - EXT;
+            const u1e = dir > 0 ? ue + EXT : ue;
+            const uc = ue + dir * (EXT / 2);
+            const nrm = it.wf.normal;
+            const nl = Math.hypot(nrm[0], nrm[1], nrm[2]) || 1;
+            let blocked = false;
+            for (const sv of [vlo + 2, midV, vhi - 2]) {
+              const p = pAt(extMeta, uc, sv);
+              for (const d of [2, 6, 12, 20, 36, 64]) {
+                if (occNear(p[0] - (nrm[0] / nl) * d, p[1] - (nrm[1] / nl) * d, p[2] - (nrm[2] / nl) * d, arrWfs)) {
+                  blocked = true;
+                  break;
+                }
+              }
+              if (blocked) break;
+            }
+            if (blocked) continue;
+            emitRect(extMeta, u0, u1e, vlo, vhi);
+            filledSeams++;
+          }
+        }
+        // Pass 2: narrow vertical seams / notches between wall panels (<=64u wide),
+        // scanned exactly per row so sub-cell slits are sealed too.
+        for (let yline = vmin + STEP / 2; yline < vmax; yline += STEP) {
+          const spans: [number, number][] = [];
+          for (const it of arr) {
+            if (yline < it.vmin || yline > it.vmax) continue;
+            const xs: number[] = [];
+            const poly = it.uv2;
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+              const x1 = poly[j]![0], y1 = poly[j]![1], x2 = poly[i]![0], y2 = poly[i]![1];
+              if (y1 <= yline !== y2 <= yline) xs.push(x1 + ((yline - y1) * (x2 - x1)) / (y2 - y1));
+            }
+            xs.sort((a, b) => a - b);
+            for (let k = 0; k + 1 < xs.length; k += 2) spans.push([xs[k]!, xs[k + 1]!]);
+          }
+          if (spans.length < 2) continue;
+          spans.sort((a, b) => a[0] - b[0]);
+          const merged: [number, number][] = [];
+          for (const sp of spans) {
+            const last = merged[merged.length - 1];
+            if (last && sp[0] <= last[1] + 0.25) last[1] = Math.max(last[1], sp[1]);
+            else merged.push([sp[0], sp[1]]);
+          }
+          for (let k = 1; k < merged.length; k++) {
+            const s = merged[k - 1]![1], e = merged[k]![0];
+            const width = e - s;
+            if (width < 0.5 || width > 64) continue;
+            const leftNear = arr.filter((it) => insidePoly(s - 0.1, yline, it.uv2));
+            const rightNear = arr.filter((it) => insidePoly(e + 0.1, yline, it.uv2));
+            let leftPick = leftNear[0] ?? pickFace(arr, s - 1, yline);
+            for (const it of leftNear) if (it.off > leftPick!.off) leftPick = it;
+            let rightPick = rightNear[0] ?? pickFace(arr, e + 1, yline);
+            for (const it of rightNear) if (it.off > rightPick!.off) rightPick = it;
+            const meta = leftPick!.off >= rightPick!.off ? leftPick! : rightPick!;
+            // Overlap the recessed side so diagonal sight lines cannot slip around the corner.
+            const extS = leftPick!.off < meta.off - 0.5 ? meta.off - leftPick!.off + 8 : 1;
+            const extE = rightPick!.off < meta.off - 0.5 ? meta.off - rightPick!.off + 8 : 1;
+            emitRect(meta, s - extS, e + extE, yline - STEP / 2, yline + STEP / 2);
+            filledSeams++;
+          }
+        }
+      }
+    }
+  };
+  sealWallGaps();
 
   // Spawns from real info_player_* entities, snapped onto the collision floor.
   const spawns: BrushMapData['spawns'] = { raiders: [], wardens: [] };

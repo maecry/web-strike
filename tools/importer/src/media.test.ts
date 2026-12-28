@@ -260,6 +260,48 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
       return false;
     });
     expect(canopy, 'Warden spawn canopy brush model').toBe(true);
+    // Former see-through wall holes and corner gaps must now be covered by render
+    // panels (spawn wall pot/slot holes, west arch, wall corner notches).
+    const pointTriDist = (p: number[], v: number[]): number => {
+      const a = [v[0]!, v[1]!, v[2]!], b = [v[3]!, v[4]!, v[5]!], c = [v[6]!, v[7]!, v[8]!];
+      const nx = (b[1]! - a[1]!) * (c[2]! - a[2]!) - (b[2]! - a[2]!) * (c[1]! - a[1]!);
+      const ny = (b[2]! - a[2]!) * (c[0]! - a[0]!) - (b[0]! - a[0]!) * (c[2]! - a[2]!);
+      const nz = (b[0]! - a[0]!) * (c[1]! - a[1]!) - (b[1]! - a[1]!) * (c[0]! - a[0]!);
+      const nl = Math.hypot(nx, ny, nz);
+      if (nl < 1e-9) return Infinity;
+      const d = ((p[0]! - a[0]!) * nx + (p[1]! - a[1]!) * ny + (p[2]! - a[2]!) * nz) / nl;
+      const q = [p[0]! - (nx / nl) * d, p[1]! - (ny / nl) * d, p[2]! - (nz / nl) * d];
+      const dot = (u: number[], w: number[]): number => u[0]! * w[0]! + u[1]! * w[1]! + u[2]! * w[2]!;
+      const sub = (u: number[], w: number[]): number[] => [u[0]! - w[0]!, u[1]! - w[1]!, u[2]! - w[2]!];
+      const v0 = sub(c, a), v1 = sub(b, a), v2 = sub(q, a);
+      const d00 = dot(v0, v0), d01 = dot(v0, v1), d11 = dot(v1, v1), d20 = dot(v2, v0), d21 = dot(v2, v1);
+      const den = d00 * d11 - d01 * d01;
+      const vv = (d11 * d20 - d01 * d21) / den, ww = (d00 * d21 - d01 * d20) / den, uu = 1 - vv - ww;
+      if (uu >= -0.01 && vv >= -0.01 && ww >= -0.01) return Math.abs(d);
+      const seg = (s: number[], e: number[]): number => {
+        const ab = sub(e, s), al = dot(ab, ab);
+        const t = al ? Math.max(0, Math.min(1, dot(sub(p, s), ab) / al)) : 0;
+        return Math.hypot(p[0]! - s[0]! - ab[0]! * t, p[1]! - s[1]! - ab[1]! * t, p[2]! - s[2]! - ab[2]! * t);
+      };
+      return Math.min(seg(a, b), seg(b, c), seg(c, a));
+    };
+    const wallPoints: [string, number[]][] = [
+      ['warden spawn pot hole', [368, -8, -2032]],
+      ['warden spawn slot hole', [238, 2, -2032]],
+      ['west arch opening', [-592, 56, -1856]],
+      ['warden spawn wall corner', [520, -30, -2048]],
+      ['courtyard wall corner', [435, -30, -2872]],
+    ];
+    for (const [label, point] of wallPoints) {
+      let nearest = Infinity;
+      for (const group of map.brush.render as { pos: number[] }[]) {
+        for (let i = 0; i + 8 < group.pos.length; i += 9) {
+          const d = pointTriDist(point, group.pos.slice(i, i + 9));
+          if (d < nearest) nearest = d;
+        }
+      }
+      expect(nearest, label).toBeLessThan(2);
+    }
     // Far 3D-skybox dioramas outside the playable band must not render or collide.
     const yRange = (flat: number[]): [number, number] => {
       let min = Infinity;

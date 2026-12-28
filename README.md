@@ -439,7 +439,7 @@ callout rectangles.
 
 When the reference game files are available, the importer parses the reference bomb-defusal map BSP
 (v21: entities, planes, faces, edges, displacements, texdata, pakfile) and writes
-`generated\data\maps\siesta.json`: 60,070 collision triangles, 82 render groups (94,636 render
+`generated\data\maps\siesta.json`: 60,070 collision triangles, 82 render groups (105,550 render
 triangles), real map coordinates, team spawns snapped to the collision floor, bombsites/buy zones
 derived from brush entities and 14 callouts. World materials are converted from the reference VTFs
 to WebP; 70 groups use WorldVertexTransition (second layer, blend-modulate texture and per-vertex
@@ -450,7 +450,9 @@ and slatted wood ceiling) keep their alpha channel and render with alpha cutout.
 entity origin on top of the world faces; disabled or out-of-world models are skipped, and
 brush-entity faces are decorative (render-only). Far 3D-skybox dioramas parked outside the playable
 world band (the distant city backdrop and miniature skybox ground) are skipped so they cannot
-appear as fogged fragments in the painted sky. The HUD radar
+appear as fogged fragments in the painted sky. See-through wall openings, narrow seams and
+wall-corner notches are sealed with render-only filler panels textured from adjacent faces
+(collision stays the original BSP triangle soup). The HUD radar
 rasterizes the BSP collision triangles into a coarse floor/wall footprint when the map has no
 blockout solids. The server and client prefer `generated\data\maps\<id>.json` (or
 `/api/map?map=<id>`) and fall back to `shared\map\<id>.json` when it is absent. Collision is the
@@ -551,9 +553,9 @@ software WebGL unless noted). Re-measure with `scripts\sizes.mjs` and the tests 
 |---|---:|---:|
 | `generated\webroot` (4 files incl. built HTML/JS/CSS) | 0.8 MB | 0.2 MB |
 | `generated\assets` (384 files: compressed model textures, BSP map materials, icons, `.ani` clips) | 49.6 MB | 34.7 MB |
-| `generated\data` (4 files incl. `weapons.json` and the 18.1 MB BSP `siesta` map JSON) | 18.2 MB | 2.0 MB |
-| **Served total** (392 files) | **68.6 MB** (71,901,064 bytes) | **36.9 MB** (38,694,785 bytes) |
-| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 75.5 MB (79,132,672 bytes) | - |
+| `generated\data` (4 files incl. `weapons.json` and the 19.4 MB BSP `siesta` map JSON) | 19.4 MB | 2.1 MB |
+| **Served total** (392 files) | **69.8 MB** (73,170,228 bytes) | **37.0 MB** (38,831,283 bytes) |
+| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 76.7 MB (80,401,408 bytes) | - |
 
 Model textures are converted by the importer from the local reference VTFs to opaque WebP (max
 1024 px, quality 82) and the client's VMT loader remaps `.vtf` to `.webp`; geometry is
@@ -561,9 +563,9 @@ kept as imported (model meshes plus external `.ani` animation blocks and separat
 MDL/ANI models; no audio is extracted). BSP map materials are converted to WebP at up to
 1024 px (blend-modulate textures at 512 px; base textures with transparency keep alpha for
 cutout), one texture per unique base/second-layer VTF, and the
-map JSON stores collision and render triangles. Served total is **36.9 MB gzip / 68.6 MB raw**
-(2.0 MB gzip for the `siesta` map JSON, which is fetched once over HTTP via `/api/map` when the map
-loads), inside the **≤ 40 MB compressed initial download** budget; the executable is ~75.5 MB
+map JSON stores collision and render triangles. Served total is **37.0 MB gzip / 69.8 MB raw**
+(2.1 MB gzip for the `siesta` map JSON, which is fetched once over HTTP via `/api/map` when the map
+loads), inside the **≤ 40 MB compressed initial download** budget; the executable is ~76.7 MB
 because it embeds the raw asset snapshot. Re-measure with `node scripts/asset-size.mjs` or
 `powershell -File scripts/build.ps1 -SkipImport -SkipTests`.
 
