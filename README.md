@@ -439,12 +439,16 @@ callout rectangles.
 
 When the reference game files are available, the importer parses the reference bomb-defusal map BSP
 (v21: entities, planes, faces, edges, displacements, texdata, pakfile) and writes
-`generated\data\maps\siesta.json`: 67,286 collision triangles, 82 render groups (109,712 render
+`generated\data\maps\siesta.json`: 67,286 collision triangles, 83 render groups (109,742 render
 triangles), real map coordinates, team spawns snapped to the collision floor, bombsites/buy zones
 derived from brush entities and 14 callouts. World materials are converted from the reference VTFs
 to WebP; 69 groups use WorldVertexTransition (second layer, blend-modulate texture and per-vertex
 blend alpha from the displacement grid), rendered by a small Lambert shader patch in
-`client/src/render/mapMesh.ts`. The server and client prefer `generated\data\maps\<id>.json` (or
+`client/src/render/mapMesh.ts`. Placed `func_brush` models (the Warden-spawn canopy slab, beams,
+roll-up door trim) are rendered at their entity origin on top of the world faces; disabled or
+out-of-world models are skipped, and brush-entity faces are decorative (render-only). The HUD radar
+rasterizes the BSP collision triangles into a coarse floor/wall footprint when the map has no
+blockout solids. The server and client prefer `generated\data\maps\<id>.json` (or
 `/api/map?map=<id>`) and fall back to `shared\map\<id>.json` when it is absent. Collision is the
 same triangle soup on both sides (`internal/game/brush.go`, `client/src/sim/brushWorld.ts`):
 double-sided Möller–Trumbore raycasts with a 13-axis AABB/triangle SAT broadphase grid, footprint
@@ -542,8 +546,8 @@ software WebGL unless noted). Re-measure with `scripts\sizes.mjs` and the tests 
 | `generated\webroot` (3 files incl. built HTML/JS/CSS) | 0.8 MB | 0.2 MB |
 | `generated\assets` (384 files: compressed model textures, BSP map materials, icons, `.ani` clips) | 49.8 MB | 34.9 MB |
 | `generated\data` (3 files incl. `weapons.json` and the 21.7 MB BSP `siesta` map JSON) | 20.7 MB | 2.2 MB |
-| **Served total** (390 files) | **71.3 MB** (74,733,106 bytes) | **37.3 MB** (39,136,568 bytes) |
-| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 78.2 MB (81,963,008 bytes) | - |
+| **Served total** (390 files) | **71.3 MB** (74,738,649 bytes) | **37.3 MB** (39,138,200 bytes) |
+| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 78.2 MB (81,969,152 bytes) | - |
 
 Model textures are converted by the importer from the local reference VTFs to opaque WebP (max
 1024 px, quality 82) and the client's VMT loader remaps `.vtf` to `.webp`; geometry is
@@ -562,8 +566,8 @@ because it embeds the raw asset snapshot. Re-measure with `node scripts/asset-si
 |---|---:|---|
 | 10-client simulation tick (`TestTenClientTickBudget`, 1000 ticks of `stepOnce`) | mean 0.10–0.21 ms, p95 0.5–1.0 ms, max 1.6–2.5 ms per tick across runs (median below Windows timer resolution, reported as 0 s) | < 2 ms median; tick budget 15.6 ms at 64 Hz |
 | Server process working set during a live 2-player match (`webstrike.exe`, sampled over the final-smoke run) | max 41.9 MB RSS | < 150 MB |
-| Renderer draw calls per frame (final-smoke, last 5 s window) | 77 | ≤ 200 |
-| Renderer triangles per frame | ~122.5k | ≤ 500,000 |
+| Renderer draw calls per frame (final-smoke, last 5 s window) | 80 | ≤ 200 |
+| Renderer triangles per frame | ~122.4k | ≤ 500,000 |
 | Active smoke/fire billboards | 8 average with one bloomed smoke | ≤ 64 |
 | Active transient sprites | 0 average (no firefight in the window) | ≤ 32 |
 | Frame rate, headless Chromium / SwiftShader software WebGL, 1280×720 viewport (640×360 backing canvas) | ~28 fps average, p95 frame 50 ms | 60 fps target at 1080p integrated GPU (not measured on real hardware) |
@@ -626,8 +630,10 @@ Test suites:
   IGL per team) play full first-to-5 matches across `siesta`, `medina` and `zoco`, vote and rotate
   maps, and run a zero-vote fallback scenario, checking void/out-of-bounds/clipping/teleport/
   stuck/buy/vote/rotation invariants and writing JSON/Markdown reports (`-quick` for a short run).
-- **Client unit (Vitest)** - HUD model, radar, buy catalog/menu, prediction, protocol, map,
-  brush triangle collision, utilities helpers and FK/frameanim clip decoding (constant tracks,
+  On BSP `siesta` the nav grid uses 24 u cells (32 u on blockout maps), rejects cells whose hull
+  would overhang an unrailed ledge, and bots coast on sharp turns instead of sliding off.
+- **Client unit (Vitest)** - HUD model, radar (markers and BSP brush footprint), buy catalog/menu,
+  prediction, protocol, map, brush triangle collision, utilities helpers and FK/frameanim clip decoding (constant tracks,
   sections, bone remapping).
 - **Client e2e (Playwright, serial)** – lobby, match scene/movement, weapons, knives/inspect,
   HUD/buy/scoreboard/radar/pause, utility, model proof pages, the animation lab

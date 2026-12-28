@@ -1092,6 +1092,9 @@ func (b *Bot) aiLive(snap game.Snapshot) {
 		}
 		if len(r.path) > 0 && r.wp < len(r.path) && slowForTurn(pos, r.path, r.wp) {
 			buttons |= game.BtnWalk
+			if nearSharpTurn(pos, r.path, r.wp) && self.Vel.Len2D() > 60 {
+				forward = 0 // coast to a stop instead of sliding off a ledge on the turn
+			}
 		}
 	} else {
 		// Holding, planting, picking up or fighting are intentional stops:
@@ -1135,7 +1138,7 @@ func slowForTurn(pos game.Vec3, path []game.Vec3, wp int) bool {
 		return false
 	}
 	wpPos := path[wp]
-	if dist2D(pos, wpPos) > 64 {
+	if dist2D(pos, wpPos) > 100 {
 		return false
 	}
 	if wp == len(path)-1 {
@@ -1150,6 +1153,22 @@ func slowForTurn(pos game.Vec3, path []game.Vec3, wp int) bool {
 	}
 	cos := (ax*bx + az*bz) / (la * lb)
 	return cos < 0.906 // angle > ~25 degrees
+}
+
+// nearSharpTurn reports whether the bot is close enough to a turning waypoint
+// that releasing forward lets friction stop it before the next leg.
+func nearSharpTurn(pos game.Vec3, path []game.Vec3, wp int) bool {
+	if wp >= len(path)-1 || dist2D(pos, path[wp]) > 16 {
+		return false
+	}
+	next := path[wp+1]
+	ax, az := path[wp].X-pos.X, path[wp].Z-pos.Z
+	bx, bz := next.X-path[wp].X, next.Z-path[wp].Z
+	la, lb := math.Hypot(ax, az), math.Hypot(bx, bz)
+	if la < 1e-6 || lb < 1e-6 {
+		return false
+	}
+	return (ax*bx+az*bz)/(la*lb) < 0.906
 }
 
 func (b *Bot) resetStuck() {

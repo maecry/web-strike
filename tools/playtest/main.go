@@ -56,7 +56,12 @@ type assets struct {
 func loadAssets() (*assets, error) {
 	a := &assets{maps: map[string]*MapInfo{}}
 	for _, id := range webstrike.MapIDs {
-		raw, err := fs.ReadFile(webstrike.MapsFS, "shared/map/"+id+".json")
+		// Same preference as cmd/server: the generated BSP world when present,
+		// otherwise the original JSON blockout in shared/map/.
+		raw, err := fs.ReadFile(webstrike.Generated, "generated/data/maps/"+id+".json")
+		if err != nil {
+			raw, err = fs.ReadFile(webstrike.MapsFS, "shared/map/"+id+".json")
+		}
 		if err != nil {
 			return nil, fmt.Errorf("embedded map %s: %w", id, err)
 		}

@@ -330,6 +330,22 @@ describe('Source movement rules', () => {
   });
 });
 
+describe('BrushWorld low ceilings', () => {
+  it('stops a jump under a low ceiling without pushing the player below the floor', () => {
+    const floor = [-200, 0, -200, 200, 0, -200, 200, 0, 200, -200, 0, -200, 200, 0, 200, -200, 0, 200];
+    const ceiling = [-60, 40, -60, 60, 40, 60, 60, 40, -60, -60, 40, -60, -60, 40, 60, 60, 40, 60];
+    const w = new ClientWorld({ solids: [], brush: { tris: [...floor, ...ceiling], mats: [] } });
+    const st = freshState({ pos: vec(0, 0, 0), onGround: true });
+    for (let i = 0; i < 64; i++) {
+      const tick = i + 1;
+      stepMovement(w, st, input({ seq: tick, tick, buttons: i === 0 ? BtnJump : 0 }), 250, tick, TICK_DT);
+      expect(st.pos.y).toBeGreaterThanOrEqual(-1e-6);
+    }
+    expect(st.onGround).toBe(true);
+    expect(st.pos.y).toBeCloseTo(0, 6);
+  });
+});
+
 describe('ClientWorld on siesta.json', () => {
   it('raycasts floors, ramps, walls and inside origins like Go', async () => {
     const map = JSON.parse(await readText(new URL('../../../shared/map/siesta.json', import.meta.url))) as MapData;

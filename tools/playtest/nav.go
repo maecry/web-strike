@@ -21,12 +21,14 @@ type NavCell struct {
 }
 
 // NavGrid is a walkability grid built from the map collision world with the
-// same rules as internal/game's walkable-grid test: 32 u spacing, a downward
-// ray for the floor height, and a standing hull overlap check.
+// same rules as internal/game's walkable-grid test: fixed grid spacing (24 u
+// on BSP brush maps, 32 u on blockout maps), downward rays for floor heights,
+// and a standing hull overlap check. A column can hold multiple cells at
+// different heights (BSP rooms under bridges/ceilings).
 type NavGrid struct {
-	Step   float64
-	Cells  []NavCell
-	Index  map[cellKey]int
+	Step  float64
+	Cells []NavCell
+	Index map[cellKey][]int
 	Bounds game.Rect
 	// Main marks cells in the connected component containing every spawn
 	// point. Elevated isolated tops (crates/roofs) are walkable samples but
@@ -40,6 +42,9 @@ type NavGrid struct {
 
 const (
 	navStep       = 32.0
+	// BSP corridors/ramps are tighter than the blockout layout; a 24 u grid
+	// finds the A-site ramp opening that 32 u columns land beside.
+	navBrushStep  = 24.0
 	navMaxStepY   = 18.0
 	navFloorMinY  = -60.0
 	navFloorMaxY  = 132.0
@@ -47,48 +52,101 @@ const (
 	navProbeRange = 400.0
 	navHullHalf   = 16.0
 	navHullHeight = 72.0
-	// navClearance keeps routed cells and edges a couple of units clear of
-	// walls: a hull exactly touching a wall face gets snagged by float drift
-	// in the movement collision checks.
+	// Keep routing clear of walls: a hull exactly touching a wall face gets
+	// snagged by float drift in the movement collision checks.
 	navClearance   = 2.5
 	navMaxExpanded = 20000
+	navMaxLayers   = 8
 )
+
+// navBounds returns the XZ area to sample. Brush (BSP) worlds include the 3D
+// skybox geometry far outside the playable map, so those are bounded by the
+// callout rectangles, spawns and objectives instead of raw triangle extents.
+func navBounds(m *game.MapData) (minX, maxX, minZ, maxZ float64, ok bool) {
+	minX, minZ = math.Inf(1), math.Inf(1)
+	maxX, maxZ = math.Inf(-1), math.Inf(-1)
+	add := func(x0, x1, z0, z1 float64) {
+		minX, maxX = math.Min(minX, x0), math.Max(maxX, x1)
+		minZ, maxZ = math.Min(minZ, z0), math.Max(maxZ, z1)
+		ok = true
+	}
+	if m.Brush != nil && len(m.Brush.Tris) > 0 {
+		for _, c := range m.Callouts {
+			add(c.Rect.MinX, c.Rect.MaxX, c.Rect.MinZ, c.Rect.MaxZ)
+		}
+		for _, r := range m.Bombsites {
+			add(r.MinX, r.MaxX, r.MinZ, r.MaxZ)
+		}
+		for _, r := range m.Buyzones {
+			add(r.MinX, r.MaxX, r.MinZ, r.MaxZ)
+		}
+		for _, team := range []string{"raiders", "wardens"} {
+			for _, sp := range m.Spawns[team] {
+				add(sp.Pos.X-64, sp.Pos.X+64, sp.Pos.Z-64, sp.Pos.Z+64)
+			}
+		}
+		if ok {
+			return minX - navStep, maxX + navStep, minZ - navStep, maxZ + navStep, true
+		}
+	}
+	for _, s := range m.Solids {
+		add(s.Min.X, s.Max.X, s.Min.Z, s.Max.Z)
+	}
+	return minX, maxX, minZ, maxZ, ok
+}
 
 // NewNavGrid samples the world on a navStep grid.
 func NewNavGrid(w *game.World, m *game.MapData) *NavGrid {
-	minX, maxX := math.Inf(1), math.Inf(-1)
-	minZ, maxZ := math.Inf(1), math.Inf(-1)
-	for _, s := range m.Solids {
-		minX, maxX = math.Min(minX, s.Min.X), math.Max(maxX, s.Max.X)
-		minZ, maxZ = math.Min(minZ, s.Min.Z), math.Max(maxZ, s.Max.Z)
+	minX, maxX, minZ, maxZ, ok := navBounds(m)
+	if !ok {
+		return &NavGrid{Step: navStep, Index: map[cellKey][]int{}}
+	}
+	floorMin, floorMax, probeTop := navFloorMinY, navFloorMaxY, navProbeTopY
+	step := navStep
+	brush := m.Brush != nil && len(m.Brush.Tris) > 0
+	if brush {
+		// BSP worlds have floors below -60 (CT spawn / lower tunnels) and
+		// rooftops above the blockout terrace range.
+		floorMin, floorMax, probeTop = -220, 260, 280
+		step = navBrushStep
 	}
 	g := &NavGrid{
-		Step:  navStep,
-		Index: map[cellKey]int{},
+		Step:  step,
+		Index: map[cellKey][]int{},
 		Bounds: game.Rect{
-			MinX: math.Floor(minX/navStep) * navStep, MaxX: math.Ceil(maxX/navStep) * navStep,
-			MinZ: math.Floor(minZ/navStep) * navStep, MaxZ: math.Ceil(maxZ/navStep) * navStep,
+			MinX: math.Floor(minX/step) * step, MaxX: math.Ceil(maxX/step) * step,
+			MinZ: math.Floor(minZ/step) * step, MaxZ: math.Ceil(maxZ/step) * step,
 		},
 	}
-	ix0, ix1 := int(math.Round(g.Bounds.MinX/navStep)), int(math.Round(g.Bounds.MaxX/navStep))
-	iz0, iz1 := int(math.Round(g.Bounds.MinZ/navStep)), int(math.Round(g.Bounds.MaxZ/navStep))
+	ix0, ix1 := int(math.Round(g.Bounds.MinX/step)), int(math.Round(g.Bounds.MaxX/step))
+	iz0, iz1 := int(math.Round(g.Bounds.MinZ/step)), int(math.Round(g.Bounds.MaxZ/step))
+	down := game.Vec3{Y: -1}
 	for ix := ix0; ix <= ix1; ix++ {
 		for iz := iz0; iz <= iz1; iz++ {
-			x, z := float64(ix)*navStep, float64(iz)*navStep
-			hit, ok := w.Raycast(game.Vec3{X: x, Y: navProbeTopY, Z: z}, game.Vec3{Y: -1}, navProbeRange)
-			if !ok {
-				continue
+			x, z := float64(ix)*step, float64(iz)*step
+			// Step down through every surface in the column: a floor under a
+			// roof/bridge is hidden from a single ray cast from the top.
+			top := probeTop
+			for layer := 0; layer < navMaxLayers && top > floorMin; layer++ {
+				hit, hitOk := w.Raycast(game.Vec3{X: x, Y: top, Z: z}, down, top-floorMin+32)
+				if !hitOk {
+					break
+				}
+				y := hit.Point.Y
+				if y < floorMin || y > probeTop+1 {
+					break
+				}
+				if y <= floorMax && !w.OverlapHull(game.Vec3{X: x, Y: y + 0.05, Z: z}, navHullHalf+navClearance, navHullHeight+1) {
+					if brush && !brushCellSupported(w, x, y, z) {
+						top = y - 0.5
+						continue
+					}
+					k := cellKey{ix, iz}
+					g.Index[k] = append(g.Index[k], len(g.Cells))
+					g.Cells = append(g.Cells, NavCell{Key: k, X: x, Y: y, Z: z})
+				}
+				top = y - 0.5
 			}
-			y := hit.Point.Y
-			if y < navFloorMinY || y > navFloorMaxY {
-				continue
-			}
-			if w.OverlapHull(game.Vec3{X: x, Y: y + 0.05, Z: z}, navHullHalf+navClearance, navHullHeight+1) {
-				continue
-			}
-			k := cellKey{ix, iz}
-			g.Index[k] = len(g.Cells)
-			g.Cells = append(g.Cells, NavCell{Key: k, X: x, Y: y, Z: z})
 		}
 	}
 	g.Adj = make([][]int, len(g.Cells))
@@ -96,16 +154,14 @@ func NewNavGrid(w *game.World, m *game.MapData) *NavGrid {
 	for i := range g.Cells {
 		c := g.Cells[i]
 		for _, d := range dirs {
-			ni, ok := g.Index[cellKey{c.Key[0] + d[0], c.Key[1] + d[1]}]
-			if !ok {
-				continue
-			}
-			n := g.Cells[ni]
-			if math.Abs(n.Y-c.Y) > navMaxStepY {
-				continue
-			}
-			if edgeWalkable(w, c, n) {
-				g.Adj[i] = append(g.Adj[i], ni)
+			for _, ni := range g.Index[cellKey{c.Key[0] + d[0], c.Key[1] + d[1]}] {
+				n := g.Cells[ni]
+				if math.Abs(n.Y-c.Y) > navMaxStepY {
+					continue
+				}
+				if edgeWalkable(w, c, n) {
+					g.Adj[i] = append(g.Adj[i], ni)
+				}
 			}
 		}
 	}
@@ -151,21 +207,39 @@ func (g *NavGrid) nearestAny(pos game.Vec3, maxRing int, preferMain bool) (int, 
 			if dx*dx+dz*dz > maxRing*maxRing {
 				continue
 			}
-			idx, ok := g.Index[cellKey{k[0] + dx, k[1] + dz}]
-			if !ok {
-				continue
-			}
-			c := g.Cells[idx]
-			score := math.Hypot(c.X-pos.X, c.Z-pos.Z) + 2*math.Abs(c.Y-pos.Y)
-			if preferMain && idx < len(g.Main) && !g.Main[idx] {
-				score += 1e6
-			}
-			if score < bestScore {
-				best, bestScore = idx, score
+			for _, idx := range g.Index[cellKey{k[0] + dx, k[1] + dz}] {
+				c := g.Cells[idx]
+				score := math.Hypot(c.X-pos.X, c.Z-pos.Z) + 2*math.Abs(c.Y-pos.Y)
+				if preferMain && idx < len(g.Main) && !g.Main[idx] {
+					score += 1e6
+				}
+				if score < bestScore {
+					best, bestScore = idx, score
+				}
 			}
 		}
 	}
 	return best, best >= 0
+}
+
+// brushCellSupported keeps nav cells off open map edges: every point around
+// the standing hull's footprint must either sit over floor or be walled off.
+// The BSP world has unrailed ledges into the void that a centre-only check
+// accepts, and bots cut those corners and fall out of the map.
+func brushCellSupported(w *game.World, x, y, z float64) bool {
+	const r = navHullHalf
+	down := game.Vec3{Y: -1}
+	for _, o := range [8][2]float64{{r, 0}, {-r, 0}, {0, r}, {0, -r}, {r, r}, {r, -r}, {-r, r}, {-r, -r}} {
+		px, pz := x+o[0], z+o[1]
+		if w.OverlapHull(game.Vec3{X: px, Y: y + 0.05, Z: pz}, 0.5, navHullHeight) {
+			continue
+		}
+		hit, ok := w.Raycast(game.Vec3{X: px, Y: y + navMaxStepY, Z: pz}, down, 2*navMaxStepY+4)
+		if !ok || hit.Point.Y < y-navMaxStepY || hit.Point.Y > y+navMaxStepY {
+			return false
+		}
+	}
+	return true
 }
 
 // edgeWalkable samples the standing hull along the straight segment between

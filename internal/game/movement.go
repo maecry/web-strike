@@ -264,7 +264,9 @@ func StepMovement(w *World, st *MoveState, in Input, weaponMaxSpeed float64, tic
 		if st.Vel.Y > 0 {
 			newY := st.Pos.Y + st.Vel.Y*dt
 			if ceil, ok := w.ceilingHeight(st.Pos, hw, st.Pos.Y); ok && newY+h > ceil {
-				newY = ceil - h
+				// A ceiling lower than the hull height must stop the jump at the
+				// current feet height instead of pushing the player underground.
+				newY = math.Max(st.Pos.Y, ceil-h)
 				st.Vel.Y = 0
 			}
 			st.Pos.Y = newY

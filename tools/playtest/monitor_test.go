@@ -8,7 +8,7 @@ import (
 )
 
 func TestOverlapSolidsDetectsWallAndClearSpawns(t *testing.T) {
-	mi := loadTestMaps(t)["siesta"]
+	mi := loadTestMaps(t)["medina"]
 	for _, team := range []string{"raiders", "wardens"} {
 		for _, sp := range mi.Spawns[team] {
 			if ids := OverlapSolids(mi.World, sp, game.PlayerHalfWidth, game.HullHeight(0), 1.5); len(ids) != 0 {
@@ -34,7 +34,7 @@ func TestOverlapSolidsDetectsWallAndClearSpawns(t *testing.T) {
 		}
 		return
 	}
-	t.Fatal("no suitable box solid found in siesta")
+	t.Fatal("no suitable box solid found in medina")
 }
 
 func TestCheckSpawnsFlagsOffSpawnPlayer(t *testing.T) {

@@ -248,6 +248,18 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
     }
     expect(map.bombsites.a).toBeTruthy();
     expect(map.bombsites.b).toBeTruthy();
+    // The Warden spawn ceiling is a placed func_brush model (*22), not world
+    // geometry, so it only appears when brush-entity faces are rendered.
+    const canopy = map.brush.render.some((g: { pos: number[] }) => {
+      for (let i = 0; i + 8 < g.pos.length; i += 9) {
+        const cx = (g.pos[i] + g.pos[i + 3] + g.pos[i + 6]) / 3;
+        const cy = (g.pos[i + 1] + g.pos[i + 4] + g.pos[i + 7]) / 3;
+        const cz = (g.pos[i + 2] + g.pos[i + 5] + g.pos[i + 8]) / 3;
+        if (cx > 239 && cx < 521 && cy > 55 && cy < 65 && cz > -2561 && cz < -2031) return true;
+      }
+      return false;
+    });
+    expect(canopy, 'Warden spawn canopy brush model').toBe(true);
     for (const file of result.manifest.files.filter((f) => f.path.startsWith('/assets/local/maps/materials/'))) {
       expect(existsSync(urlToGenerated(repoRoot, file.path)), file.path).toBe(true);
     }

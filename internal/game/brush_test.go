@@ -51,8 +51,36 @@ func TestBrushWorldCollision(t *testing.T) {
 	if y, ok := w.groundHeight(Vec3{0, 4, 0}, 4, 16); !ok || math.Abs(y) > 1e-6 {
 		t.Fatalf("groundHeight floor = %v ok=%v", y, ok)
 	}
+	// A jump under a ceiling lower than the standing hull (72 u) must stop at
+	// the current feet height, never clamp to ceil-72 below the floor.
 	if y, ok := w.groundHeight(Vec3{-80, 20, 0}, 20, 16); !ok || math.Abs(y-16) > 1e-6 {
 		t.Fatalf("groundHeight step = %v ok=%v", y, ok)
+	}
+}
+
+func TestBrushLowCeilingJumpStaysOnFloor(t *testing.T) {
+	m := triMeshMap()
+	m.Brush.Tris = append(m.Brush.Tris,
+		-60, 40, -60, 60, 40, -60, 60, 40, 60,
+		-60, 40, -60, 60, 40, 60, -60, 40, 60,
+	)
+	w, err := buildWorld(m)
+	if err != nil {
+		t.Fatalf("buildWorld: %v", err)
+	}
+	st := MoveState{Pos: Vec3{0, 0, 0}, OnGround: true}
+	for tick := 1; tick <= 64; tick++ {
+		btns := uint32(0)
+		if tick == 1 {
+			btns = BtnJump
+		}
+		StepMovement(w, &st, Input{Seq: uint32(tick), Tick: uint32(tick), Buttons: btns}, 250, uint32(tick), TickDT)
+		if st.Pos.Y < -1e-6 {
+			t.Fatalf("fell below floor at tick %d: pos=%+v vel=%+v", tick, st.Pos, st.Vel)
+		}
+	}
+	if !st.OnGround || math.Abs(st.Pos.Y) > 0.01 {
+		t.Errorf("after jump under low ceiling: pos=%+v onGround=%v, want floor y=0 on ground", st.Pos, st.OnGround)
 	}
 }
 

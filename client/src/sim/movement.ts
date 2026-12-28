@@ -340,7 +340,9 @@ export function stepMovement(
       let newY = st.pos.y + st.vel.y * dt;
       const ceil = world.ceilingHeight(st.pos, hw, st.pos.y);
       if (ceil !== null && newY + h > ceil) {
-        newY = ceil - h;
+        // A ceiling lower than the hull height must stop the jump at the
+        // current feet height instead of pushing the player underground.
+        newY = Math.max(st.pos.y, ceil - h);
         st.vel.y = 0;
       }
       st.pos.y = newY;

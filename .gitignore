@@ -5,6 +5,7 @@
 /generated/webroot/*
 !/generated/webroot/.keep
 /generated/import-report.json
+/generated/shots/
 /client/dist/
 /dist/
 **/node_modules/

@@ -415,7 +415,7 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
   const model0Faces = models.readInt32LE(40);
   const model0FaceCount = models.readInt32LE(44);
 
-  const faceVerts = (fi: number): FaceVert[] => {
+  const faceVerts = (fi: number, origin: P3 = [0, 0, 0]): FaceVert[] => {
     const o = fi * 56;
     const first = faces.readInt32LE(o + 4);
     const ne = faces.readInt16LE(o + 8);
@@ -429,7 +429,7 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
       const sx = verts.readFloatLE(vi * 12);
       const sy = verts.readFloatLE(vi * 12 + 4);
       const sz = verts.readFloatLE(vi * 12 + 8);
-      out.push({ vi, s: [sx, sy, sz], m: toMap(sx, sy, sz), seam: [0, 0] });
+      out.push({ vi, s: [sx, sy, sz], m: toMap(sx + origin[0], sy + origin[1], sz + origin[2]), seam: [0, 0] });
     }
     return out;
   };
@@ -498,6 +498,7 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
     renderGroups.get(info.key)!.count += 1;
   };
   // Adds a triangle oriented to agree with `want` (render winding + collision soup).
+  let collideFaces = true;
   const addTri = (
     info: MatInfo,
     a: P3,
@@ -522,11 +523,37 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
     const [b2, c2, nb2, nc2, ub2, uc2, ab2, ac2] = flip
       ? ([c, b, nc, nb, uc, ub, ac, ab] as const)
       : ([b, c, nb, nc, ub, uc, ab, ac] as const);
-    if (info.usage.collide && emitCollide) addCollision(info, a, b2, c2);
+    if (info.usage.collide && emitCollide && collideFaces) addCollision(info, a, b2, c2);
     if (info.usage.render && emitRender) addRender(info, a, b2, c2, na, nb2, nc2, ua, ub2, uc2, aa, ab2, ac2);
   };
 
-  for (let f = model0Faces; f < model0Faces + model0FaceCount; f++) {
+  // World faces collide; placed brush-entity models (func_brush roofs, beams,
+  // door trims) are decorative (Solidity 0) and only render at their entity
+  // origin. The CT spawn canopy is such a model (*22).
+  const faceJobs: { f: number; origin: P3; world: boolean }[] = [];
+  for (let f = model0Faces; f < model0Faces + model0FaceCount; f++) faceJobs.push({ f, origin: [0, 0, 0], world: true });
+  const originByModel = new Map<number, P3>();
+  for (const e of entities) {
+    const mm = /^\*(\d+)$/.exec(e.model ?? '');
+    if (!mm || e.StartDisabled === '1') continue;
+    const o = (e.origin ?? '0 0 0').trim().split(/\s+/).map(Number);
+    if (o.length < 3 || !o.slice(0, 3).every(Number.isFinite)) continue;
+    // Skip models parked far outside the playable world (3D skybox pieces).
+    if (o[2]! < -512 || o[2]! > 1024 || Math.abs(o[0]!) > 4000 || Math.abs(o[1]!) > 4000) continue;
+    originByModel.set(parseInt(mm[1]!, 10), [o[0]!, o[1]!, o[2]!]);
+  }
+  const modelCount = Math.floor(models.length / 48);
+  for (let mi = 1; mi < modelCount; mi++) {
+    const origin = originByModel.get(mi);
+    if (!origin) continue;
+    const first = models.readInt32LE(mi * 48 + 40);
+    const count = models.readInt32LE(mi * 48 + 44);
+    for (let f = first; f < first + count; f++) faceJobs.push({ f, origin, world: false });
+  }
+  for (const job of faceJobs) {
+    const f = job.f;
+    const origin = job.origin;
+    collideFaces = job.world;
     const fo = f * 56;
     const td = texinfo.readInt32LE(faces.readInt16LE(fo + 10) * 72 + 68);
     const info = await resolveTexdata(td);
@@ -535,16 +562,16 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
     const want = faceNormal(f);
     const disp = faces.readInt16LE(fo + 12);
     if (disp < 0) {
-      const fv = faceVerts(f);
+      const fv = faceVerts(f, origin);
       if (fv.length < 3) continue;
-      const uv = fv.map((v) => uvFor(v.s, tv));
+      const uv = fv.map((v) => uvFor([v.s[0] + origin[0], v.s[1] + origin[1], v.s[2] + origin[2]], tv));
       for (let k = 1; k + 1 < fv.length; k++) {
         addTri(info, fv[0]!.m, fv[k]!.m, fv[k + 1]!.m, want, want, want, want, uv[0]!, uv[k]!, uv[k + 1]!);
       }
       continue;
     }
 
-    const fv = faceVerts(f);
+    const fv = faceVerts(f, origin);
     if (fv.length !== 4) continue;
     const doff = disp * 176;
     const start: P3 = [dispinfo.readFloatLE(doff), dispinfo.readFloatLE(doff + 4), dispinfo.readFloatLE(doff + 8)];
@@ -584,13 +611,13 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
         const sx = c0.s[0] * w0 + c1.s[0] * w1 + c2.s[0] * w2 + c3.s[0] * w3 + vx * dist;
         const sy = c0.s[1] * w0 + c1.s[1] * w1 + c2.s[1] * w2 + c3.s[1] * w3 + vy * dist;
         const sz = c0.s[2] * w0 + c1.s[2] * w1 + c2.s[2] * w2 + c3.s[2] * w3 + vz * dist;
-        pts.push({ p: toMap(sx, sy, sz), uv: uvFor([sx, sy, sz], tv), alpha });
+        pts.push({ p: toMap(sx + origin[0], sy + origin[1], sz + origin[2]), uv: uvFor([sx + origin[0], sy + origin[1], sz + origin[2]], tv), alpha });
       }
     }
     // Flat (<=1 u displacement) surfaces: 2 collision triangles, and either a 2-tri
     // base quad (single layer) or a coarse 3x3/5x5 grid (WVT blend alpha) for render.
     if (maxDist <= FLAT_DISP_DIST) {
-      const uv = [c0, c1, c2, c3].map((v) => uvFor(v.s, tv));
+      const uv = [c0, c1, c2, c3].map((v) => uvFor([v.s[0] + origin[0], v.s[1] + origin[1], v.s[2] + origin[2]], tv));
       addTri(info, c0.m, c1.m, c2.m, want, want, want, want, uv[0]!, uv[1]!, uv[2]!, 0, 0, 0, true, false);
       addTri(info, c0.m, c2.m, c3.m, want, want, want, want, uv[0]!, uv[2]!, uv[3]!, 0, 0, 0, true, false);
       if (info.usage.render) {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PLAYER_FLAG_ALIVE, type PlayerState, type Snapshot } from '../net/protocol';
-import { radarMarkers } from './radar';
+import { brushRadarFootprint, radarMarkers } from './radar';
+import type { MapData } from '../sim/world';
 
 function player(id: number, team: 'raiders' | 'wardens', over: Partial<PlayerState> = {}): PlayerState {
   return {
@@ -162,5 +163,37 @@ describe('radarMarkers', () => {
     const m = radarMarkers(snap, 1);
     expect(m.smokes).toEqual([{ x: 10, z: 20, radius: 144 }]);
     expect(m.fires).toEqual([{ x: -30, z: 40, radius: 150 }]);
+  });
+});
+
+describe('brushRadarFootprint', () => {
+  it('returns null without brush geometry', () => {
+    expect(brushRadarFootprint({ solids: [] })).toBeNull();
+  });
+
+  it('rasterizes floors and walls inside the callout bounds', () => {
+    const map = {
+      solids: [],
+      callouts: [{ name: 'Test', rect: { minx: 0, maxx: 256, minz: 0, maxz: 256 } }],
+      brush: {
+        mats: [],
+        // 128x128 floor at y=0 plus a 64 u tall wall at x=128.
+        tris: [
+          0, 0, 0, 128, 0, 128, 128, 0, 0,
+          0, 0, 0, 0, 0, 128, 128, 0, 128,
+          128, 0, 0, 128, 0, 128, 128, 64, 128,
+          128, 0, 0, 128, 64, 128, 128, 64, 0,
+        ],
+      },
+    } as unknown as MapData;
+    const fp = brushRadarFootprint(map);
+    expect(fp).not.toBeNull();
+    expect(fp!.minX).toBe(0);
+    expect(fp!.maxX).toBe(256);
+    const floorArea = fp!.floors.reduce((sum, r) => sum + r.w * r.h, 0);
+    expect(floorArea).toBe(128 * 128);
+    expect(fp!.obstacles.length).toBeGreaterThan(0);
+    // The wall strip sits at x=128..160, just outside the floor run.
+    for (const o of fp!.obstacles) expect(o.minx).toBeGreaterThanOrEqual(128);
   });
 });

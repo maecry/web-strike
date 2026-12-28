@@ -14,7 +14,10 @@ func loadTestMaps(t *testing.T) map[string]*MapInfo {
 	t.Helper()
 	out := map[string]*MapInfo{}
 	for _, id := range []string{"siesta", "medina", "zoco"} {
-		raw, err := os.ReadFile("../../shared/map/" + id + ".json")
+		raw, err := os.ReadFile("../../generated/data/maps/" + id + ".json")
+		if err != nil {
+			raw, err = os.ReadFile("../../shared/map/" + id + ".json")
+		}
 		if err != nil {
 			t.Fatalf("read map %s: %v", id, err)
 		}
@@ -96,11 +99,37 @@ func walkPath(mi *MapInfo, start, goal game.Vec3, speed float64) (bool, game.Vec
 	if floor, ok := mi.World.Raycast(game.Vec3{X: start.X, Y: start.Y + 18, Z: start.Z}, game.Vec3{Y: -1}, 64); ok {
 		st.Pos.Y = floor.Point.Y
 	}
+	// Long BSP routes (e.g. site back to spawn) can exceed 40 s at walk speed.
+	routeLen := 0.0
+	for i := 1; i < len(path); i++ {
+		routeLen += path[i].Distance(path[i-1])
+	}
+	maxTicks := int(routeLen/speed*float64(game.TickRate)*1.5) + 8*game.TickRate
+	if maxTicks < 40*game.TickRate {
+		maxTicks = 40 * game.TickRate
+	}
 	wp := 0
-	for tick := 0; tick < 40*game.TickRate; tick++ {
+	lastPos, lastProgress := st.Pos, 0
+	repaths := 0
+	for tick := 0; tick < maxTicks; tick++ {
 		pos := st.Pos
 		if dist2D(pos, goal) <= 4 && mathAbs(pos.Y-goal.Y) <= 40 {
 			return true, pos, wp
+		}
+		// Like a real bot, repath when a greedy turn slides off a small ledge.
+		if dist2D(pos, lastPos) > 12 {
+			lastPos, lastProgress = pos, tick
+		} else if tick-lastProgress > 64 {
+			if repaths >= 8 {
+				return false, pos, wp
+			}
+			next, ok := mi.Nav.PathTo(pos, goal, nil)
+			if !ok {
+				return false, pos, wp
+			}
+			path, wp = next, 0
+			lastPos, lastProgress = pos, tick
+			repaths++
 		}
 		for wp < len(path)-1 && dist2D(pos, path[wp]) < botWpRadius {
 			wp++
@@ -110,10 +139,14 @@ func walkPath(mi *MapInfo, start, goal game.Vec3, speed float64) (bool, game.Vec
 		}
 		yaw := angleTo(pos, path[wp])
 		btns := uint32(0)
+		fwd := int8(1)
 		if slowForTurn(pos, path, wp) {
 			btns |= game.BtnWalk
+			if nearSharpTurn(pos, path, wp) && st.Vel.Len2D() > 60 {
+				fwd = 0
+			}
 		}
-		in := game.Input{Seq: uint32(tick + 1), Tick: uint32(tick + 1), Forward: 1, Yaw: float32(yaw), Buttons: btns}
+		in := game.Input{Seq: uint32(tick + 1), Tick: uint32(tick + 1), Forward: fwd, Yaw: float32(yaw), Buttons: btns}
 		game.StepMovement(mi.World, &st, in, speed, uint32(tick+1), game.TickDT)
 	}
 	return false, st.Pos, wp
@@ -153,6 +186,20 @@ func TestNavPathsWalkable(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestBrushNavAvoidsOpenMapEdges(t *testing.T) {
+	mi := loadTestMaps(t)["siesta"]
+	if mi.Data.Brush == nil || len(mi.Data.Brush.Tris) == 0 {
+		t.Skip("siesta blockout map has no BSP brush geometry")
+	}
+	// West of x=96 around z 330..380 the BSP floor ends in an unrailed drop;
+	// cells whose hull overhangs that edge used to let bots fall into the void.
+	for _, c := range mi.Nav.Cells {
+		if c.X >= 60 && c.X <= 96 && c.Z >= 324 && c.Z <= 372 && c.Y < 50 {
+			t.Errorf("nav cell (%.0f,%.1f,%.0f) hangs over the open map edge", c.X, c.Y, c.Z)
 		}
 	}
 }

@@ -1,6 +1,6 @@
 // Radar: pure marker selection (radarMarkers) plus a 180 px DPR-aware circular
 // canvas rendered player-up from siesta floor/wall footprints.
-import type { MapCallout, MapData } from '../sim/world';
+import type { MapCallout, MapData, MapRect } from '../sim/world';
 import { PLAYER_FLAG_ALIVE, type Snapshot, type Team } from '../net/protocol';
 
 export interface RadarPlayerMarker {
@@ -90,11 +90,124 @@ const RAIDER_COLOR = '#f0a83c';
 const WARDEN_COLOR = '#5fb0f0';
 const ENEMY_COLOR = '#ff4d4d';
 
-interface Rect {
+export interface Rect {
   minx: number;
   minz: number;
   w: number;
   h: number;
+}
+
+export interface RadarFootprint {
+  floors: Rect[];
+  obstacles: Rect[];
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+const RADAR_CELL = 32;
+
+// brushRadarFootprint rasterizes BSP collision triangles onto a coarse top-down
+// grid: upward-facing surfaces become floor runs, steep faces become wall runs.
+// Floors win when both land in one cell so pillars do not cover walkable space.
+export function brushRadarFootprint(map: MapData): RadarFootprint | null {
+  const tris = map.brush?.tris;
+  if (!tris || tris.length < 9) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const addRect = (r: MapRect | undefined): void => {
+    if (!r) return;
+    minX = Math.min(minX, r.minx);
+    maxX = Math.max(maxX, r.maxx);
+    minZ = Math.min(minZ, r.minz);
+    maxZ = Math.max(maxZ, r.maxz);
+  };
+  for (const c of map.callouts ?? []) addRect(c.rect);
+  for (const r of Object.values(map.bombsites ?? {})) addRect(r);
+  for (const r of Object.values(map.buyzones ?? {})) addRect(r);
+  for (const spawns of Object.values(map.spawns ?? {})) {
+    for (const sp of spawns) addRect({ minx: sp.pos.x - 64, maxx: sp.pos.x + 64, minz: sp.pos.z - 64, maxz: sp.pos.z + 64 });
+  }
+  if (!Number.isFinite(minX)) return null;
+  const cell = RADAR_CELL;
+  const ix0 = Math.floor(minX / cell);
+  const iz0 = Math.floor(minZ / cell);
+  const nx = Math.ceil(maxX / cell) - ix0 + 1;
+  const nz = Math.ceil(maxZ / cell) - iz0 + 1;
+  const floors = new Uint8Array(nx * nz);
+  const walls = new Uint8Array(nx * nz);
+  const markEdge = (x0: number, z0: number, x1: number, z1: number): void => {
+    const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / (cell / 2)));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const ix = Math.floor((x0 + (x1 - x0) * t) / cell) - ix0;
+      const iz = Math.floor((z0 + (z1 - z0) * t) / cell) - iz0;
+      if (ix >= 0 && ix < nx && iz >= 0 && iz < nz) walls[iz * nx + ix] = 1;
+    }
+  };
+  for (let i = 0; i + 8 < tris.length; i += 9) {
+    const x0 = tris[i]!;
+    const y0 = tris[i + 1]!;
+    const z0 = tris[i + 2]!;
+    const x1 = tris[i + 3]!;
+    const y1 = tris[i + 4]!;
+    const z1 = tris[i + 5]!;
+    const x2 = tris[i + 6]!;
+    const y2 = tris[i + 7]!;
+    const z2 = tris[i + 8]!;
+    const bx0 = Math.min(x0, x1, x2);
+    const bx1 = Math.max(x0, x1, x2);
+    const bz0 = Math.min(z0, z1, z2);
+    const bz1 = Math.max(z0, z1, z2);
+    if (bx1 < minX - cell * 2 || bx0 > maxX + cell * 2 || bz1 < minZ - cell * 2 || bz0 > maxZ + cell * 2) continue;
+    const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
+    const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
+    const nyl = e1z * e2x - e1x * e2z;
+    const len = Math.hypot(e1y * e2z - e1z * e2y, nyl, e1x * e2y - e1y * e2x);
+    if (len < 1e-6) continue;
+    if (Math.abs(nyl) / len > 0.35) {
+      if (nyl <= 0) continue; // downward-facing ceilings do not belong on the floor plan
+      const cix0 = Math.max(0, Math.floor(bx0 / cell) - ix0);
+      const cix1 = Math.min(nx - 1, Math.floor(bx1 / cell) - ix0);
+      const ciz0 = Math.max(0, Math.floor(bz0 / cell) - iz0);
+      const ciz1 = Math.min(nz - 1, Math.floor(bz1 / cell) - iz0);
+      const d = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2);
+      if (Math.abs(d) < 1e-9) continue;
+      for (let iz = ciz0; iz <= ciz1; iz++) {
+        for (let ix = cix0; ix <= cix1; ix++) {
+          const cx = (ix + ix0 + 0.5) * cell;
+          const cz = (iz + iz0 + 0.5) * cell;
+          const a = (z1 - z2) * (cx - x2) + (x2 - x1) * (cz - z2);
+          const b = (z2 - z0) * (cx - x2) + (x0 - x2) * (cz - z2);
+          const c = d - a - b;
+          if ((a >= 0 && b >= 0 && c >= 0) || (a <= 0 && b <= 0 && c <= 0)) floors[iz * nx + ix] = 1;
+        }
+      }
+    } else {
+      markEdge(x0, z0, x1, z1);
+      markEdge(x1, z1, x2, z2);
+      markEdge(x2, z2, x0, z0);
+    }
+  }
+  const mergeRuns = (grid: Uint8Array, skip: Uint8Array | null): Rect[] => {
+    const out: Rect[] = [];
+    for (let iz = 0; iz < nz; iz++) {
+      let start = -1;
+      for (let ix = 0; ix <= nx; ix++) {
+        const on = ix < nx && grid[iz * nx + ix] === 1 && !(skip && skip[iz * nx + ix] === 1);
+        if (on && start < 0) start = ix;
+        if (!on && start >= 0) {
+          out.push({ minx: (ix0 + start) * cell, minz: (iz0 + iz) * cell, w: (ix - start) * cell, h: cell });
+          start = -1;
+        }
+      }
+    }
+    return out;
+  };
+  return { floors: mergeRuns(floors, null), obstacles: mergeRuns(walls, floors), minX, maxX, minZ, maxZ };
 }
 
 export class Radar {
@@ -144,6 +257,18 @@ export class Radar {
       if (s.max.x > maxX) maxX = s.max.x;
       if (s.min.z < minZ) minZ = s.min.z;
       if (s.max.z > maxZ) maxZ = s.max.z;
+    }
+    if (!Number.isFinite(minX)) {
+      // BSP maps have no blockout solids; draw their floor/wall footprint.
+      const fp = brushRadarFootprint(map);
+      if (fp) {
+        this.floors.push(...fp.floors);
+        this.obstacles.push(...fp.obstacles);
+        minX = fp.minX;
+        maxX = fp.maxX;
+        minZ = fp.minZ;
+        maxZ = fp.maxZ;
+      }
     }
     if (!Number.isFinite(minX)) {
       minX = -2000;
