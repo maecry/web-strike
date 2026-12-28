@@ -158,9 +158,10 @@ async function runWeaponsTest(a: Page, b: Page, baseURL: string, testInfo: TestI
   const iconSrc = await a.locator('#hud-weapon').getAttribute('src');
   expect(iconSrc).toBe('/assets/local/icons/sparrow.webp');
 
-  // Let the viewmodel settle, then prove the gun and the team arms draw pixels by
-  // pixel-diffing against a frame with the viewmodel pass disabled. The arms
-  // region sits left of the gun (support forearm/hand), so the gun alone cannot fill it.
+  // Let the viewmodel settle, then prove the gun and the team arms/hands draw pixels by
+  // pixel-diffing against a frame with the viewmodel pass disabled. The arms region sits
+  // around the gun's grip at the lower-right (hands, sleeve and glove), so the gun alone
+  // cannot fill it.
   await a.waitForTimeout(600);
   const diff = await a.evaluate(async () => {
     const canvas = document.querySelector<HTMLCanvasElement>('#match-placeholder canvas');
@@ -190,10 +191,10 @@ async function runWeaponsTest(a: Page, b: Page, baseURL: string, testInfo: TestI
       let total = 0;
       let arms = 0;
       const quadPixels = (w / 2) * (h / 2);
-      // Region left of the pistol silhouette where the support arm/sleeve sits.
-      const armX0 = Math.floor(w * 0.4);
-      const armX1 = Math.floor(w * 0.63);
-      const armY0 = Math.floor(h * 0.55);
+      // Region around the lower-right grip where the gloved hands and team sleeve sit.
+      const armX0 = Math.floor(w * 0.68);
+      const armX1 = Math.floor(w * 0.98);
+      const armY0 = Math.floor(h * 0.72);
       const armPixels = (armX1 - armX0) * (h - armY0);
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
@@ -217,7 +218,7 @@ async function runWeaponsTest(a: Page, b: Page, baseURL: string, testInfo: TestI
   });
   expect(diff.quadrant, `viewmodel pixel diff lower-right ${JSON.stringify(diff)}`).toBeGreaterThan(0.01);
   expect(diff.total, `viewmodel pixel diff total ${JSON.stringify(diff)}`).toBeGreaterThan(0.005);
-  expect(diff.arms, `arms pixel diff left of gun ${JSON.stringify(diff)}`).toBeGreaterThan(0.05);
+  expect(diff.arms, `arms/hands pixel diff around the grip ${JSON.stringify(diff)}`).toBeGreaterThan(0.05);
 
   await a.screenshot({ path: testInfo.outputPath('weapons-raider.png') });
 

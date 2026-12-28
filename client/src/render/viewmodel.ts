@@ -94,7 +94,7 @@ export const VIEWMODEL_POSE: Record<string, ViewModelPose> = {
   jackal: { x: 8.8, y: -7.6, z: -15, rx: 0.04, ry: GUN_YAW + 0.1, rz: -0.05, scale: 1 },
   lynx: { x: 8.8, y: -7.6, z: -15, rx: 0.04, ry: GUN_YAW + 0.1, rz: -0.05, scale: 1 },
   marauder: { x: 8.8, y: -7.6, z: -15, rx: 0.04, ry: GUN_YAW + 0.1, rz: -0.05, scale: 1 },
-  sentinel: { x: 8.8, y: -7.6, z: -15, rx: 0.04, ry: GUN_YAW + 0.1, rz: -0.05, scale: 1 },
+  sentinel: { x: 9.05, y: -13.25, z: -2.25, rx: 0.04, ry: GUN_YAW + 0.1, rz: -0.05, scale: 1 },
   wraith: { x: 8.8, y: -7.6, z: -15, rx: 0.04, ry: GUN_YAW + 0.1, rz: -0.05, scale: 1 },
   kestrel: { x: 9.2, y: -8.0, z: -14, rx: 0.03, ry: GUN_YAW + 0.08, rz: -0.04, scale: 1 },
   titan: { x: 9.2, y: -8.0, z: -14, rx: 0.03, ry: GUN_YAW + 0.08, rz: -0.04, scale: 1 },
@@ -111,6 +111,7 @@ const HORIZONTAL_KNIFE_IDS = new Set(['blade_flip', 'blade_falchion', 'blade_sti
 // Those knives reuse the default blade's grip skeleton, nudged right/down so the gloved
 // hand sits under the horizontal handle while the sleeve stays in the lower-right corner.
 const HORIZONTAL_ARMS_OFFSET: readonly [number, number, number] = [-4, 8, 8.5];
+const DEFAULT_ARMS_OFFSET: readonly [number, number, number] = [0, 0, 0];
 export const VIEWMODEL_ARMS_OFFSET: Record<string, readonly [number, number, number]> = {
   blade: KNIFE_ARMS_OFFSET,
   blade_butterfly: KNIFE_ARMS_OFFSET,
@@ -125,10 +126,7 @@ export const VIEWMODEL_ARMS_OFFSET: Record<string, readonly [number, number, num
   blade_ursus: KNIFE_ARMS_OFFSET,
   blade_navaja: HORIZONTAL_ARMS_OFFSET,
   blade_gut: KNIFE_ARMS_OFFSET,
-  sentinel: [2, 2, 12],
-  wraith: [2.5, -2, 5.5],
 };
-const DEFAULT_ARMS_OFFSET: readonly [number, number, number] = [0.5, -2, 7.5];
 
 export function armsOffset(id: string | null): readonly [number, number, number] {
   return (id && VIEWMODEL_ARMS_OFFSET[id]) || DEFAULT_ARMS_OFFSET;
@@ -555,7 +553,7 @@ export class ViewModel {
     const existing = this.loading.get(id);
     if (existing) return existing;
     const url = this.viewUrl(id);
-    const task = loadSourceModel(url)
+    const task = loadSourceModel(url, { idlePose: true })
       .then((loaded) => {
         this.loading.delete(id);
         if (this.disposed) {

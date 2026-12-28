@@ -135,6 +135,9 @@ export async function extractModelBundle(
     if (!entry) throw new Error(`Missing VPK entry "${vpkPath}" required for model "${modelBase}"`);
     pending.push({ urlPath: `${modelBase}${ext}`, data: vpk.read(entry) });
   }
+  // External animation block holding the viewmodel idle grip pose (optional).
+  const aniEntry = vpk.find(`${vpkBase}.ani`);
+  if (aniEntry) pending.push({ urlPath: `${modelBase}.ani`, data: vpk.read(aniEntry) });
 
   const { textures, cdtextures } = parseMdlMaterialRefs(mdl, mdlPath);
   if (textures.length > 0 && cdtextures.length === 0) {
