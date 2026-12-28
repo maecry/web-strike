@@ -188,7 +188,6 @@ describe.skipIf(!hasInstall)('items game (reference install)', () => {
       'id', 'name', 'category', 'slot', 'team', 'price', 'damage', 'armorRatio', 'penetration',
       'range', 'rangeModifier', 'cycleTime', 'magSize', 'reserveMax', 'reloadTime', 'drawTime',
       'maxSpeed', 'killReward', 'fireModes', 'zoom', 'silencer', 'inaccuracy', 'recoil', 'model',
-      'sounds',
     ].sort();
     for (const id of WEAPON_IDS) {
       const w = data.weapons[id]!;
@@ -201,14 +200,10 @@ describe.skipIf(!hasInstall)('items game (reference install)', () => {
         'recoveryStand', 'recoveryStandFinal', 'recoveryCrouch', 'recoveryCrouchFinal',
       ].sort());
       expect(Object.keys(w.model).sort(), id).toEqual(['view', 'world', 'icon'].sort());
-      expect(Object.keys(w.sounds).sort(), id).toEqual([
-        'fire', 'reload', 'draw', 'clipout', 'clipin', 'bolt', 'zoomIn', 'zoomOut', 'empty',
-      ].sort());
       expect(w.name, id).toBe(ROSTER[id]?.name);
       expect(w.model.view, id).toMatch(/^\/assets\/local\/models\//);
       expect(w.model.world, id).toMatch(/^\/assets\/local\/models\//);
       expect(w.model.icon, id).toBe(`/assets/local/icons/${id}.webp`);
-      expect(w.sounds.fire, id).toMatch(new RegExp(`^/assets/local/sounds/${id}/fire\\.wav$`));
       for (const value of w.fireModes) expect(typeof value).toBe('string');
       expect(Array.isArray(w.zoom)).toBe(true);
       expect(typeof w.silencer).toBe('boolean');
@@ -271,19 +266,13 @@ describe.skipIf(!hasInstall)('items game (reference install)', () => {
     expect(data.weapons.blade?.team).toBe('both');
   });
 
-  it('every roster/tuning model, icon and sound exists in the VPK', () => {
+  it('every roster/tuning model and icon exists in the VPK', () => {
     const vpk = openVPK(join(dir, 'pak01_dir.vpk'));
     for (const id of WEAPON_IDS) {
       const entry = ROSTER[id]!;
       expect(vpk.find(`${entry.viewModel}.mdl`), `${id} viewmodel`).toBeDefined();
       expect(vpk.find(`${entry.worldModel}.mdl`), `${id} worldmodel`).toBeDefined();
       expect(vpk.find(entry.icon), `${id} icon`).toBeDefined();
-      const sounds = tuning.weapons[id]?.sounds;
-      expect(sounds, `${id} tuning sounds`).toBeDefined();
-      for (const [name, path] of Object.entries(sounds ?? {})) {
-        if (!path) continue;
-        expect(vpk.find(path), `${id} sound ${name}: ${path}`).toBeDefined();
-      }
     }
     for (const id of GRENADE_IDS) {
       const entry = ROSTER[id]!;

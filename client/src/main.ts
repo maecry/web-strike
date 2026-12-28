@@ -20,7 +20,6 @@ import {
   type VoteState,
   type Welcome,
 } from './net/protocol';
-import { AudioSystem } from './audio/audio';
 import { Predictor } from './prediction/predictor';
 import { Effects } from './render/effects';
 import type { Manifest, RenderMapData } from './render/mapMesh';
@@ -59,7 +58,6 @@ export interface DebugApi {
   inspectTime: () => number;
   smokeCount: () => number;
   fireCount: () => number;
-  audioCounters: () => { sources: number; failedLoads: number };
   smokePositions: () => { x: number; y: number; z: number; radius: number }[];
   setView: (yawDeg: number, pitchDeg: number) => void;
   mapId: () => string;
@@ -185,9 +183,7 @@ interface MatchRuntime {
   prevCycleButtons: number;
   lastRadarAt: number;
   effects: Effects;
-  audio: AudioSystem;
   perf: PerfWindow;
-  unlockAudio: () => void;
   onKeyDown: (ev: KeyboardEvent) => void;
   onKeyUp: (ev: KeyboardEvent) => void;
 }
@@ -333,8 +329,6 @@ function startApp(root: HTMLElement): void {
     cancelAnimationFrame(m.raf);
     window.removeEventListener('keydown', m.onKeyDown);
     window.removeEventListener('keyup', m.onKeyUp);
-    window.removeEventListener('pointerdown', m.unlockAudio, true);
-    window.removeEventListener('keydown', m.unlockAudio, true);
     if (document.pointerLockElement) document.exitPointerLock();
     m.input.dispose();
     m.hud.dispose();
@@ -344,7 +338,6 @@ function startApp(root: HTMLElement): void {
     m.radar.dispose();
     m.pauseMenu.dispose();
     m.effects.dispose();
-    m.audio.dispose();
     m.voteMenu.dispose();
     m.scene.dispose();
     m.canvas.remove();
@@ -448,7 +441,6 @@ function startApp(root: HTMLElement): void {
       m.hudModel.applyEvent(e);
       m.scene.onViewModelEvent(e);
       m.effects.onEvent(e, snap, m.localId);
-      m.audio.playEvent(e, snap, m.localId);
     }
     syncLocalWeapon(m);
     updateSpectate(m, snap);
@@ -488,11 +480,10 @@ function startApp(root: HTMLElement): void {
     m.lastPitch = c.pitchDeg;
 
     const spectating = isSpectating(m);
-    const syncWorld = (yawDeg: number): { x: number; y: number; z: number } | null => {
+    const syncWorld = (): { x: number; y: number; z: number } | null => {
       const snap = m.lastSnapshot;
       if (!snap) return null;
       m.effects.sync(snap, m.localId, dt, m.scene.viewCamera);
-      m.audio.sync(snap, m.localId, m.eye, yawDeg);
       return m.effects.shakeOffset();
     };
     if (spectating) {
@@ -509,10 +500,10 @@ function startApp(root: HTMLElement): void {
         m.eye.z = pz;
         const yawUsed = view ? view.yawDeg : target.yaw;
         if (local) m.scene.updateViewModel(dt, local, { dx: 0, dy: 0 }, 0, true);
-        const shake = syncWorld(yawUsed);
+        const shake = syncWorld();
         m.scene.renderFrame(m.eye, yawUsed, view ? view.pitchDeg : target.pitch, null, shake);
       } else {
-        const shake = syncWorld(c.yawDeg);
+        const shake = syncWorld();
         m.scene.renderFrame(m.eye, c.yawDeg, c.pitchDeg, null, shake);
       }
     } else {
@@ -520,7 +511,7 @@ function startApp(root: HTMLElement): void {
         const speed = Math.hypot(st.vel.x, st.vel.z);
         m.scene.updateViewModel(dt, local, { dx, dy }, speed, st.onGround);
       }
-      const shake = syncWorld(c.yawDeg);
+      const shake = syncWorld();
       m.scene.renderFrame(m.eye, c.yawDeg, c.pitchDeg, zoomFov, shake);
     }
     m.hud.render(m.hudModel);
@@ -592,10 +583,6 @@ function startApp(root: HTMLElement): void {
         let radar: Radar | null = null;
         let pauseMenu: PauseMenu | null = null;
         let effects: Effects | null = null;
-        let audio: AudioSystem | null = null;
-        const unlockAudio = (): void => {
-          void audio?.unlock();
-        };
         let listeners: {
           down: (ev: KeyboardEvent) => void;
           up: (ev: KeyboardEvent) => void;
@@ -612,11 +599,6 @@ function startApp(root: HTMLElement): void {
           if (local0) input.setView(local0.yaw, local0.pitch);
           scene = new SceneView(canvas, boot.map, boot.manifest, boot.weapons);
           effects = new Effects(scene.renderScene, boot.manifest, boot.weapons);
-          audio = new AudioSystem(boot.manifest, boot.weapons);
-          audio.setVolumes(settings.masterVolume / 100, settings.sfxVolume / 100, settings.uiVolume / 100);
-          audio.setMuted(settings.muted);
-          window.addEventListener('pointerdown', unlockAudio, true);
-          window.addEventListener('keydown', unlockAudio, true);
           const world = new ClientWorld(boot.map);
           const predictor = new Predictor(world, localId);
           if (snap) predictor.reconcile(snap);
@@ -662,8 +644,6 @@ function startApp(root: HTMLElement): void {
               cur.settings = updated;
               cur.input.setSensitivity(SENSITIVITY_BASE * updated.sensitivity);
               cur.scene.resize();
-              cur.audio.setVolumes(updated.masterVolume / 100, updated.sfxVolume / 100, updated.uiVolume / 100);
-              cur.audio.setMuted(updated.muted);
             },
             onResume() {
               pauseRef?.close();
@@ -678,11 +658,9 @@ function startApp(root: HTMLElement): void {
           pauseMenu = pauseUi;
           const buyUi = new BuyMenu(hudRoot, boot.weapons, boot.map, {
             sendBuy(id) {
-              audio?.playUi('click');
               activeConn.sendBuy(id);
             },
             sendSell(id) {
-              audio?.playUi('click');
               activeConn.sendSell(id);
             },
             onOpenChange() {
@@ -743,9 +721,7 @@ function startApp(root: HTMLElement): void {
             prevCycleButtons: 0,
             lastRadarAt: 0,
             effects,
-            audio,
             perf: createPerfWindow(),
-            unlockAudio,
             onKeyDown: () => {},
             onKeyUp: () => {},
           };
@@ -774,11 +750,6 @@ function startApp(root: HTMLElement): void {
               ev.preventDefault();
               if (m.buyMenu.isOpen) m.buyMenu.close();
               else m.buyMenu.open();
-              return;
-            }
-            if (ev.code === 'KeyM' && !ev.repeat) {
-              ev.preventDefault();
-              m.pauseMenu.toggleMute();
               return;
             }
             if (ev.code === 'Tab') {
@@ -839,7 +810,6 @@ function startApp(root: HTMLElement): void {
             inspectTime: () => m.scene.inspectTime(),
             smokeCount: () => m.effects.smokeCount(),
             fireCount: () => m.effects.fireCount(),
-            audioCounters: () => ({ ...m.audio.debugCounters }),
             smokePositions: () => m.effects.smokePositions(),
             setView: (yawDeg: number, pitchDeg: number) => {
               m.input.setView(yawDeg, pitchDeg);
@@ -869,8 +839,6 @@ function startApp(root: HTMLElement): void {
             window.removeEventListener('keydown', listeners.down);
             window.removeEventListener('keyup', listeners.up);
           }
-          window.removeEventListener('pointerdown', unlockAudio, true);
-          window.removeEventListener('keydown', unlockAudio, true);
           input?.dispose();
           hud?.dispose();
           crosshair?.dispose();
@@ -879,7 +847,6 @@ function startApp(root: HTMLElement): void {
           radar?.dispose();
           pauseMenu?.dispose();
           effects?.dispose();
-          audio?.dispose();
           scene?.dispose();
           canvas.remove();
           placeholder?.classList.remove('is-live');

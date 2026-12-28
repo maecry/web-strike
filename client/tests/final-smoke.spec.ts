@@ -73,8 +73,7 @@ declare global {
       pauseOpen: () => boolean;
       liveElapsed: () => number;
       smokeCount: () => number;
-      audioCounters: () => { sources: number; failedLoads: number };
-      setView: (yawDeg: number, pitchDeg: number) => void;
+          setView: (yawDeg: number, pitchDeg: number) => void;
       perf: () => PerfSnapshot;
     };
   }
@@ -278,10 +277,6 @@ async function runFinalSmoke(a: Page, b: Page, baseURL: string, testInfo: TestIn
   await expect.poll(async () => (await a.locator('#hud-ammo').textContent())?.trim(), { timeout: 8_000 }).not.toBe(ammoBefore);
   const ammoFired = (await a.locator('#hud-ammo').textContent())?.trim() ?? '';
   expect(Number(ammoFired.split('/')[0]), `ammo after firing ${ammoFired}`).toBe(magBefore! - 1);
-  await expect
-    .poll(async () => a.evaluate(() => window.__debug?.audioCounters().sources ?? 0), { timeout: 8_000 })
-    .toBeGreaterThan(0);
-  expect((await a.evaluate(() => window.__debug!.audioCounters())).failedLoads).toBe(0);
   await a.keyboard.press('r');
   // Reload refills the magazine from reserve: "mag / reserve-1".
   await expect

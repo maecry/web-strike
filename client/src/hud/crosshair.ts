@@ -17,10 +17,6 @@ export interface CrosshairSettings {
   resolutionScale: number;
   /** Mouse sensitivity multiplier, 0.5..5.0 (default 1.0 = 0.08 deg/px). */
   sensitivity: number;
-  masterVolume: number;
-  sfxVolume: number;
-  uiVolume: number;
-  muted: boolean;
 }
 
 /** Degrees of view rotation per mouse pixel at sensitivity 1.0. */
@@ -32,10 +28,6 @@ const STORAGE_KEYS = {
   crosshairGap: 'ws.crosshairGap',
   sensitivity: 'ws.sensitivity',
   resolutionScale: 'ws.resolutionScale',
-  masterVolume: 'ws.masterVolume',
-  sfxVolume: 'ws.sfxVolume',
-  uiVolume: 'ws.uiVolume',
-  muted: 'ws.muted',
 } as const;
 
 export const CROSSHAIR_DEFAULTS: CrosshairSettings = {
@@ -44,10 +36,6 @@ export const CROSSHAIR_DEFAULTS: CrosshairSettings = {
   crosshairGap: 5,
   resolutionScale: 1,
   sensitivity: 1,
-  masterVolume: 80,
-  sfxVolume: 80,
-  uiVolume: 80,
-  muted: false,
 };
 
 export const RESOLUTION_SCALES = [0.75, 1, 1.5] as const;
@@ -81,24 +69,15 @@ function parseNumber(value: string | null, fallback: number, lo: number, hi: num
   return Math.min(hi, Math.max(lo, n));
 }
 
-function parseVolume(value: string | null): number {
-  return Math.round(parseNumber(value, CROSSHAIR_DEFAULTS.masterVolume, 0, 100));
-}
-
 export function loadCrosshairSettings(): CrosshairSettings {
   const color = readItem(STORAGE_KEYS.crosshairColor);
   const scale = parseNumber(readItem(STORAGE_KEYS.resolutionScale), CROSSHAIR_DEFAULTS.resolutionScale, 0.5, 1.5);
-  const mutedRaw = readItem(STORAGE_KEYS.muted);
   return {
     crosshairColor: color && /^#[0-9a-fA-F]{6}$/.test(color) ? color.toLowerCase() : CROSSHAIR_DEFAULTS.crosshairColor,
     crosshairMode: parseMode(readItem(STORAGE_KEYS.crosshairMode)),
     crosshairGap: parseNumber(readItem(STORAGE_KEYS.crosshairGap), CROSSHAIR_DEFAULTS.crosshairGap, 0, 24),
     resolutionScale: RESOLUTION_SCALES.reduce((best, v) => (Math.abs(v - scale) < Math.abs(best - scale) ? v : best), 1),
     sensitivity: parseNumber(readItem(STORAGE_KEYS.sensitivity), CROSSHAIR_DEFAULTS.sensitivity, 0.5, 5),
-    masterVolume: parseVolume(readItem(STORAGE_KEYS.masterVolume)),
-    sfxVolume: parseNumber(readItem(STORAGE_KEYS.sfxVolume), CROSSHAIR_DEFAULTS.sfxVolume, 0, 100),
-    uiVolume: parseNumber(readItem(STORAGE_KEYS.uiVolume), CROSSHAIR_DEFAULTS.uiVolume, 0, 100),
-    muted: mutedRaw === 'true' ? true : mutedRaw === 'false' ? false : CROSSHAIR_DEFAULTS.muted,
   };
 }
 

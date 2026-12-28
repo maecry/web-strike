@@ -380,11 +380,11 @@
     }
   },
   "mapMaterials": {
-    "sand_floor": "materials/anubis/sand_ground01.vmt",
-    "cobble_floor": "materials/cobblestone/hr_c/inferno/cobblestone_a.vmt",
-    "sand_wall": "materials/anubis/sandstone_wall01.vmt",
-    "plaster_wall": "materials/anubis/plaster_wall01_bot.vmt",
-    "stone_wall": "materials/anubis/hr_stone_wall05_plaster01.vmt",
+    "sand_floor": "materials/de_dust/hr_dust/hr_dust_ground_sand03.vmt",
+    "cobble_floor": "materials/de_dust/hr_dust/hr_dust_brick_ground_01.vmt",
+    "sand_wall": "materials/de_dust/hr_dust/hr_dust_blend_mudbrick01-plaster01.vmt",
+    "plaster_wall": "materials/de_dust/hr_dust/hr_dust_plaster_18.vmt",
+    "stone_wall": "materials/de_dust/hr_dust/hr_dust_cinderblock_01.vmt",
     "terracotta": "materials/de_cbble/rooftile_a_01.vmt",
     "wood_door": "materials/de_cbble/door_wood_exterior_01.vmt",
     "wood_crate": "materials/de_cbble/cratesm01.vmt",

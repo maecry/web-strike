@@ -232,9 +232,6 @@ async function runHudTest(a: Page, b: Page, baseURL: string, testInfo: TestInfo)
   expect(await a.evaluate(() => window.localStorage.getItem('ws.resolutionScale'))).toBe('0.75');
   await a.locator('#set-sensitivity').fill('2.5');
   expect(await a.evaluate(() => window.localStorage.getItem('ws.sensitivity'))).toBe('2.5');
-  await a.keyboard.press('m');
-  expect(await a.evaluate(() => window.localStorage.getItem('ws.muted'))).toBe('true');
-  await expect(a.locator('#pause-mute-state')).toContainText('Muted');
 
   // Esc closes, then Esc + Resume button closes and re-locks the pointer.
   await a.keyboard.press('Escape');

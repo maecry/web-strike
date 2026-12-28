@@ -74,7 +74,6 @@ declare global {
       buy: (id: string) => void;
       smokeCount: () => number;
       fireCount: () => number;
-      audioCounters: () => { sources: number; failedLoads: number };
       smokePositions: () => { x: number; y: number; z: number; radius: number }[];
       setView: (yawDeg: number, pitchDeg: number) => void;
     };
@@ -127,7 +126,7 @@ function diffFraction(a: number[], b: number[]): number {
   return changed / pixels;
 }
 
-test('utility + audio: smoke throw blooms, hides fog outside, and Sparrow shot plays reference audio', async ({ browser }, testInfo) => {
+test('utility: smoke throw blooms, hides fog outside, and Sparrow fires', async ({ browser }, testInfo) => {
   test.setTimeout(150_000);
   const server = await startIsolatedServer();
   const baseURL = server.url;
@@ -206,17 +205,14 @@ async function runUtilityAudioTest(a: Page, b: Page, baseURL: string, testInfo: 
   expect(changed, 'smoke bloom changes the rendered frame').toBeGreaterThan(0.02);
   await a.screenshot({ path: testInfo.outputPath('utility-smoke-bloom.png') });
 
-  // Draw the Sparrow again and fire once; sample counters after the draw sound
-  // settles so only the shot itself can raise the count (smoke hiss already played).
+  // Draw the Sparrow again and fire once.
   await a.keyboard.press('2');
   await a.waitForTimeout(600);
-  const beforeShot = await a.evaluate(() => window.__debug!.audioCounters());
+  const ammoBefore = (await a.locator('#hud-ammo').textContent())?.trim() ?? '';
   await canvas.click({ position: { x: 640, y: 360 } });
   await expect
-    .poll(async () => a.evaluate(() => window.__debug?.audioCounters().sources ?? 0), { timeout: 10_000 })
-    .toBeGreaterThan(beforeShot.sources);
-  const counters = await a.evaluate(() => window.__debug!.audioCounters());
-  expect(counters.failedLoads).toBe(0);
+    .poll(async () => (await a.locator('#hud-ammo').textContent())?.trim(), { timeout: 8_000 })
+    .not.toBe(ammoBefore);
   await a.waitForTimeout(300);
   await a.screenshot({ path: testInfo.outputPath('utility-after-fire.png') });
 

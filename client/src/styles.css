@@ -1677,19 +1677,6 @@ kbd {
   color: var(--sand);
 }
 
-.pause-mute-state {
-  font-family: var(--heading);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--teal);
-}
-
-.pause-mute-state.is-muted {
-  color: var(--danger);
-}
-
 .pause-resume {
   margin: 10px 0 6px;
 }
@@ -1786,13 +1773,6 @@ kbd {
 .pause-swatch.is-active {
   border-color: #ffffff;
   box-shadow: 0 0 0 2px var(--teal);
-}
-
-.pause-mute-row input[type='checkbox'] {
-  width: 18px;
-  height: 18px;
-  justify-self: start;
-  accent-color: var(--danger);
 }
 
 .pause-binds {

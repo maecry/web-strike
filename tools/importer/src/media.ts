@@ -1,17 +1,15 @@
 import { existsSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import sharp from 'sharp';
-import { buildGameData, loadTuning, SOUND_NAMES, type GameData, type Tuning } from './items';
+import { buildGameData, loadTuning, type GameData, type Tuning } from './items';
 import {
   fileRecord,
   MAP_MATERIAL_KEYS,
   PARTICLE_KEYS,
-  SFX_KEYS,
   type FileRecord,
   type Manifest,
   type MapMaterialKey,
   type ParticleKey,
-  type SfxKey,
 } from './manifest';
 import { GEAR_IDS, GRENADE_IDS, ROSTER, WEAPON_IDS } from './roster';
 import { runModelStage } from './models';
@@ -32,7 +30,6 @@ export interface ImportReport {
   totalBytes: number;
   categories: {
     icons: CategoryTotals;
-    sounds: CategoryTotals;
     materials: CategoryTotals;
     fx: CategoryTotals;
     models: CategoryTotals;
@@ -255,20 +252,7 @@ function resolveMapMaterials(tuning: Tuning, tuningPath: string): Record<MapMate
   return out;
 }
 
-/** Resolves tuning.sfx to VPK paths, requiring every SFX key to be present and non-empty. */
-export function resolveSfx(tuning: Tuning, tuningPath: string): Record<SfxKey, string> {
-  const out = {} as Record<SfxKey, string>;
-  for (const key of SFX_KEYS) {
-    const value = tuning.sfx?.[key];
-    if (typeof value !== 'string' || value.trim() === '') {
-      throw new Error(`Tuning file "${tuningPath}" is missing sfx key "${key}" (reference WAV path)`);
-    }
-    out[key] = value.trim();
-  }
-  return out;
-}
-
-/** Full importer: icons, sounds, map materials, FX sprites, manifest and weapons.json. */
+/** Full importer: icons, map materials, FX sprites, manifest and weapons.json. */
 export async function runImport(sourceDir: string, repoRoot: string): Promise<ImportResult> {
   const itemsPath = join(sourceDir, 'scripts', 'items', 'items_game.txt');
   const vpkPath = join(sourceDir, 'pak01_dir.vpk');
@@ -284,7 +268,6 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
   const tuning = loadTuning(tuningPath);
   const weapons = buildGameData(sourceDir, tuning);
   const mapMaterials = resolveMapMaterials(tuning, tuningPath);
-  const sfxSources = resolveSfx(tuning, tuningPath);
   const vpk = openVPK(vpkPath);
 
   const pending: PendingAsset[] = [];
@@ -298,31 +281,6 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
     const vtf = extractVpkFile(vpk, entry.icon, what);
     const { data } = await encodeVtfWebp(vtf, ICON_MAX_SIZE);
     add('icons', `/assets/local/icons/${id}.webp`, data);
-  }
-
-  for (const id of WEAPON_IDS) {
-    const sounds = tuning.weapons[id]?.sounds;
-    if (!sounds) throw new Error(`Weapon ${id}: missing tuning entry "sounds"`);
-    for (const name of SOUND_NAMES) {
-      const sourcePath = (sounds[name] ?? '').trim();
-      if (sourcePath === '') continue;
-      const what = `weapon ${id} sound "${name}"`;
-      const wav = extractVpkFile(vpk, sourcePath, what);
-      if (wav.length < 12 || wav.toString('latin1', 0, 4) !== 'RIFF' || wav.toString('latin1', 8, 12) !== 'WAVE') {
-        throw new Error(`VPK entry "${sourcePath}" required for ${what} is not a RIFF/WAVE file`);
-      }
-      add('sounds', `/assets/local/sounds/${id}/${name}.wav`, wav);
-    }
-  }
-
-  for (const key of SFX_KEYS) {
-    const sourcePath = sfxSources[key];
-    const what = `sfx "${key}"`;
-    const wav = extractVpkFile(vpk, sourcePath, what);
-    if (wav.length < 12 || wav.toString('latin1', 0, 4) !== 'RIFF' || wav.toString('latin1', 8, 12) !== 'WAVE') {
-      throw new Error(`VPK entry "${sourcePath}" required for ${what} is not a RIFF/WAVE file`);
-    }
-    add('sounds', `/assets/local/sfx/${key}.wav`, wav);
   }
 
   for (const key of MAP_MATERIAL_KEYS) {
@@ -345,12 +303,9 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
   for (const key of MAP_MATERIAL_KEYS) materials[key] = `/assets/local/materials/${key}.webp`;
   const particles = {} as Record<ParticleKey, string>;
   for (const key of PARTICLE_KEYS) particles[key] = `/assets/local/fx/${key}.webp`;
-  const sfx = {} as Record<SfxKey, string>;
-  for (const key of SFX_KEYS) sfx[key] = `/assets/local/sfx/${key}.wav`;
 
   const categoryTotals: ImportReport['categories'] = {
     icons: { count: 0, bytes: 0 },
-    sounds: { count: 0, bytes: 0 },
     materials: { count: 0, bytes: 0 },
     fx: { count: 0, bytes: 0 },
     models: { count: 0, bytes: 0 },
@@ -379,7 +334,6 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
     materials,
     operators: modelStage.operators,
     particles,
-    sfx,
     radar: { iconUrl: '/assets/local/fx/radar.webp' },
     files,
   };

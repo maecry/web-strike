@@ -125,7 +125,6 @@ export interface WeaponData {
   inaccuracy: Inaccuracy;
   recoil: Recoil;
   model: { view: string; world: string; icon: string };
-  sounds: Record<SoundName, string>;
 }
 
 export interface GearData {
@@ -446,14 +445,12 @@ function buildWeapon(id: string, entry: WeaponRosterEntry, itemsGame: KVObject, 
   if (!tuning.sounds || typeof tuning.sounds !== 'object') {
     throw new Error(`${tuningWhere}: missing or invalid tuning field "sounds"`);
   }
-  const sounds = {} as Record<SoundName, string>;
   for (const name of SOUND_NAMES) {
     const source = tuning.sounds[name];
     if (typeof source !== 'string') throw new Error(`${tuningWhere}: missing or invalid tuning field "sounds.${name}"`);
     if (name === 'fire' && source.trim() === '') {
       throw new Error(`${tuningWhere}: missing or invalid tuning field "sounds.fire" (must not be empty)`);
     }
-    sounds[name] = source.trim() === '' ? '' : `/assets/local/sounds/${id}/${name}.wav`;
   }
 
   return {
@@ -485,7 +482,6 @@ function buildWeapon(id: string, entry: WeaponRosterEntry, itemsGame: KVObject, 
       world: `/assets/local/${worldBase}`,
       icon: `/assets/local/icons/${id}.webp`,
     },
-    sounds,
   };
 }
 

@@ -24,7 +24,6 @@ export interface Manifest {
   materials: Record<string, string>;
   operators: Record<string, string>;
   particles?: Record<string, string>;
-  sfx?: Record<string, string>;
   radar?: { iconUrl?: string };
   /** Optional per-material world tile size in Source units (overrides MATERIAL_TILES). */
   materialTiles?: Record<string, number>;

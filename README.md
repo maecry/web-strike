@@ -6,7 +6,7 @@ server on a single TCP port. Players only need a browser on the same network —
 no accounts, no internet access at runtime, no telemetry.
 
 - **Server:** Go 1.27 (`net/http`, `embed`, `github.com/coder/websocket`), one match room, fixed 64 Hz simulation.
-- **Client:** TypeScript (strict) + Vite + Three.js, original HUD/UI, Web Audio, movement prediction.
+- **Client:** TypeScript (strict) + Vite + Three.js, original HUD/UI, movement prediction.
 - **Assets:** not shipped in this repository. A local Node importer turns files from a reference game
   installation you already own into original-named game data and web assets under `generated/`.
 - **Maps:** three original bomb-defusal maps — `siesta`, `medina` and `zoco`.
@@ -69,7 +69,7 @@ Enter a callsign, pick a team (Raiders or Wardens), wait for the lobby host to s
 ### Why assets are not in git
 
 Web-Strike's own source, docs, map data and FX are MIT-licensed, but the reference game's models,
-textures, icons and audio are not ours to redistribute. `generated/` is gitignored (only `.keep`
+textures and icons are not ours to redistribute. `generated/` is gitignored (only `.keep`
 placeholders are tracked) and must never be committed or published. The importer is optional: it
 reads files from a reference-game installation **you supply** on your own machine and writes the
 converted output locally. Reference-game filenames and prefab names appear only inside the importer
@@ -124,7 +124,7 @@ Everything under `generated\` is local output and is gitignored:
 
 | Path | Contents |
 |---|---|
-| `generated\assets\` | Converted models/textures/icons/sounds, particle and sky textures, `manifest.json` |
+| `generated\assets\` | Converted models/textures/icons, particle and sky textures, `manifest.json` |
 | `generated\data\weapons.json` | Imported weapon/utility/gear/economy/knife data under original names |
 | `generated\webroot\` | Built web client copied from `client\dist\` (served at `/`, embedded in the exe) |
 
@@ -301,7 +301,7 @@ cmd/server/            Go executable entry point (-addr, -seed)
 internal/game/         Authoritative simulation: movement, weapons, grenades, round/bomb, maps, economy
 internal/net/          Binary protocol codec (input frames, snapshots)
 internal/lobby/        HTTP routes, WebSocket hub, lobby/host/team/ready, 64 Hz tick loop, integration tests
-client/src/            TypeScript client (net, sim/prediction, render, input, hud, ui, audio, debug, vendor)
+client/src/            TypeScript client (net, sim/prediction, render, input, hud, ui, debug, vendor)
 client/tests/          Playwright e2e specs (isolated ephemeral-port servers, serial workers)
 client/src/**/*.test.ts  Vitest unit tests
 tools/importer/        Node/tsx asset importer (reference files -> generated/assets + data)
@@ -334,7 +334,6 @@ embed.go               //go:embed generated/{webroot,assets,data} + ValidateGene
 | `4` again / mouse wheel | Cycle owned grenade types while slot 4 is active |
 | `Q` | Last weapon |
 | `Tab` | Hold for scoreboard |
-| `M` | Mute audio |
 | `Esc` | Pause/settings menu; closes buy menu or scoreboard |
 | `1`–`3` | Vote for the next map at match end (map vote) |
 
@@ -495,13 +494,13 @@ lane (+48), with the arched Callejón passage (+96) between B and mid and the co
   players are interpolated 100 ms in the past. Rendering is one merged map mesh per material with
   baked vertex colours, no real-time shadow maps, at most 2 dynamic point lights and pooled effects
   (32 tracers, 32 transient sprites, 64 smoke/fire billboards combined, 32 decals). HUD, buy menu,
-  scoreboard, radar, pause/settings, spectate bar, flash/fog/damage overlays are DOM/CSS; audio is
-  Web Audio with positional sources. `window.__debug` exposes test/debug hooks (including
+  scoreboard, radar, pause/settings, spectate bar, flash/fog/damage overlays are DOM/CSS.
+  `window.__debug` exposes test/debug hooks (including
   `perf()` for the last 5 s frame/draw-call/pool window).
 - **Asset pipeline.** `tools/importer` (Node 26, `tsx`, `sharp`) parses the user's reference install
-  (`scripts/items/items_game.txt`, `pak01_dir.vpk`, models/textures/sounds), maps reference prefabs
+  (`scripts/items/items_game.txt`, `pak01_dir.vpk`, models/textures), maps reference prefabs
   to Web-Strike's original names through `shared/data/tuning.json` and the importer's internal
-  roster, converts images (WebP/PNG) and audio (WAV) and writes `generated/assets` (with
+  roster, converts images (WebP) and writes `generated/assets` (with
   `manifest.json`) and `generated/data/weapons.json`. **Mapping rule:** reference filenames/prefabs
   live only inside the importer (and local build logs); every game-facing name, callout and map is
   original, and no third-party trademarks appear in the UI, HUD or data.
@@ -521,14 +520,14 @@ software WebGL unless noted). Re-measure with `scripts\sizes.mjs` and the tests 
 | Item | Raw | Gzip (per-file, level 6) |
 |---|---:|---:|
 | `generated\webroot` (3 files incl. built HTML/JS/CSS) | 0.7 MB | 0.2 MB |
-| `generated\assets` (321 files: compressed model textures, materials, sounds, icons) | 39.8 MB | 23.9 MB |
-| **Served total** (324 files) | **40.5 MB** (42,494,580 bytes) | **24.1 MB** (25,254,769 bytes) |
-| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 47.1 MB (49,373,184 bytes) | — |
+| `generated\assets` (256 files: compressed model textures, materials, icons) | 31.4 MB | 17.8 MB |
+| **Served total** (259 files) | **32.1 MB** (33,681,176 bytes) | **17.9 MB** (18,818,451 bytes) |
+| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 39.5 MB (41,465,856 bytes) | - |
 
 Model textures are converted by the importer from the local reference VTFs to opaque WebP (max
-1024 px, quality 82) and the client's VMT loader remaps `.vtf` to `.webp`; geometry and audio are
-kept as imported (16 extracted WAV SFX plus weapon/UI sounds). Served total is **24.1 MB gzip /
-40.5 MB raw**, inside the **≤ 40 MB compressed initial download** budget; the executable is ~47.1 MB
+1024 px, quality 82) and the client's VMT loader remaps `.vtf` to `.webp`; geometry is
+kept as imported (model meshes plus external `.ani` idle-pose blocks; no audio is extracted). Served total is **17.9 MB gzip /
+32.1 MB raw**, inside the **≤ 40 MB compressed initial download** budget; the executable is ~39.5 MB
 because it embeds the compressed asset snapshot. Re-measure with `node scripts/asset-size.mjs` or
 `powershell -File scripts/build.ps1 -SkipImport -SkipTests`.
 
@@ -602,10 +601,10 @@ Test suites:
   IGL per team) play full first-to-5 matches across `siesta`, `medina` and `zoco`, vote and rotate
   maps, and run a zero-vote fallback scenario, checking void/out-of-bounds/clipping/teleport/
   stuck/buy/vote/rotation invariants and writing JSON/Markdown reports (`-quick` for a short run).
-- **Client unit (Vitest)** — HUD model, radar, buy catalog/menu, prediction, protocol, audio, map
+- **Client unit (Vitest)** - HUD model, radar, buy catalog/menu, prediction, protocol, map
   and utilities helpers.
 - **Client e2e (Playwright, serial)** — lobby, match scene/movement, weapons, knives/inspect,
-  HUD/buy/scoreboard/radar/pause, utility/audio, model proof pages, and `final-smoke.spec.ts`
+  HUD/buy/scoreboard/radar/pause, utility, model proof pages, and `final-smoke.spec.ts`
   (two pages on an isolated server: host sets first-to 5, real buy-menu purchases of Smoke +
   Flashbang + Frag, smoke throw/bloom with grenade cycling, Sparrow fire + reload, scoreboard,
   buy menu, pause, radar pixels, zero console errors, and `window.__debug.perf()` budget
