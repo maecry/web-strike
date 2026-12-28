@@ -65,13 +65,8 @@ export const RECOIL_RECOVER_S = 0.15;
 export const DRAW_RISE_S = 0.45;
 const MAX_DELTA_S = 0.1;
 const MUZZLE_FLASH_S = 0.05;
-// client.dll "Desktop" viewmodel preset (IDA sub_1038E820): viewmodel_fov 60, offsets 1/1/-1.
+// Reference viewmodel FOV is vertical 60 in Three's camera (CS:GO viewmodel_fov).
 const VIEW_FOV = 60;
-// CS:GO viewmodel_fov is horizontal; Three.js takes vertical FOV.
-const VIEW_HFOV = THREE.MathUtils.degToRad(VIEW_FOV);
-function verticalFov(aspect: number): number {
-  return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(VIEW_HFOV / 2) / Math.max(aspect, 0.001)));
-}
 export const GLOVE_MODEL_URL = '/assets/local/models/weapons/v_glove_hardknuckle_black';
 // Shrink the reference viewmodels to the CS:GO on-screen framing.
 const VIEWMODEL_SCALE = 0.85;
@@ -385,7 +380,7 @@ export class ViewModel {
     void camera;
     this.weapons = weapons;
     this.renderer = renderer;
-    this.viewCamera = new THREE.PerspectiveCamera(verticalFov(16 / 9), 16 / 9, 1, 160);
+    this.viewCamera = new THREE.PerspectiveCamera(VIEW_FOV, 16 / 9, 1, 160);
     this.viewScene.add(new THREE.AmbientLight(0xffffff, 1.7));
     const key = new THREE.DirectionalLight(0xffffff, 1.9);
     key.position.set(2, 3, 1);
@@ -871,7 +866,6 @@ export class ViewModel {
     if (!this.currentModel || !this.root.visible) return;
     if (Math.abs(this.viewCamera.aspect - aspect) > 1e-4) {
       this.viewCamera.aspect = aspect;
-      this.viewCamera.fov = verticalFov(aspect);
       this.viewCamera.updateProjectionMatrix();
     }
     this.renderer.clearDepth();

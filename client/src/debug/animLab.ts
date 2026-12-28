@@ -328,10 +328,8 @@ export async function startAnimLab(container: HTMLElement, queryMode: string | n
       root.position.set(0, 0, 0);
       root.rotation.set(0, Math.PI / 2, 0);
       root.scale.setScalar(1);
-      // viewmodel_fov 60 is horizontal in CS:GO; convert to Three's vertical FOV.
-      const hfov = Number(new URLSearchParams(window.location.search).get('labhfov')) || 60;
-      const fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(hfov / 2)) / (rect.w / rect.h)));
-      const camera = new THREE.PerspectiveCamera(fov, rect.w / rect.h, 1, 160);
+      // viewmodel_fov 60 is a vertical FOV in Three.js (horizontal grows with aspect).
+      const camera = new THREE.PerspectiveCamera(60, rect.w / rect.h, 1, 160);
       const card = document.createElement('div');
       card.className = 'anim-lab-card';
       card.style.left = `${rect.x}px`;

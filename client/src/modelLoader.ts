@@ -122,7 +122,7 @@ export function loadSourceModel(baseUrl: string, options: LoadSourceModelOptions
           }
           const ani = await fetchBuffer(`${baseUrl}.ani`);
           const rawClips = decodeMdlClips(viewAnim, ani);
-          return classifyClips(remapClipsRaw(rawClips, target, target));
+          return classifyClips(rawClips);
         };
         run().then(
           (animations) => finish(animations),
