@@ -322,9 +322,17 @@ export async function runImport(sourceDir: string, repoRoot: string): Promise<Im
 
   const dataDir = join(repoRoot, 'generated', 'data');
   mkdirSync(dataDir, { recursive: true });
-  writeFileSync(join(dataDir, 'weapons.json'), `${JSON.stringify(weapons, null, 2)}\n`);
 
   const modelStage = await runModelStage(vpk, assetsRoot, weapons, files);
+  for (const weapon of Object.values(weapons.weapons)) {
+    const anim = modelStage.animModels[weapon.model.view];
+    if (anim) weapon.model.anim = anim;
+  }
+  for (const knife of weapons.knives) {
+    const anim = modelStage.animModels[knife.model.view];
+    if (anim) knife.model.anim = anim;
+  }
+  writeFileSync(join(dataDir, 'weapons.json'), `${JSON.stringify(weapons, null, 2)}\n`);
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   categoryTotals.models.count = modelStage.files.length;
   categoryTotals.models.bytes = modelStage.files.reduce((sum, file) => sum + file.size, 0);

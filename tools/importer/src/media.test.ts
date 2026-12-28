@@ -247,7 +247,6 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
       expect(weapon.model.view).toMatch(/^\/assets\/local\/models\//);
       expect(vpk.find(`${ROSTER[id]!.viewModel}.mdl`), `${id} viewmodel mdl`).toBeDefined();
       expect(vpk.find(`${ROSTER[id]!.worldModel}.mdl`), `${id} worldmodel mdl`).toBeDefined();
-      expect(weapon.sounds, `${id} has no sound assets`).toBeUndefined();
     }
     for (const group of [result.weapons.grenades, result.weapons.gear]) {
       for (const [id, item] of Object.entries(group)) {

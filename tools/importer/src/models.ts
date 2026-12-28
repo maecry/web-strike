@@ -74,6 +74,25 @@ export function parseMdlMaterialRefs(mdl: Buffer, vpkPath: string): MdlMaterialR
   return { textures, cdtextures };
 }
 
+/** Reads `mIncludeModel` names (e.g. knife `v_*_anim.mdl` animation models) from an MDL v49 header. */
+export function parseMdlIncludeModels(mdl: Buffer): string[] {
+  if (mdl.length < 0x158 || mdl.toString('latin1', 0, 4) !== 'IDST' || mdl.readInt32LE(4) !== MDL_VERSION) return [];
+  const num = mdl.readInt32LE(336);
+  const index = mdl.readInt32LE(340);
+  if (num < 0 || num > 64 || index < 0 || index + num * 8 > mdl.length) return [];
+  const out: string[] = [];
+  for (let i = 0; i < num; i++) {
+    const entryOff = index + i * 8;
+    if (entryOff + 8 > mdl.length) continue;
+    const strOff = entryOff + mdl.readInt32LE(entryOff + 4);
+    if (strOff <= 0 || strOff >= mdl.length) continue;
+    const end = mdl.indexOf(0, strOff);
+    const name = mdl.toString('latin1', strOff, end === -1 ? mdl.length : end).trim();
+    if (name) out.push(name);
+  }
+  return out;
+}
+
 /** Returns the normalized path under `materials/` for a VMT's `$basetexture`, or null if absent/empty. */
 function findBaseTexture(vmtText: string): string | null {
   const match = /\$basetexture["']?\s+(?:"([^"]*)"|'([^']*)'|([^\s{}]+))/i.exec(vmtText);
@@ -120,7 +139,7 @@ export async function extractModelBundle(
   modelBase: string,
   manifestFiles: FileRecord[],
   vpkBaseOverride?: string,
-): Promise<void> {
+): Promise<{ animUrl?: string }> {
   const vpkBase = vpkBaseOverride ?? modelUrlToVpkBase(modelBase);
   const mdlPath = `${vpkBase}.mdl`;
   const mdlEntry = vpk.find(mdlPath);
@@ -135,9 +154,22 @@ export async function extractModelBundle(
     if (!entry) throw new Error(`Missing VPK entry "${vpkPath}" required for model "${modelBase}"`);
     pending.push({ urlPath: `${modelBase}${ext}`, data: vpk.read(entry) });
   }
-  // External animation block holding the viewmodel idle grip pose (optional).
+  // External animation block holding viewmodel clips (optional).
   const aniEntry = vpk.find(`${vpkBase}.ani`);
   if (aniEntry) pending.push({ urlPath: `${modelBase}.ani`, data: vpk.read(aniEntry) });
+  // Knife viewmodels point at a separate animation MDL/ANI via mIncludeModel
+  // (player models also include animation files; those are not viewmodel clips).
+  let animUrl: string | undefined;
+  for (const include of modelBase.includes('/v_knife') ? parseMdlIncludeModels(mdl) : []) {
+    const incBase = normalizeVpkPath(include).replace(/\.mdl$/i, '');
+    const incMdl = vpk.find(`${incBase}.mdl`);
+    if (!incMdl) continue;
+    const incUrl = `/assets/local/${incBase}`;
+    pending.push({ urlPath: `${incUrl}.mdl`, data: vpk.read(incMdl) });
+    const incAni = vpk.find(`${incBase}.ani`);
+    if (incAni) pending.push({ urlPath: `${incUrl}.ani`, data: vpk.read(incAni) });
+    if (!animUrl) animUrl = incUrl;
+  }
 
   const { textures, cdtextures } = parseMdlMaterialRefs(mdl, mdlPath);
   if (textures.length > 0 && cdtextures.length === 0) {
@@ -188,11 +220,14 @@ export async function extractModelBundle(
       listed.add(asset.urlPath);
     }
   }
+  return animUrl ? { animUrl } : {};
 }
 
 export interface ModelStageResult {
   operators: { raiders: string; wardens: string };
   arms: { raiders: string; wardens: string };
+  /** Viewmodel URL base -> separate animation-model URL base (knives). */
+  animModels: Record<string, string>;
   files: FileRecord[];
 }
 
@@ -214,9 +249,11 @@ export async function runModelStage(
     operators.wardens,
   ];
   const added: FileRecord[] = [];
+  const animModels: Record<string, string> = {};
   for (const base of bases) {
     const before = manifestFiles.length;
-    await extractModelBundle(vpk, outDir, base, manifestFiles);
+    const extracted = await extractModelBundle(vpk, outDir, base, manifestFiles);
+    if (extracted.animUrl) animModels[base] = extracted.animUrl;
     added.push(...manifestFiles.slice(before));
   }
   const arms: { raiders: string; wardens: string } = { raiders: '', wardens: '' };
@@ -252,5 +289,5 @@ export async function runModelStage(
     }
     added.push(...manifestFiles.slice(before));
   }
-  return { operators, arms, files: added };
+  return { operators, arms, animModels, files: added };
 }

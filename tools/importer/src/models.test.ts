@@ -85,6 +85,20 @@ describe.skipIf(!hasInstall)('extractModelBundle (reference install)', () => {
     ).rejects.toThrow(/models\/weapons\/v_does_not_exist/);
     expect(files.length).toBe(0);
   });
+
+  it('extracts the knife animation include model (.mdl/.ani) and returns its URL', async () => {
+    workDir = mkdtempSync(join(tmpdir(), 'webstrike-model-knife-'));
+    const outDir = join(workDir, 'assets');
+    const files: FileRecord[] = [];
+    const base = '/assets/local/models/weapons/v_knife_default_ct';
+    const result = await extractModelBundle(vpk, outDir, base, files);
+    expect(result.animUrl).toBe('/assets/local/models/weapons/v_ct_knife_anim');
+    for (const ext of ['.mdl', '.ani']) {
+      const path = `${result.animUrl}${ext}`;
+      expect(files.some((f) => f.path === path), path).toBe(true);
+      expect(existsSync(join(outDir, ...path.slice('/assets/'.length).split('/'))), path).toBe(true);
+    }
+  });
 });
 
 describe.skipIf(!hasInstall)('runImport model stage (reference install)', () => {

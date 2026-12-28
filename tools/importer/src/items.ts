@@ -124,7 +124,7 @@ export interface WeaponData {
   silencer: boolean;
   inaccuracy: Inaccuracy;
   recoil: Recoil;
-  model: { view: string; world: string; icon: string };
+  model: { view: string; world: string; icon: string; anim?: string };
 }
 
 export interface GearData {
@@ -151,7 +151,7 @@ export interface KnifeData {
   name: string;
   team: Team;
   kind: 'knife';
-  model: { view: string };
+  model: { view: string; anim?: string };
 }
 
 export interface GameData {

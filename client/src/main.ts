@@ -1,4 +1,5 @@
 import './styles.css';
+import { startAnimLab } from './debug/animLab';
 import { startModelViewer } from './debug/modelViewer';
 import { Crosshair, loadCrosshairSettings, SENSITIVITY_BASE, type CrosshairSettings } from './hud/crosshair';
 import { Hud } from './hud/hud';
@@ -191,11 +192,16 @@ interface MatchRuntime {
 const app = document.querySelector<HTMLDivElement>('#app');
 if (!app) throw new Error('#app root element missing');
 
-const debugModel = new URLSearchParams(window.location.search).get('debugModel');
+const params = new URLSearchParams(window.location.search);
+const debugModel = params.get('debugModel');
+const debugAnims = params.get('debugAnims');
 if (debugModel) {
   // The model-proof page only shows its canvas; drop the lobby overlay markup.
   app.replaceChildren();
   void startModelViewer(debugModel, app);
+} else if (debugAnims !== null) {
+  document.body.classList.add('anim-lab');
+  void startAnimLab(app, debugAnims);
 } else {
   startApp(app);
 }

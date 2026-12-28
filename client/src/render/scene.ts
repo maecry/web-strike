@@ -18,7 +18,7 @@ export interface KnifeData {
   id?: string;
   name?: string;
   kind?: string;
-  model?: { view?: string; world?: string; icon?: string };
+  model?: { view?: string; world?: string; icon?: string; anim?: string };
 }
 
 export interface WeaponData {
@@ -35,7 +35,7 @@ export interface WeaponData {
   reloadTime?: number;
   drawTime?: number;
   cycleTime?: number;
-  model?: { view?: string; world?: string; icon?: string };
+  model?: { view?: string; world?: string; icon?: string; anim?: string };
   zoom?: WeaponZoom[];
   silencer?: boolean;
   sounds?: Record<string, string>;

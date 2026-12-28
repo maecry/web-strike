@@ -5,10 +5,19 @@ import * as THREE from 'three';
 import { loadSourceModel, type SourceModelStats } from '../modelLoader';
 import { PLAYER_FLAG_ALIVE, type Event, type PlayerState, type Team } from '../net/protocol';
 import {
+  applyPoseFrame,
+  clipDuration,
+  sampleClipPose,
+  type ModelAnimations,
+  type ModelClip,
+  type PoseBone,
+} from './anim';
+import {
   cancelInspect as endInspect,
   freshInspectState,
   INSPECT_NEUTRAL,
   inspectClass,
+  inspectDuration,
   inspectStateOffset,
   startInspect as beginInspect,
   stepInspect,
@@ -57,7 +66,12 @@ const MAX_DELTA_S = 0.1;
 const MUZZLE_FLASH_S = 0.05;
 // client.dll "Desktop" viewmodel preset (IDA sub_1038E820): viewmodel_fov 60, offsets 1/1/-1.
 const VIEW_FOV = 60;
-const GLOVE_MODEL_URL = '/assets/local/models/weapons/v_glove_hardknuckle_black';
+// CS:GO viewmodel_fov is horizontal; Three.js takes vertical FOV.
+const VIEW_HFOV = THREE.MathUtils.degToRad(VIEW_FOV);
+function verticalFov(aspect: number): number {
+  return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(VIEW_HFOV / 2) / Math.max(aspect, 0.001)));
+}
+export const GLOVE_MODEL_URL = '/assets/local/models/weapons/v_glove_hardknuckle_black';
 // Shrink the reference viewmodels to the CS:GO on-screen framing.
 const VIEWMODEL_SCALE = 0.85;
 
@@ -205,7 +219,7 @@ function makeFlashTexture(): THREE.Texture {
 }
 
 /** Source Z-up -> Three.js Y-up, cheap Lambert materials, and no frustum culling for viewmodels. */
-function prepareSourceGroup(group: THREE.Group): void {
+export function prepareSourceGroup(group: THREE.Group): void {
   group.rotation.x = -Math.PI / 2; // Source Z-up -> Three.js Y-up
   // The reference loader builds textured Phong materials; a Lambert swap
   // renders the same baked textures far cheaper on software WebGL.
@@ -323,7 +337,10 @@ export class ViewModel {
   private readonly viewScene = new THREE.Scene();
   private readonly viewCamera: THREE.PerspectiveCamera;
   private readonly root = new THREE.Group();
-  private readonly models = new Map<string, { group: THREE.Group; stats: SourceModelStats }>();
+  private readonly models = new Map<
+    string,
+    { group: THREE.Group; stats: SourceModelStats; bones: THREE.Bone[]; animations?: ModelAnimations }
+  >();
   private readonly loading = new Map<string, Promise<void>>();
   private readonly failed = new Set<string>();
   private readonly armModels = new Map<
@@ -336,9 +353,16 @@ export class ViewModel {
   private readonly armLoading = new Map<Team, Promise<void>>();
   private readonly armFailed = new Set<Team>();
   private armTeam: Team | null = null;
-  private currentArms: THREE.Group[] = [];
+  private currentArms: { group: THREE.Group; bones: THREE.Bone[]; rest: Map<THREE.Bone, THREE.Matrix4> }[] = [];
+  private armPoseGroup: THREE.Group | null = null;
   /** True while a horizontal knife waits for the default blade skeleton to pose its arms. */
   private armsPending = false;
+  private idleTime = 0;
+  private shotClip: { clip: ModelClip; elapsed: number; loop: boolean } | null = null;
+  private drawClip: { clip: ModelClip; elapsed: number; loop: boolean } | null = null;
+  private reloadClip: { clip: ModelClip; elapsed: number; loop: boolean } | null = null;
+  private shotCount = 0;
+  private attackCount = 0;
   private readonly anim = freshViewModelAnim();
   private readonly inspectState = freshInspectState();
   private readonly muzzle: THREE.Sprite;
@@ -360,7 +384,7 @@ export class ViewModel {
     void camera;
     this.weapons = weapons;
     this.renderer = renderer;
-    this.viewCamera = new THREE.PerspectiveCamera(VIEW_FOV, 16 / 9, 1, 160);
+    this.viewCamera = new THREE.PerspectiveCamera(verticalFov(16 / 9), 16 / 9, 1, 160);
     this.viewScene.add(new THREE.AmbientLight(0xffffff, 1.7));
     const key = new THREE.DirectionalLight(0xffffff, 1.9);
     key.position.set(2, 3, 1);
@@ -431,8 +455,42 @@ export class ViewModel {
     return typeof view === 'string' ? view : '';
   }
 
+  private animUrl(id: string): string {
+    const knife = this.weapons.knives?.find((k) => k.id === id);
+    const weapon = this.weapons.weapons?.[id];
+    const anim = weapon?.model?.anim ?? knife?.model?.anim;
+    return typeof anim === 'string' ? anim : '';
+  }
+
   private weaponDef(): WeaponData | undefined {
     return this._currentId ? this.weapons.weapons?.[this._currentId] : undefined;
+  }
+
+  private entry(id: string | null = this._currentId) {
+    return id ? this.models.get(id) : undefined;
+  }
+
+  private currentAnimations(): ModelAnimations | undefined {
+    return this.entry()?.animations;
+  }
+
+  private preferredAttacks(a: ModelAnimations): ModelClip[] {
+    const wanted = ['light_miss1', 'light_hit1', 'light_miss2', 'light_hit2'];
+    const picked = wanted
+      .map((n) => a.attack.find((c) => c.name.toLowerCase().endsWith(n)))
+      .filter((c): c is ModelClip => Boolean(c));
+    return picked.length > 0 ? picked : a.attack;
+  }
+
+  private applyCurrentClip(entry: NonNullable<ReturnType<ViewModel['entry']>>, frame: PoseBone[]): void {
+    applyPoseFrame(entry.bones, frame);
+    const poseGroup = this.armPoseGroup ?? entry.group;
+    for (const part of this.currentArms) applyArmPose(poseGroup, part.bones, part.rest);
+  }
+
+  private startDrawClip(): void {
+    const a = this.currentAnimations();
+    this.drawClip = a?.draw ? { clip: a.draw, elapsed: 0, loop: false } : null;
   }
 
   private armUrl(team: Team): string {
@@ -478,8 +536,9 @@ export class ViewModel {
 
   /** Detaches the previous arms and attaches the current team's arms posed onto the weapon skeleton. */
   private syncArms(weaponGroup: THREE.Group): void {
-    for (const part of this.currentArms) part.removeFromParent();
+    for (const part of this.currentArms) part.group.removeFromParent();
     this.currentArms = [];
+    this.armPoseGroup = null;
     const team = this.armTeam;
     if (!team) return;
     const entry = this._currentId ? this.models.get(this._currentId) : undefined;
@@ -491,9 +550,9 @@ export class ViewModel {
     }
     // The +Y-bind knives (flip/falchion/stiletto/navaja) carry a T-pose arm skeleton whose
     // hand bones are not mirrored (both on +X, unlike the sleeve model's R hand at -X), so
-    // copying those bones folds the right sleeve across the whole camera. Borrow the default
-    // blade's working grip skeleton for the arm pose instead; the knife keeps its own model.
-    const horizontal = HORIZONTAL_KNIFE_IDS.has(this._currentId ?? '');
+    // copying those bones folds the right sleeve across the whole camera. With real clips
+    // each knife is animated on its own skeleton; only the no-clip fallback borrows blade.
+    const horizontal = !entry?.animations && HORIZONTAL_KNIFE_IDS.has(this._currentId ?? '');
     let poseGroup = weaponGroup;
     if (horizontal) {
       const blade = this.models.get('blade');
@@ -509,13 +568,14 @@ export class ViewModel {
       poseGroup = blade.group;
     }
     this.armsPending = false;
-    const [ax, ay, az] = armsOffset(this._currentId);
+    this.armPoseGroup = poseGroup;
+    const [ax, ay, az] = entry?.animations ? [0, 0, 0] : armsOffset(this._currentId);
     for (const part of arms.parts) {
       applyArmPose(poseGroup, part.bones, part.rest);
       part.group.rotation.x = -Math.PI / 2;
       part.group.position.set(ax, az, -ay); // Source (x,y,z) -> root-local Three (x, z, -y)
       this.root.add(part.group);
-      this.currentArms.push(part.group);
+      this.currentArms.push({ group: part.group, bones: part.bones, rest: part.rest });
     }
     this.currentTriangles += arms.triangles;
   }
@@ -553,7 +613,7 @@ export class ViewModel {
     const existing = this.loading.get(id);
     if (existing) return existing;
     const url = this.viewUrl(id);
-    const task = loadSourceModel(url, { idlePose: true })
+    const task = loadSourceModel(url, { animations: true, animSourceUrl: this.animUrl(id) || undefined })
       .then((loaded) => {
         this.loading.delete(id);
         if (this.disposed) {
@@ -564,7 +624,12 @@ export class ViewModel {
         // Reference v_ weapon MDLs contain only the weapon mesh: CS:GO renders arms/hands
         // from a separate team model that syncArms() bone-merges onto this skeleton.
         prepareSourceGroup(loaded.group);
-        this.models.set(id, { group: loaded.group, stats: loaded.stats });
+        this.models.set(id, {
+          group: loaded.group,
+          stats: loaded.stats,
+          bones: loaded.bones,
+          animations: loaded.animations,
+        });
         if (this._currentId === id) {
           this.attach(id);
           this.anim.rise = 1;
@@ -588,17 +653,29 @@ export class ViewModel {
     if (this.currentModel && this.currentModel !== entry.group) this.currentModel.removeFromParent();
     this.currentModel = entry.group;
     this.root.add(entry.group);
+    this.reloadClip = null;
+    this.shotClip = null;
+    this.idleTime = 0;
+    if (entry.animations) {
+      const idle = entry.animations.idle;
+      if (idle) this.applyCurrentClip(entry, sampleClipPose(idle, 0, true));
+      this.startDrawClip();
+    }
     this.syncArms(entry.group);
     this.clearError();
   }
 
   private detach(): void {
     if (this.currentModel) this.currentModel.removeFromParent();
-    for (const part of this.currentArms) part.removeFromParent();
+    for (const part of this.currentArms) part.group.removeFromParent();
     this.currentModel = null;
     this.currentArms = [];
+    this.armPoseGroup = null;
     this.currentTriangles = 0;
     this.armsPending = false;
+    this.shotClip = null;
+    this.drawClip = null;
+    this.reloadClip = null;
   }
 
   private showError(id: string, message: string): void {
@@ -620,12 +697,21 @@ export class ViewModel {
 
   onEvent(e: Event): void {
     if (this.selfId === 0 || e.actor !== this.selfId) return;
+    const a = this.currentAnimations();
     switch (e.type) {
       case 'shot':
         endInspect(this.inspectState);
         if (!this._currentId || e.weapon === this._currentId) {
           this.anim.kick = 1;
           this.flashTimer = MUZZLE_FLASH_S;
+          if (a) {
+            const attacks = this.preferredAttacks(a);
+            if (a.fire.length > 0) {
+              this.shotClip = { clip: a.fire[this.shotCount++ % a.fire.length]!, elapsed: 0, loop: false };
+            } else if (attacks.length > 0) {
+              this.shotClip = { clip: attacks[this.attackCount++ % attacks.length]!, elapsed: 0, loop: false };
+            }
+          }
         }
         break;
       case 'reload-start': {
@@ -633,15 +719,19 @@ export class ViewModel {
         const dur = this.weaponDef()?.reloadTime || 1.5;
         this.reloadDuration = dur > 0 ? dur : 1.5;
         this.reloadRemaining = this.reloadDuration;
+        this.reloadClip = a?.reload ? { clip: a.reload, elapsed: 0, loop: false } : null;
         break;
       }
       case 'reload-end':
         this.reloadRemaining = 0;
+        this.reloadClip = null;
         break;
       case 'switch':
         endInspect(this.inspectState);
         this.reloadRemaining = 0;
+        this.reloadClip = null;
         this.anim.rise = 1;
+        this.startDrawClip();
         break;
       case 'buy':
       case 'sell':
@@ -675,32 +765,94 @@ export class ViewModel {
     const alive = (self.flags & PLAYER_FLAG_ALIVE) !== 0;
     stepInspect(this.inspectState, dt, this._currentId, alive && self.zoomLevel <= 0);
     const cls = inspectClass(this._currentId, this._currentId ? this.weapons.weapons?.[this._currentId]?.category : undefined);
-    const inspectOffset = inspectStateOffset(this.inspectState, cls);
+    const entry = this.entry();
+    const animations = entry?.animations;
     const isKnife = cls === 'knife';
-    // A knife spin pivots the blade around the grip (knife group) while the arms only
-    // take a gentle share of the motion, so the sleeve never sweeps across the camera.
-    const bodyInspect: InspectOffset = isKnife
-      ? {
-          x: inspectOffset.x * 0.3,
-          y: inspectOffset.y * 0.3,
-          z: inspectOffset.z * 0.3,
-          rx: clamp(inspectOffset.rx * 0.2, -0.28, 0.28),
-          ry: clamp(inspectOffset.ry * 0.2, -0.3, 0.3),
-          rz: 0,
-        }
-      : inspectOffset;
-    const pose = viewmodelPose(this._currentId);
-    const t = viewmodelTransform(pose, this.anim, speed, onGround, bodyInspect);
-    this.root.position.set(t.x, t.y, t.z);
-    this.root.rotation.set(t.rx, t.ry, t.rz);
-    this.root.scale.setScalar(t.scale);
-    if (this.currentModel) {
-      if (isKnife) {
-        this.currentModel.position.set(inspectOffset.x * 0.7, inspectOffset.y * 0.7, inspectOffset.z * 0.7);
-        this.currentModel.rotation.set(-Math.PI / 2 + inspectOffset.rx, inspectOffset.ry, inspectOffset.rz);
-      } else {
+    let muzzleOverride: THREE.Vector3 | null = null;
+
+    if (entry && animations) {
+      // Raw CS:GO viewmodel animations live in viewmodel camera space: Source +X forward,
+      // +Y left, +Z up. prepareSourceGroup rotates Z-up to Y-up; a +90 degree yaw on the
+      // root then maps Source +X to camera forward (-Z).
+      const bobAmp = onGround ? Math.min(1, Math.max(0, speed) / 260) : 0;
+      const bobX = Math.sin(this.anim.bobPhase) * 0.35 * bobAmp;
+      const bobY = -Math.abs(Math.cos(this.anim.bobPhase)) * 0.3 * bobAmp;
+      this.root.position.set(bobX + this.anim.swayY * 0.12, bobY - this.anim.swayX * 0.12, 0);
+      this.root.rotation.set(this.anim.swayX * 0.012, Math.PI / 2 + this.anim.swayY * 0.012, 0);
+      this.root.scale.setScalar(1);
+      if (this.currentModel) {
         this.currentModel.position.set(0, 0, 0);
         this.currentModel.rotation.set(-Math.PI / 2, 0, 0);
+      }
+
+      this.idleTime += dt;
+      if (this.shotClip) {
+        this.shotClip.elapsed += dt;
+        if (this.shotClip.elapsed > clipDuration(this.shotClip.clip) + 0.02) this.shotClip = null;
+      }
+      if (this.drawClip) {
+        this.drawClip.elapsed += dt;
+        if (this.drawClip.elapsed > clipDuration(this.drawClip.clip) + 0.02) this.drawClip = null;
+      }
+      if (this.reloadClip) this.reloadClip.elapsed += dt;
+
+      let clip: ModelClip | null = null;
+      let time = 0;
+      let loop = false;
+      const inspectClip = animations.inspect[0];
+      if (this.inspectState.active && inspectClip) {
+        const total = Math.max(0.05, inspectDuration(this._currentId, cls));
+        clip = inspectClip;
+        time = clamp(this.inspectState.elapsed / total, 0, 1) * clipDuration(inspectClip);
+      } else if (this.reloadRemaining > 0 && this.reloadClip) {
+        clip = this.reloadClip.clip;
+        time = this.reloadClip.elapsed;
+      } else if (this.shotClip) {
+        clip = this.shotClip.clip;
+        time = this.shotClip.elapsed;
+      } else if (this.drawClip) {
+        clip = this.drawClip.clip;
+        time = this.drawClip.elapsed;
+      } else if (animations.idle) {
+        clip = animations.idle;
+        time = this.idleTime;
+        loop = true;
+      }
+      if (clip) this.applyCurrentClip(entry, sampleClipPose(clip, time, loop));
+
+      const flashBone = entry.bones.find((b) => /flash/i.test(b.name));
+      if (flashBone) {
+        this.root.updateMatrixWorld(true);
+        muzzleOverride = new THREE.Vector3();
+        flashBone.getWorldPosition(muzzleOverride);
+      }
+    } else {
+      const inspectOffset = inspectStateOffset(this.inspectState, cls);
+      // A knife spin pivots the blade around the grip (knife group) while the arms only
+      // take a gentle share of the motion, so the sleeve never sweeps across the camera.
+      const bodyInspect: InspectOffset = isKnife
+        ? {
+            x: inspectOffset.x * 0.3,
+            y: inspectOffset.y * 0.3,
+            z: inspectOffset.z * 0.3,
+            rx: clamp(inspectOffset.rx * 0.2, -0.28, 0.28),
+            ry: clamp(inspectOffset.ry * 0.2, -0.3, 0.3),
+            rz: 0,
+          }
+        : inspectOffset;
+      const pose = viewmodelPose(this._currentId);
+      const t = viewmodelTransform(pose, this.anim, speed, onGround, bodyInspect);
+      this.root.position.set(t.x, t.y, t.z);
+      this.root.rotation.set(t.rx, t.ry, t.rz);
+      this.root.scale.setScalar(t.scale);
+      if (this.currentModel) {
+        if (isKnife) {
+          this.currentModel.position.set(inspectOffset.x * 0.7, inspectOffset.y * 0.7, inspectOffset.z * 0.7);
+          this.currentModel.rotation.set(-Math.PI / 2 + inspectOffset.rx, inspectOffset.ry, inspectOffset.rz);
+        } else {
+          this.currentModel.position.set(0, 0, 0);
+          this.currentModel.rotation.set(-Math.PI / 2, 0, 0);
+        }
       }
     }
 
@@ -708,7 +860,8 @@ export class ViewModel {
 
     this.flashTimer = Math.max(0, this.flashTimer - dt);
     this.muzzle.visible = this.flashTimer > 0 && this.root.visible;
-    this.muzzle.position.set(pose.x * 0.5 + 0.5, pose.y * 0.4 + 1.2, pose.z - 13);
+    if (muzzleOverride) this.muzzle.position.copy(muzzleOverride);
+    else this.muzzle.position.set(1.6, -2.6, -20);
   }
 
   /** Second render pass: depth cleared so the weapon draws over the world. */
@@ -717,6 +870,7 @@ export class ViewModel {
     if (!this.currentModel || !this.root.visible) return;
     if (Math.abs(this.viewCamera.aspect - aspect) > 1e-4) {
       this.viewCamera.aspect = aspect;
+      this.viewCamera.fov = verticalFov(aspect);
       this.viewCamera.updateProjectionMatrix();
     }
     this.renderer.clearDepth();

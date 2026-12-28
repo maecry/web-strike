@@ -520,14 +520,15 @@ software WebGL unless noted). Re-measure with `scripts\sizes.mjs` and the tests 
 | Item | Raw | Gzip (per-file, level 6) |
 |---|---:|---:|
 | `generated\webroot` (3 files incl. built HTML/JS/CSS) | 0.7 MB | 0.2 MB |
-| `generated\assets` (256 files: compressed model textures, materials, icons) | 31.4 MB | 17.8 MB |
-| **Served total** (259 files) | **32.1 MB** (33,681,176 bytes) | **17.9 MB** (18,818,451 bytes) |
-| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 39.5 MB (41,465,856 bytes) | - |
+| `generated\assets` (280 files: compressed model textures, materials, icons, `.ani` clips) | 33.5 MB | 18.7 MB |
+| **Served total** (283 files) | **34.3 MB** (35,919,749 bytes) | **18.9 MB** (19,770,444 bytes) |
+| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 41.7 MB (43,708,416 bytes) | - |
 
 Model textures are converted by the importer from the local reference VTFs to opaque WebP (max
 1024 px, quality 82) and the client's VMT loader remaps `.vtf` to `.webp`; geometry is
-kept as imported (model meshes plus external `.ani` idle-pose blocks; no audio is extracted). Served total is **17.9 MB gzip /
-32.1 MB raw**, inside the **≤ 40 MB compressed initial download** budget; the executable is ~39.5 MB
+kept as imported (model meshes plus external `.ani` animation blocks and separate knife `*_anim`
+MDL/ANI models; no audio is extracted). Served total is **18.9 MB gzip /
+34.3 MB raw**, inside the **≤ 40 MB compressed initial download** budget; the executable is ~41.7 MB
 because it embeds the compressed asset snapshot. Re-measure with `node scripts/asset-size.mjs` or
 `powershell -File scripts/build.ps1 -SkipImport -SkipTests`.
 
@@ -601,10 +602,12 @@ Test suites:
   IGL per team) play full first-to-5 matches across `siesta`, `medina` and `zoco`, vote and rotate
   maps, and run a zero-vote fallback scenario, checking void/out-of-bounds/clipping/teleport/
   stuck/buy/vote/rotation invariants and writing JSON/Markdown reports (`-quick` for a short run).
-- **Client unit (Vitest)** - HUD model, radar, buy catalog/menu, prediction, protocol, map
-  and utilities helpers.
-- **Client e2e (Playwright, serial)** — lobby, match scene/movement, weapons, knives/inspect,
-  HUD/buy/scoreboard/radar/pause, utility, model proof pages, and `final-smoke.spec.ts`
+- **Client unit (Vitest)** - HUD model, radar, buy catalog/menu, prediction, protocol, map,
+  utilities helpers and FK/frameanim clip decoding (constant tracks, sections, bone remapping).
+- **Client e2e (Playwright, serial)** – lobby, match scene/movement, weapons, knives/inspect,
+  HUD/buy/scoreboard/radar/pause, utility, model proof pages, the animation lab
+  (`/?debugAnims=1`: all 13 guns and 13 knives playing the decoded real CS:GO idle, fire/attack,
+  reload/inspect and draw clips), and `final-smoke.spec.ts`
   (two pages on an isolated server: host sets first-to 5, real buy-menu purchases of Smoke +
   Flashbang + Frag, smoke throw/bloom with grenade cycling, Sparrow fire + reload, scoreboard,
   buy menu, pause, radar pixels, zero console errors, and `window.__debug.perf()` budget
