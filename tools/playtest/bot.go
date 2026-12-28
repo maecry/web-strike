@@ -151,6 +151,8 @@ type roundState struct {
 
 	stuckActive     bool
 	stuckOrigin     game.Vec3
+	stuckPrev       game.Vec3
+	stuckTravel     float64
 	stuckOriginTick uint32
 	stuckAttempts   int
 	stuckViolated   bool
@@ -1192,9 +1194,11 @@ func (b *Bot) resetStuck() {
 	r.stuckViolated = false
 }
 
-// trackStuck watches a transiting bot's displacement from the episode origin.
-// After 1 s without 24 u of progress it logs/recovers (blacklist current cell,
-// repath, strafe+jump). Past 3 s the episode is a violation.
+// trackStuck watches a transiting bot's actual movement. After 1 s without
+// 24 u of travel it logs/recovers (blacklist current cell, repath,
+// strafe+jump). Past 3 s the episode is a violation. Travel (not straight-line
+// displacement from the origin) is measured so zigzag corners on the BSP nav
+// grid are not mistaken for being stuck.
 func (b *Bot) trackStuck(snap game.Snapshot, goal game.Vec3) bool {
 	r := &b.rnd
 	now := snap.Tick
@@ -1202,12 +1206,18 @@ func (b *Bot) trackStuck(snap game.Snapshot, goal game.Vec3) bool {
 	if !r.stuckActive {
 		r.stuckActive = true
 		r.stuckOrigin = pos
+		r.stuckPrev = pos
+		r.stuckTravel = 0
 		r.stuckOriginTick = now
 		r.stuckAttempts = 0
 		r.stuckViolated = false
 		r.stuckGoal = goal
 	}
-	if dist2D(pos, r.stuckOrigin) > 24 || now < r.stuckOriginTick {
+	if snap.Tick >= r.stuckOriginTick {
+		r.stuckTravel += dist2D(pos, r.stuckPrev)
+	}
+	r.stuckPrev = pos
+	if r.stuckTravel > 24 || now < r.stuckOriginTick {
 		// Made progress (or tick went backwards after a reset).
 		if r.stuckAttempts > 0 && !r.stuckViolated {
 			b.mon.LogStuck(StuckLog{
@@ -1219,6 +1229,8 @@ func (b *Bot) trackStuck(snap game.Snapshot, goal game.Vec3) bool {
 		}
 		r.stuckActive = true
 		r.stuckOrigin = pos
+		r.stuckPrev = pos
+		r.stuckTravel = 0
 		r.stuckOriginTick = now
 		r.stuckAttempts = 0
 		r.stuckViolated = false
