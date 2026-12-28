@@ -633,7 +633,8 @@ Test suites:
   maps, and run a zero-vote fallback scenario, checking void/out-of-bounds/clipping/teleport/
   stuck/buy/vote/rotation invariants and writing JSON/Markdown reports (`-quick` for a short run).
   On BSP `siesta` the nav grid uses 24 u cells (32 u on blockout maps), rejects cells whose hull
-  would overhang an unrailed ledge, and bots coast on sharp turns instead of sliding off.
+  would overhang an unrailed ledge, and bots coast on sharp turns instead of sliding off; stuck
+  detection measures actual travel so zigzag corners are not mistaken for being stuck.
 - **Client unit (Vitest)** - HUD model, radar (markers and BSP brush footprint), buy catalog/menu,
   prediction, protocol, map, brush triangle collision, utilities helpers and FK/frameanim clip decoding (constant tracks,
   sections, bone remapping).
