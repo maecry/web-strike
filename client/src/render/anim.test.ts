@@ -4,6 +4,7 @@ import {
   decodeFrameAnimFrames,
   decodeMdlClips,
   pickIdleClip,
+  pickInspectClip,
   remapClipsRaw,
   sampleClipPose,
   type AnimBone,
@@ -136,6 +137,15 @@ describe('frameanim clip decoding', () => {
     });
     const clips = [clip('idle_masked', 0x44, 2), clip('idle_full', 0x40, 3)];
     expect(pickIdleClip(clips)).toBe(1);
+    expect(pickInspectClip({
+      clips: [],
+      idle: null,
+      fire: [],
+      reload: null,
+      draw: null,
+      attack: [],
+      inspect: [clip('@s_left_hand_inspect', 0x40, 1), clip('@lookat01', 0x40, 1)],
+    })?.name).toBe('@lookat01');
     expect(sampleClipPose(clips[1]!, 0.25, false)[0]!.pos.x).toBe(2);
     expect(sampleClipPose(clips[1]!, 0.95, true)[0]!.pos.x).toBe(0);
   });

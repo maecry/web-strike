@@ -364,6 +364,15 @@ export function classifyClips(clips: ModelClip[]): ModelAnimations {
   };
 }
 
+/** Chooses the primary inspect clip (plain `lookat`/`inspect`, skipping left-hand-only variants). */
+export function pickInspectClip(a: ModelAnimations): ModelClip | null {
+  const exact = a.inspect.find((c) => /^@?lookat\d*$/i.test(c.name));
+  if (exact) return exact;
+  const inspect = a.inspect.find((c) => /inspect/i.test(c.name) && !/left_hand/i.test(c.name));
+  if (inspect) return inspect;
+  return a.inspect[0] ?? null;
+}
+
 /** Samples a clip frame at `elapsed` seconds (clamped to last frame unless `loop`). */
 export function sampleClipPose(clip: ModelClip, elapsed: number, loop: boolean): PoseBone[] {
   const n = clip.frames.length;

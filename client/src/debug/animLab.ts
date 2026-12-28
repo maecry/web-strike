@@ -7,6 +7,7 @@ import { loadSourceModel } from '../modelLoader';
 import {
   applyPoseFrame,
   clipDuration,
+  pickInspectClip,
   sampleClipPose,
   type ModelAnimations,
   type ModelClip,
@@ -28,6 +29,8 @@ declare global {
       mode: () => LabMode;
       items: () => { id: string; kind: string; clips: string[]; clip: string }[];
       errors: string[];
+      pause: (paused: boolean) => void;
+      seek: (seconds: number) => void;
     };
   }
 }
@@ -150,7 +153,14 @@ function resolveClip(
     return { clip, time: local, loop: false };
   }
   if (mode === 'inspect') {
-    const list = a.inspect.length > 0 ? a.inspect : a.attack.length > 0 ? a.attack : idle ? [idle] : [];
+    const primary = pickInspectClip(a);
+    const list = primary
+      ? [primary, ...a.inspect.filter((c) => c !== primary)]
+      : a.attack.length > 0
+        ? a.attack
+        : idle
+          ? [idle]
+          : [];
     if (list.length === 0) return null;
     const idx = Math.floor(t / 3.0) % list.length;
     const clip = list[idx]!;
@@ -177,6 +187,7 @@ export async function startAnimLab(container: HTMLElement, queryMode: string | n
   const errors: string[] = [];
   let mode: LabMode = isLabMode(queryMode) ? queryMode : 'auto';
   let clock = 0;
+  let paused = false;
 
   container.innerHTML = '';
   const bar = document.createElement('div');
@@ -282,6 +293,8 @@ export async function startAnimLab(container: HTMLElement, queryMode: string | n
   }
   // display order: guns first (default blade is a knife entry), then knives.
   entries.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'gun' ? -1 : 1));
+  const kindFilter = new URLSearchParams(window.location.search).get('labkind');
+  const shown = kindFilter === 'gun' || kindFilter === 'knife' ? entries.filter((e) => e.kind === kindFilter) : entries;
 
   const tiles: Tile[] = [];
   const makeTile = async (
@@ -361,7 +374,7 @@ export async function startAnimLab(container: HTMLElement, queryMode: string | n
     const cols = W >= 1500 ? 5 : W >= 1000 ? 4 : W >= 640 ? 3 : 2;
     const tileW = Math.floor((W - GAP * (cols + 1)) / cols);
     const tileH = Math.round((tileW * 9) / 16);
-    const rows = Math.ceil(entries.length / cols);
+    const rows = Math.ceil(shown.length / cols);
     const stageH = GAP + rows * (tileH + GAP);
     renderer.setSize(W, stageH, false);
     renderer.domElement.style.width = `${W}px`;
@@ -372,7 +385,7 @@ export async function startAnimLab(container: HTMLElement, queryMode: string | n
   let geo = layout();
 
   const created = await Promise.all(
-    entries.map((entry, i) => {
+    shown.map((entry, i) => {
       const row = Math.floor(i / geo.cols);
       const col = i % geo.cols;
       const x = GAP + col * (geo.tileW + GAP);
@@ -412,6 +425,12 @@ export async function startAnimLab(container: HTMLElement, queryMode: string | n
     mode: () => mode,
     items: () => tiles.map((t) => ({ id: t.id, kind: t.kind, clips: t.animations?.clips.map((c) => c.name) ?? [], clip: t.clipName })),
     errors,
+    pause: (p: boolean) => {
+      paused = p;
+    },
+    seek: (seconds: number) => {
+      clock = seconds;
+    },
   };
 
   let last = performance.now();
@@ -419,7 +438,7 @@ export async function startAnimLab(container: HTMLElement, queryMode: string | n
     if (!document.body.contains(stage)) return;
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
-    clock += dt;
+    if (!paused) clock += dt;
     let phaseMode: Exclude<LabMode, 'auto'> = 'idle';
     let phaseT = clock;
     let phaseDur: number | undefined;

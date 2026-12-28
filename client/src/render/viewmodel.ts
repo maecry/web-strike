@@ -7,6 +7,7 @@ import { PLAYER_FLAG_ALIVE, type Event, type PlayerState, type Team } from '../n
 import {
   applyPoseFrame,
   clipDuration,
+  pickInspectClip,
   sampleClipPose,
   type ModelAnimations,
   type ModelClip,
@@ -799,7 +800,7 @@ export class ViewModel {
       let clip: ModelClip | null = null;
       let time = 0;
       let loop = false;
-      const inspectClip = animations.inspect[0];
+      const inspectClip = pickInspectClip(animations);
       if (this.inspectState.active && inspectClip) {
         const total = Math.max(0.05, inspectDuration(this._currentId, cls));
         clip = inspectClip;
