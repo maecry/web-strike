@@ -8,16 +8,17 @@ export async function encodeVtfWebp(
   vtf: Buffer,
   maxSize: number,
   options: { opaque?: boolean } = {},
-): Promise<{ data: Buffer; width: number; height: number }> {
+): Promise<{ data: Buffer; width: number; height: number; hasAlpha: boolean }> {
   const { width, height, rgba } = decodeVTF(vtf);
-  const opaque = options.opaque ?? !hasTransparency(rgba);
+  const transparent = hasTransparency(rgba);
+  const opaque = options.opaque ?? !transparent;
   let pipeline = sharp(rgba, { raw: { width, height, channels: 4 } }).resize(maxSize, maxSize, {
     fit: 'inside',
     withoutEnlargement: true,
   });
   if (opaque) pipeline = pipeline.removeAlpha();
   const { data, info } = await pipeline.webp({ quality: WEBP_QUALITY }).toBuffer({ resolveWithObject: true });
-  return { data, width: info.width, height: info.height };
+  return { data, width: info.width, height: info.height, hasAlpha: !opaque && transparent };
 }
 
 /** True when any pixel has alpha below 255; all-opaque textures skip WebP's alpha channel. */

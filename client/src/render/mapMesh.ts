@@ -112,6 +112,7 @@ function addBrushMeshes(group: THREE.Group, render: BrushRenderGroup[], loader: 
     }
     geometry.computeBoundingSphere();
     const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    if (bucket.cutout) material.alphaTest = 0.5;
     const texture = loader.load(
       bucket.tex,
       (loaded) => {

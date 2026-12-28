@@ -43,6 +43,7 @@ export interface BrushRenderGroup {
   nor: number[];
   uv: number[];
   alpha?: number[];
+  cutout?: boolean;
 }
 
 export interface BrushData {

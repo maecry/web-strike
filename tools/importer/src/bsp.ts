@@ -26,6 +26,12 @@ const LUMP_TEXDATA_STRING_TABLE = 44;
 const MAP_TEXTURE_URL_PREFIX = '/assets/local/maps/materials/';
 const MATERIAL_MAX_SIZE = 1024;
 const FLAT_DISP_DIST = 1.0;
+// The reference BSP parks its 3D-skybox dioramas (a far city backdrop above
+// y=3500 and miniature skybox ground below y=-8000) as world faces outside the
+// playable band; unlit/fogged they read as floating fragments, and the client
+// paints its own sky, so faces wholly outside this band are dropped.
+const WORLD_MIN_Y = -600;
+const WORLD_MAX_Y = 1500;
 
 export interface BrushRenderGroup {
   tex: string;
@@ -35,6 +41,7 @@ export interface BrushRenderGroup {
   nor: number[];
   uv: number[];
   alpha?: number[];
+  cutout?: boolean;
 }
 
 export interface BrushMapData {
@@ -334,25 +341,26 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
     texUrl: string;
     tex2Url?: string;
     blendUrl?: string;
+    cutout: boolean;
   }
   const matByTexdata = new Map<number, MatInfo>();
-  const encodedByVtf = new Map<string, { urlPath: string; data: Buffer }>();
+  const encodedByVtf = new Map<string, { urlPath: string; data: Buffer; hasAlpha: boolean }>();
   const textures: BrushTextureAsset[] = [];
   const usedKeys = new Set<string>();
 
-  const extractTexture = async (vtfPath: string, maxSize: number, suffix: string): Promise<string> => {
+  const extractTexture = async (vtfPath: string, maxSize: number, suffix: string): Promise<{ url: string; hasAlpha: boolean }> => {
     const cacheKey = `${vtfPath}@${maxSize}`;
     let asset = encodedByVtf.get(cacheKey);
     if (!asset) {
       const vtf = readVpk(vtfPath) ?? readPak(vtfPath);
       if (!vtf) throw new Error(`Missing reference VTF "${vtfPath}" required for siesta BSP map texture`);
-      const { data } = await encodeVtfWebp(vtf, maxSize, { opaque: true });
+      const { data, hasAlpha } = await encodeVtfWebp(vtf, maxSize);
       const file = `${vtfPath.split('/').pop()!.replace(/\.vtf$/i, '')}${suffix}.webp`;
-      asset = { urlPath: `${MAP_TEXTURE_URL_PREFIX}${file}`, data };
+      asset = { urlPath: `${MAP_TEXTURE_URL_PREFIX}${file}`, data, hasAlpha };
       encodedByVtf.set(cacheKey, asset);
-      textures.push(asset);
+      textures.push({ urlPath: asset.urlPath, data: asset.data });
     }
-    return asset.urlPath;
+    return { url: asset.urlPath, hasAlpha: asset.hasAlpha };
   };
 
   const resolveTexdata = async (td: number): Promise<MatInfo> => {
@@ -367,6 +375,7 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
     let texUrl = '';
     let tex2Url: string | undefined;
     let blendUrl: string | undefined;
+    let cutout = false;
     if (usage.render) {
       const lower = name.replace(/\\/g, '/').toLowerCase();
       const vmtVpkPath = `materials/${lower}.vmt`;
@@ -390,15 +399,17 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
       if (!vtfPath) {
         throw new Error(`BSP material VMT "${usedPath}" has no $basetexture (material "${name}")`);
       }
-      texUrl = await extractTexture(vtfPath, MATERIAL_MAX_SIZE, '');
+      const base = await extractTexture(vtfPath, MATERIAL_MAX_SIZE, '');
+      texUrl = base.url;
+      cutout = base.hasAlpha;
       const vtf2 = readVmtVmt(fullVmtText, '$basetexture2');
       if (vtf2 && vtf2 !== vtfPath) {
-        tex2Url = await extractTexture(vtf2, MATERIAL_MAX_SIZE, '');
+        tex2Url = (await extractTexture(vtf2, MATERIAL_MAX_SIZE, '')).url;
         const vtfBlend = readVmtVmt(fullVmtText, '$blendmodulatetexture');
-        if (vtfBlend) blendUrl = await extractTexture(vtfBlend, 512, '_blend');
+        if (vtfBlend) blendUrl = (await extractTexture(vtfBlend, 512, '_blend')).url;
       }
     }
-    const info: MatInfo = { key, usage, texUrl, tex2Url, blendUrl };
+    const info: MatInfo = { key, usage, texUrl, tex2Url, blendUrl, cutout };
     matByTexdata.set(td, info);
     return info;
   };
@@ -464,6 +475,7 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
           nor: [],
           uv: [],
           ...(info.tex2Url ? { alpha: [] } : {}),
+          ...(info.cutout ? { cutout: true } : {}),
         },
         count: 0,
       };
@@ -555,6 +567,15 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
     const origin = job.origin;
     collideFaces = job.world;
     const fo = f * 56;
+    const fv = faceVerts(f, origin);
+    if (fv.length < 3) continue;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const v of fv) {
+      minY = Math.min(minY, v.m[1]);
+      maxY = Math.max(maxY, v.m[1]);
+    }
+    if (minY > WORLD_MAX_Y || maxY < WORLD_MIN_Y) continue;
     const td = texinfo.readInt32LE(faces.readInt16LE(fo + 10) * 72 + 68);
     const info = await resolveTexdata(td);
     if (!info.usage.render && !info.usage.collide) continue;
@@ -562,8 +583,6 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
     const want = faceNormal(f);
     const disp = faces.readInt16LE(fo + 12);
     if (disp < 0) {
-      const fv = faceVerts(f, origin);
-      if (fv.length < 3) continue;
       const uv = fv.map((v) => uvFor([v.s[0] + origin[0], v.s[1] + origin[1], v.s[2] + origin[2]], tv));
       for (let k = 1; k + 1 < fv.length; k++) {
         addTri(info, fv[0]!.m, fv[k]!.m, fv[k + 1]!.m, want, want, want, want, uv[0]!, uv[k]!, uv[k + 1]!);
@@ -571,7 +590,6 @@ export async function buildSiestaBrush(sourceDir: string, vpk: VPK): Promise<Sie
       continue;
     }
 
-    const fv = faceVerts(f, origin);
     if (fv.length !== 4) continue;
     const doff = disp * 176;
     const start: P3 = [dispinfo.readFloatLE(doff), dispinfo.readFloatLE(doff + 4), dispinfo.readFloatLE(doff + 8)];

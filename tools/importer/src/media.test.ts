@@ -229,7 +229,7 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
     expect(report.totalBytes).toBe(result.totalBytes);
   });
 
-  it('writes the BSP-derived siesta world map with collision triangles, render groups and real spawns', () => {
+  it('writes the BSP-derived siesta world map with collision triangles, render groups and real spawns', async () => {
     const map = JSON.parse(readFileSync(join(repoRoot, 'generated', 'data', 'maps', 'siesta.json'), 'utf8'));
     expect(map.name).toBe('siesta');
     expect(map.solids).toEqual([]);
@@ -252,14 +252,42 @@ describe.skipIf(!hasInstall)('runImport (reference install)', () => {
     // geometry, so it only appears when brush-entity faces are rendered.
     const canopy = map.brush.render.some((g: { pos: number[] }) => {
       for (let i = 0; i + 8 < g.pos.length; i += 9) {
-        const cx = (g.pos[i] + g.pos[i + 3] + g.pos[i + 6]) / 3;
-        const cy = (g.pos[i + 1] + g.pos[i + 4] + g.pos[i + 7]) / 3;
-        const cz = (g.pos[i + 2] + g.pos[i + 5] + g.pos[i + 8]) / 3;
+        const cx = (g.pos[i]! + g.pos[i + 3]! + g.pos[i + 6]!) / 3;
+        const cy = (g.pos[i + 1]! + g.pos[i + 4]! + g.pos[i + 7]!) / 3;
+        const cz = (g.pos[i + 2]! + g.pos[i + 5]! + g.pos[i + 8]!) / 3;
         if (cx > 239 && cx < 521 && cy > 55 && cy < 65 && cz > -2561 && cz < -2031) return true;
       }
       return false;
     });
     expect(canopy, 'Warden spawn canopy brush model').toBe(true);
+    // Far 3D-skybox dioramas outside the playable band must not render or collide.
+    const yRange = (flat: number[]): [number, number] => {
+      let min = Infinity;
+      let max = -Infinity;
+      for (let i = 1; i < flat.length; i += 3) {
+        min = Math.min(min, flat[i]!);
+        max = Math.max(max, flat[i]!);
+      }
+      return [min, max];
+    };
+    for (const group of map.brush.render as { pos: number[]; tex: string }[]) {
+      const [min, max] = yRange(group.pos);
+      expect(min, group.tex).toBeGreaterThanOrEqual(-600);
+      expect(max, group.tex).toBeLessThanOrEqual(1500);
+    }
+    const [colMin, colMax] = yRange(map.brush.tris);
+    expect(colMin).toBeGreaterThanOrEqual(-600);
+    expect(colMax).toBeLessThanOrEqual(1500);
+    // Translucent cards and slatted wood ceiling must keep their alpha cutout.
+    const cutout = (map.brush.render as { tex: string; cutout?: boolean }[]).filter((g) => g.cutout);
+    const cutoutNames = cutout.map((g) => g.tex.split('/').pop());
+    for (const name of ['antenna_card.webp', 'satellite_dish_card.webp', 'hr_dust_wood_ceiling01_color.webp']) {
+      expect(cutoutNames, name).toContain(name);
+    }
+    for (const group of cutout) {
+      const meta = await sharp(readFileSync(urlToGenerated(repoRoot, group.tex))).metadata();
+      expect(meta.hasAlpha, group.tex).toBe(true);
+    }
     for (const file of result.manifest.files.filter((f) => f.path.startsWith('/assets/local/maps/materials/'))) {
       expect(existsSync(urlToGenerated(repoRoot, file.path)), file.path).toBe(true);
     }

@@ -439,14 +439,18 @@ callout rectangles.
 
 When the reference game files are available, the importer parses the reference bomb-defusal map BSP
 (v21: entities, planes, faces, edges, displacements, texdata, pakfile) and writes
-`generated\data\maps\siesta.json`: 67,286 collision triangles, 83 render groups (109,742 render
+`generated\data\maps\siesta.json`: 60,070 collision triangles, 82 render groups (94,636 render
 triangles), real map coordinates, team spawns snapped to the collision floor, bombsites/buy zones
 derived from brush entities and 14 callouts. World materials are converted from the reference VTFs
-to WebP; 69 groups use WorldVertexTransition (second layer, blend-modulate texture and per-vertex
+to WebP; 70 groups use WorldVertexTransition (second layer, blend-modulate texture and per-vertex
 blend alpha from the displacement grid), rendered by a small Lambert shader patch in
-`client/src/render/mapMesh.ts`. Placed `func_brush` models (the Warden-spawn canopy slab, beams,
-roll-up door trim) are rendered at their entity origin on top of the world faces; disabled or
-out-of-world models are skipped, and brush-entity faces are decorative (render-only). The HUD radar
+`client/src/render/mapMesh.ts`. Base textures with alpha (the translucent antenna/satellite cards
+and slatted wood ceiling) keep their alpha channel and render with alpha cutout. Placed
+`func_brush` models (the Warden-spawn canopy slab, beams, roll-up door trim) are rendered at their
+entity origin on top of the world faces; disabled or out-of-world models are skipped, and
+brush-entity faces are decorative (render-only). Far 3D-skybox dioramas parked outside the playable
+world band (the distant city backdrop and miniature skybox ground) are skipped so they cannot
+appear as fogged fragments in the painted sky. The HUD radar
 rasterizes the BSP collision triangles into a coarse floor/wall footprint when the map has no
 blockout solids. The server and client prefer `generated\data\maps\<id>.json` (or
 `/api/map?map=<id>`) and fall back to `shared\map\<id>.json` when it is absent. Collision is the
@@ -545,20 +549,21 @@ software WebGL unless noted). Re-measure with `scripts\sizes.mjs` and the tests 
 
 | Item | Raw | Gzip (per-file, level 6) |
 |---|---:|---:|
-| `generated\webroot` (3 files incl. built HTML/JS/CSS) | 0.8 MB | 0.2 MB |
-| `generated\assets` (384 files: compressed model textures, BSP map materials, icons, `.ani` clips) | 49.8 MB | 34.9 MB |
-| `generated\data` (3 files incl. `weapons.json` and the 21.7 MB BSP `siesta` map JSON) | 20.7 MB | 2.2 MB |
-| **Served total** (390 files) | **71.3 MB** (74,738,937 bytes) | **37.3 MB** (39,138,322 bytes) |
-| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 78.2 MB (81,970,688 bytes) | - |
+| `generated\webroot` (4 files incl. built HTML/JS/CSS) | 0.8 MB | 0.2 MB |
+| `generated\assets` (384 files: compressed model textures, BSP map materials, icons, `.ani` clips) | 49.6 MB | 34.7 MB |
+| `generated\data` (4 files incl. `weapons.json` and the 18.1 MB BSP `siesta` map JSON) | 18.2 MB | 2.0 MB |
+| **Served total** (392 files) | **68.6 MB** (71,901,064 bytes) | **36.9 MB** (38,694,785 bytes) |
+| `dist\webstrike.exe` (`-trimpath -ldflags "-s -w"`) | 75.5 MB (79,132,672 bytes) | - |
 
 Model textures are converted by the importer from the local reference VTFs to opaque WebP (max
 1024 px, quality 82) and the client's VMT loader remaps `.vtf` to `.webp`; geometry is
 kept as imported (model meshes plus external `.ani` animation blocks and separate knife `*_anim`
-MDL/ANI models; no audio is extracted). BSP map materials are converted to opaque WebP at up to
-1024 px (blend-modulate textures at 512 px), one texture per unique base/second-layer VTF, and the
-map JSON stores collision and render triangles. Served total is **37.3 MB gzip / 71.3 MB raw**
-(2.2 MB gzip for the `siesta` map JSON, which is fetched once over HTTP via `/api/map` when the map
-loads), inside the **≤ 40 MB compressed initial download** budget; the executable is ~78.2 MB
+MDL/ANI models; no audio is extracted). BSP map materials are converted to WebP at up to
+1024 px (blend-modulate textures at 512 px; base textures with transparency keep alpha for
+cutout), one texture per unique base/second-layer VTF, and the
+map JSON stores collision and render triangles. Served total is **36.9 MB gzip / 68.6 MB raw**
+(2.0 MB gzip for the `siesta` map JSON, which is fetched once over HTTP via `/api/map` when the map
+loads), inside the **≤ 40 MB compressed initial download** budget; the executable is ~75.5 MB
 because it embeds the raw asset snapshot. Re-measure with `node scripts/asset-size.mjs` or
 `powershell -File scripts/build.ps1 -SkipImport -SkipTests`.
 
@@ -569,7 +574,7 @@ because it embeds the raw asset snapshot. Re-measure with `node scripts/asset-si
 | 10-client simulation tick (`TestTenClientTickBudget`, 1000 ticks of `stepOnce`) | mean 0.10–0.21 ms, p95 0.5–1.0 ms, max 1.6–2.5 ms per tick across runs (median below Windows timer resolution, reported as 0 s) | < 2 ms median; tick budget 15.6 ms at 64 Hz |
 | Server process working set during a live 2-player match (`webstrike.exe`, sampled over the final-smoke run) | max 41.9 MB RSS | < 150 MB |
 | Renderer draw calls per frame (final-smoke, last 5 s window) | 80–81 | ≤ 200 |
-| Renderer triangles per frame | ~122.4k | ≤ 500,000 |
+| Renderer triangles per frame | ~108.2k | ≤ 500,000 |
 | Active smoke/fire billboards | 8 average with one bloomed smoke | ≤ 64 |
 | Active transient sprites | 0 average (no firefight in the window) | ≤ 32 |
 | Frame rate, headless Chromium / SwiftShader software WebGL, 1280×720 viewport (640×360 backing canvas) | ~28 fps average, p95 frame 50 ms | 60 fps target at 1080p integrated GPU (not measured on real hardware) |
